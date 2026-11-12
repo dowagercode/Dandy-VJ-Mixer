@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Feedback Mixer</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+  <div id="topbar">
+    <div class="seg" id="modes" role="group" aria-label="Layout">
+      <button class="btn sm" data-mode="stage" title="Picture only (1)">Stage</button>
+      <button class="btn sm" data-mode="perform" title="Picture, clip players and inspector (2)">Perform</button>
+      <button class="btn sm" data-mode="arrange" title="Picture, arrangement and inspector (3)">Arrange</button>
+    </div>
+    <span class="grow"></span>
+    <div class="seg" id="panes" role="group" aria-label="Panes">
+      <button class="btn sm" data-pane="clips" title="Show or hide the clip players">Clips</button>
+      <button class="btn sm" data-pane="arrange" title="Show or hide the arrangement">Arrangement</button>
+      <button class="btn sm" data-pane="inspector" title="Show or hide the inspector">Inspector</button>
+      <button class="btn sm" id="monitor" title="See what each controller sends and why a knob jumps (M)">MIDI monitor</button>
+    </div>
+    <div id="cpu" title="Load: how much of each frame the page's own work uses, and frames per second. A browser page cannot see the whole computer's CPU."><i></i></div>
+    <span id="cpuText">–</span>
+  </div>
+  <div id="stage">
+    <canvas id="out" width="1280" height="720"></canvas>
+    <div id="drop">Drop a song or video clips</div>
+    <div id="error" hidden></div>
+  </div>
+  <div id="transport">
+    <button id="play" class="btn" title="Play / pause (Space)">Play</button>
+    <button class="learn" data-learn="play" aria-label="MIDI learn: play / pause"></button>
+    <input id="seek" type="range" min="0" max="1" step="0.0005" value="0" aria-label="Song position">
+    <span id="time">0:00 / 0:00</span>
+  </div>
+  <section id="arrange"></section>
+  <section id="clips">
+    <div id="strips"></div>
+  </section>
+</main>
+
+<aside id="console">
+  <section>
+    <h2>Song</h2>
+    <div class="file">
+      <button id="pickSong" class="btn">Song…</button>
+      <span id="songName" class="name">none</span>
+    </div>
+    <input id="songFile" type="file" accept="audio/*" hidden>
+  </section>
+
+  <section id="inspector">
+    <h2>Inspector</h2>
+    <div class="seg" id="targets" role="group" aria-label="What the inspector shows"></div>
+    <div id="targetName" class="hint"></div>
+    <div id="groups"></div>
+    <div class="actions">
+      <button id="clear" class="btn" title="Wipe every feedback buffer (C)">Clear</button>
+      <button class="learn" data-learn="clear" aria-label="MIDI learn: clear"></button>
+      <button id="reset" class="btn" title="These sliders back to their defaults">Reset</button>
+      <button id="full" class="btn" title="Fullscreen (F)">Fullscreen</button>
+    </div>
+  </section>
+
+  <section>
+    <h2>Bass</h2>
+    <div class="bassrow">
+      <label for="bassTarget">drives Feedback</label>
+      <select id="bassTarget"></select>
+      <div id="bassMeter" title="Bass level"><i></i></div>
+    </div>
+    <div id="bassSliders"></div>
+  </section>
+
+  <section>
+    <h2>MIDI</h2>
+    <div id="midiDevices" class="hint">Looking for controllers…</div>
+    <p class="hint">Click the dot next to a control, then move a knob or fader. Click a lit dot to unmap it.</p>
+  </section>
+</aside>
+
+<script src="src/fx.js"></script>
+<script src="src/audio.js"></script>
+<script src="src/export.js"></script>
+<script src="src/params.js"></script>
+<script src="src/midi.js"></script>
+<script src="src/mididebug.js"></script>
+<script src="src/clips.js"></script>
+<script src="src/arrange.js"></script>
+<script src="src/main.js"></script>
+</body>
+</html>
