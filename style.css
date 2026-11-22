@@ -251,6 +251,11 @@ body.no-inspector #mididebug { right: 0; }
 .pvlabel { color: var(--dim); font-size: 11px; margin-bottom: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pvbtns { display: flex; align-items: center; gap: 4px; margin-top: 6px; }
 .pvbtns .learn { width: 10px; height: 10px; margin-right: 6px; }
+.pvcount { color: var(--accent2); font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.pvauto { display: flex; align-items: flex-end; gap: 6px; margin-top: 6px; }
+.pvauto .row { flex: 1; min-width: 0; margin-bottom: 0; }
+.pvauto .learn { width: 10px; height: 10px; }
+.pvauto select { padding: 2px 4px; font-size: 12px; margin-bottom: 4px; }
 #outbar { display: flex; align-items: center; gap: 6px; min-width: 0; }
 #outbar select { padding: 2px 4px; font-size: 12px; max-width: 160px; }
 #outNote { margin: 0; max-width: 320px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -301,6 +306,34 @@ body.no-inspector #mididebug { right: 0; }
 .pad.lit .thumb { opacity: 1; }
 .pad.lit .pnum { color: #000; background: var(--accent); }
 .pad.lit .pbar { display: block; }
+/* Waiting for the next beat or bar (launch quantise). */
+.pad.queued { border-color: var(--accent2); animation: blink .25s steps(2) infinite; }
+.scene.queued .slaunch { color: #06110f; background: var(--accent2); border-color: var(--accent2); animation: blink .25s steps(2) infinite; }
+
+/* Tempo, launch quantise and the crossfader, under the pane's head. */
+#cliptools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin-bottom: 8px; }
+#tempo { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+#tempo .learn { width: 10px; height: 10px; }
+#tempo select { padding: 2px 4px; font-size: 12px; }
+.tlabel { color: var(--dim); font-size: 11px; }
+#tempo .tlabel:not(:first-child) { margin-left: 8px; }
+.bpm {
+  width: 64px;
+  font: inherit;
+  font-size: 12px;
+  color: var(--text);
+  background: #23212c;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 2px 4px;
+}
+.beats { display: inline-flex; gap: 4px; margin: 0 4px; }
+.beats i { width: 8px; height: 8px; border-radius: 50%; background: #23212c; border: 1px solid var(--line); }
+.beats i.on { background: var(--accent2); border-color: var(--accent2); }
+.beats i:first-child.on { background: var(--accent); border-color: var(--accent); }
+#xfade { width: 240px; flex: none; }
+#xfade .row { margin-bottom: 0; }
+#xfade .learn { width: 10px; height: 10px; }
 
 /* One compact strip per channel under the grid. */
 #chans { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; margin-top: 10px; }
@@ -325,6 +358,9 @@ body.no-inspector #mididebug { right: 0; }
 .sstack .btn { padding: 2px 6px; }
 .sstack .btn:disabled { opacity: .35; cursor: default; }
 .sstack .learn { width: 10px; height: 10px; }
+.sxf { display: flex; align-items: center; gap: 4px; margin-bottom: 6px; }
+.sxf .splace { flex: 1; color: var(--dim); font-size: 11px; }
+.sxf .btn { padding: 2px 6px; min-width: 22px; }
 .shead .name { flex: 1; min-width: 0; font-size: 12px; }
 .shead .name.err { color: #ffb4b4; }
 .chan:not(.empty) .shead .name { color: var(--text); }
@@ -371,6 +407,17 @@ body.no-inspector #mididebug { right: 0; }
 .pmodes .btn { flex: 1; }
 .prow { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
 .prow select { padding: 2px 4px; font-size: 12px; }
+.prow input[type=number] {
+  width: 48px;
+  font: inherit;
+  font-size: 12px;
+  color: var(--text);
+  background: #23212c;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 2px 4px;
+}
+.prow input:disabled, .prow select:disabled { opacity: .35; }
 .pnote { color: var(--dim); font-size: 12px; white-space: nowrap; }
 
 /* ---- load meter ---- */

@@ -37,8 +37,8 @@ CHECKS = [
     ("feedback loop runs", """new Promise(r => { let n = 0; (function f() {
         if (++n < 30) requestAnimationFrame(f); else r(MV.mixer.steps > 20); })(); })""", True),
     ("picture is not black", "MV.mixer.fx.probe() > 0.005", True),
-    ("sliders: 17 + 19 per clip", "document.querySelectorAll('.row input[type=range]').length", 93),
-    ("learn dots: 26 + 25 per clip + the pad card's + one per scene row", "document.querySelectorAll('.learn').length", 131),
+    ("sliders: 19 + 20 per clip", "document.querySelectorAll('.row input[type=range]').length", 99),
+    ("learn dots: 31 + 26 per clip + the pad card's + one per scene row", "document.querySelectorAll('.learn').length", 140),
     # frame rate: at 5 a second, half a second makes two or three pictures, not thirty
     ("frame rate slider is on the Mix tab", "!!document.querySelector('#groups .group [id=\"p-out.fps\"]')", True),
     ("low frame rate makes fewer pictures", """new Promise(r => { MV.mixer.setValue('out.fps', 5); const p0 = MV.mixer.pictures, s0 = MV.mixer.steps; let n = 0;
@@ -86,6 +86,30 @@ CHECKS = [
      [0, 1, True]),
     ("solo shows only soloed channels", "(MV.clips.channel(0).ui.bypass.click(), MV.clips.channel(1).ui.solo.click(), MV.clips.state().map(s => s.level))", [0, 0.5, 0, 0]),
     ("  ...and lifting it brings them back", "(MV.clips.channel(1).ui.solo.click(), MV.clips.state().map(s => s.level))", [1, 0.5, 0.5, 0.5]),
+    # the crossfader: side A full from 0 to the middle, B from the middle to 1, unassigned always full
+    ("tempo, launch quantise and the crossfader are in the Clips pane, a fade on every strip", """[!!document.querySelector('#tempo .bpm'), document.querySelectorAll('#tempo .beats i').length,
+        Array.from(document.getElementById('launchQ').options).map(o => o.textContent), !!document.querySelector('#xfade [id="p-xfade"]'),
+        document.querySelectorAll('.chan .sxf .btn').length, [1, 2, 3, 4].every(n => !!document.getElementById('p-c' + n + '.fade'))]""",
+     [True, 4, ["Off", "1 beat", "1 bar", "2 bars", "4 bars"], True, 12, True]),
+    ("crossfader levels for A, B and unassigned at 0, 0.5 and 1", """(() => { const ch = (i) => MV.clips.channel(i).ui.xf.children;
+        ch(0)[0].click(); ch(1)[1].click(); const shown = document.querySelectorAll('.chan .sxf .btn.on').length;
+        ['c1', 'c2', 'c3'].forEach(c => MV.mixer.setValue(c + '.level', 1));
+        const at = (x) => (MV.mixer.setValue('xfade', x), MV.clips.state().slice(0, 3).map(s => Math.round(s.level * 100) / 100));
+        const r = [at(0), at(0.5), at(1), at(0.25), shown, MV.params.opt('c1.xf'), MV.params.opt('c2.xf')];
+        MV.mixer.setValue('xfade', 0.5); ch(0)[2].click(); ch(1)[2].click(); MV.mixer.setValue('c2.level', 0.5); MV.mixer.setValue('c3.level', 0.5);
+        return r.concat(MV.clips.state().map(s => s.level)); })()""",
+     [[1, 0, 1], [1, 1, 1], [0, 1, 1], [1, 0.71, 1], 4, "A", "B", 1, 0.5, 0.5, 0.5]),
+    # tempo: tap with given times (ms)
+    ("tap tempo averages the last four taps", """(MV.tempo.resetTaps(), MV.tempo.setBpm(120), [MV.tempo.tap(10000), MV.tempo.tap(10500), MV.tempo.tap(11000), MV.tempo.tap(11500),
+        MV.tempo.tap(12100), document.querySelector('#tempo .bpm').value])""", [120, 120, 120, 120, 112.5, "112.5"]),
+    ("  ...a gap of over two seconds starts the count again", "[MV.tempo.tap(15000), MV.tempo.tap(15600), MV.tempo.bpm]", [112.5, 100, 100]),
+    ("  ...Tap and Set 1 are learnable", "(MV.tempo.setBpm(120), ['tempo.tap', 'tempo.one'].map(id => !!document.querySelector('[data-learn=\"' + id + '\"]') && MV.params.target(id).type))",
+     ["button", "button"]),
+    ("strobe sync locks the flashes to the beat", """(() => { const fx = MV.mixer.fx; const chs = MV.clips.state().map(s => Object.assign({}, s, {chain: []}));
+        const p = {}; for (const s of MV.effects.TYPES.strobe.params) p[s.id] = s.def; Object.assign(p, {sync: 1, div: 2, duty: 0.5, colour: 1, amount: 1, rate: 30});
+        const run = (beat) => { fx.frame({channels: chs, chain: [{key: 'test:strobe', type: 'strobe', on: true, p}], order: [0, 1, 2, 3], beat, bps: 2}, 1, 3.3, 1 / 60);
+          return fx.probe() > 0.9; };
+        const r = [run(0.1), run(0.6), run(1.2), run(1.7)]; fx.forget('test:strobe'); return r.concat(fx.error()); })()""", [True, False, True, False, 0]),
     ("bypass and solo can be automated", "['Clip 1 Bypass', 'Clip 4 Solo'].map(t => Array.from(document.querySelectorAll('#arrange select option')).some(o => o.textContent === t))",
      [True, True]),
     # the output window: a stand-in window.open, since a headless browser's pop-ups are unreliable
@@ -427,6 +451,63 @@ CLIP_CHECKS = [
     ("stop all", "(document.getElementById('stopAll').click(), [0, 1, 2, 3].map(i => MV.clips.channel(i).loaded).concat(MV.clips.launched))", [False, False, False, False, None]),
     ("  ...tidy", """(MV.midi.fakeOutput('Ableton Push 2 User Port', false), MV.clips.restorePads(MV.clips.pads.slice(0, 2).map(p => Object.assign({}, p))),
         MV.clips.launchScene(0), [MV.clips.channel(0).name, MV.clips.channel(1).name, MV.clips.pads.length])""", ["red.mp4", "blue.mp4", 16]),
+    # crossfades, on a frozen clock (MV.tempo.fakeNow) so the checks see an exact point in the fade
+    ("crossfade: a new pad fades in over the old clip", """(() => { window._padsBefore = JSON.parse(JSON.stringify(MV.clips.pads.slice(0, 2)));
+        const l = MV.clips.pads.slice(0, 2).map(p => Object.assign({}, p)); l.push(null, null, {clip: 'blue.mp4', in: 0, out: null, mode: 'loop', ch: 0});
+        MV.clips.restorePads(l); MV.clips.launchScene(0); MV.mixer.setValue('c2.level', 0); MV.mixer.setValue('c1.level', 1);
+        MV.tempo.fakeNow(100000); MV.mixer.setValue('c1.fade', 2); MV.clips.trigger(4); MV.tempo.fakeNow(101000);
+        return [MV.clips.channel(0).name, MV.mixer.fx.fading(0), MV.clips.state()[0].fade]; })()""", ["blue.mp4", True, 0.5]),
+    ("  ...half way the picture has both colours", WAIT % "(c => c[0] > 60 && c[0] < 200 && c[1] === 0 && c[2] > 60 && c[2] < 200)(rgb())", True),
+    ("  ...and at the end only the new one", FRAMES % "(MV.tempo.fakeNow(102100), MV.mixer.tick(), [rgb(), MV.mixer.fx.fading(0), MV.clips.state()[0].fade])", [[0, 0, 255], False, 1]),
+    ("stop fades out with the same time", "(MV.tempo.fakeNow(200000), MV.clips.eject(0), MV.tempo.fakeNow(201000), [MV.clips.channel(0).loaded, MV.mixer.fx.fading(0)])", [False, True]),
+    ("  ...half way it is dimmer", FRAMES % "(c => [c[0], c[1], c[2] > 60 && c[2] < 200])(rgb())", [0, 0, True]),
+    ("  ...then gone", FRAMES % "(MV.tempo.fakeNow(202100), MV.mixer.tick(), [rgb(), MV.mixer.fx.fading(0)])", [[0, 0, 0], False]),
+    ("fade at 0 cuts, as before", "(MV.mixer.setValue('c1.fade', 0), MV.clips.trigger(0), [MV.clips.state()[0].fade, MV.mixer.fx.fading(0)])", [1, False]),
+    ("  ...red without waiting on the (frozen) clock", WAIT % "(c => c[0] === 255 && c[2] === 0)(rgb())", True),
+    ("  ...tidy", "(MV.tempo.fakeNow(null), MV.params.values['c1.fade'])", 0),
+    # follow actions
+    ("follow action: the next pad after one loop", WAIT % """(window._fa || (window._fa = (() => { const l = [{clip: 'red.mp4', in: 0, out: 0.3, mode: 'loop', ch: 0}, Object.assign({}, MV.clips.pads[1]), null, null,
+          {clip: 'blue.mp4', in: 0, out: null, mode: 'loop', ch: 0}]; MV.clips.restorePads(l); MV.clips.selectPad(0);
+          const a = document.getElementById('padAfter'); a.value = 'next'; a.dispatchEvent(new Event('change')); MV.clips.trigger(0); return 1; })()),
+        MV.clips.channel(0).pad === MV.clips.pads[4] && MV.clips.channel(0).name === 'blue.mp4')""", True),
+    ("  ...saved with the pad", "(p => [p.after, p.loops, MV.clips.pads[4].after])(MV.params.opt('pads')[0])", ["next", 1, "none"]),
+    ("  ...a one-shot follows at its end, from a MIDI note too", WAIT % """(window._fb || (window._fb = (MV.clips.pads[0].mode = 'oneshot', MV.clips.eject(0), MV.midi.inject('Test Keys', [0x90, 36, 100]), 1)),
+        (window._fbRed = window._fbRed || MV.clips.channel(0).name === 'red.mp4') && MV.clips.channel(0).pad === MV.clips.pads[4])""", True),
+    ("follow targets stay in the pad's column", """(() => { const l = Array(9).fill(null); l[0] = Object.assign({}, MV.clips.pads[0]); l[1] = Object.assign({}, MV.clips.pads[1]);
+        l[4] = {clip: 'blue.mp4', in: 0, out: null, mode: 'loop', ch: 0}; l[6] = {clip: 'red.mp4', in: 0, out: null, mode: 'loop', ch: 2}; l[8] = {clip: 'red.mp4', in: 0, out: null, mode: 'loop', ch: 0};
+        MV.clips.restorePads(l); const T = MV.clips.followTarget; const rnd = new Set(Array.from({length: 40}, () => T(0, 'random')));
+        return [T(0, 'next'), T(4, 'next'), T(8, 'next'), T(0, 'prev'), T(8, 'first'), Array.from(rnd).sort((a, b) => a - b), T(6, 'random')]; })()""",
+     [4, 8, 0, 8, 0, [4, 8], 6]),
+    # autopilot, on the frozen clock
+    ("autopilot: Next by itself every second", """(() => { const l = MV.clips.pads.slice(0, 2).map(p => Object.assign({}, p, {after: 'none', mode: 'loop'})); l.push(null, null, {clip: 'blue.mp4', in: 0, out: null, mode: 'loop', ch: 0});
+        MV.clips.restorePads(l); MV.clips.launchScene(0); MV.tempo.fakeNow(300000); MV.params.setOpt('scene.autoUnit', 'seconds'); MV.mixer.setValue('scene.autoEvery', 1);
+        MV.params.target('scene.auto').fire(); MV.mixer.tick(); const cd = () => document.querySelector('.pvcount').textContent; const a = [MV.clips.launched, cd()];
+        MV.tempo.fakeNow(300500); MV.mixer.tick(); const b = [MV.clips.launched, cd()];
+        MV.tempo.fakeNow(301050); MV.mixer.tick(); const c = MV.clips.launched; MV.tempo.fakeNow(302100); MV.mixer.tick();
+        return [a, b, c, MV.clips.launched, document.querySelector('.pvbtns .btn.on') && document.querySelector('.pvbtns .btn.on').textContent]; })()""",
+     [[0, "1.0 s"], [0, "0.5 s"], 1, 0, "Auto"]),
+    ("  ...lit on Push while on, a learnable switch", """(() => { const P2 = 'Ableton Push 2 User Port'; const fo = MV.midi.fakeOutput(P2); MV.midi.toggleLearn('scene.auto');
+        MV.midi.inject(P2, [0xb0, 86, 127]); MV.midi.inject(P2, [0xb0, 86, 0]); MV.mixer.tick(); const on = fo.sent.filter(m => m[0] === 0xb0 && m[1] === 86).pop();
+        MV.midi.inject(P2, [0xb0, 86, 127]); MV.midi.inject(P2, [0xb0, 86, 0]); MV.mixer.tick(); const off = fo.sent.filter(m => m[0] === 0xb0 && m[1] === 86).pop();
+        MV.midi.toggleLearn('scene.auto'); MV.midi.fakeOutput(P2, false); MV.mixer.tick(); return [on, off, MV.params.opt('scene.auto'), document.querySelector('.pvcount').textContent]; })()""",
+     [[176, 86, 127], [176, 86, 4], False, ""]),
+    # launch quantise, on the frozen clock: 120 BPM, so a bar is 2 seconds
+    ("launch quantise: a pressed pad waits for the next bar, blinking on Push", """(() => { MV.tempo.setBpm(120); MV.tempo.fakeNow(400000); MV.tempo.setOne(); MV.params.setOpt('launch.q', '4');
+        MV.clips.eject(1); window._fo = MV.midi.fakeOutput('Ableton Push 2 User Port'); MV.mixer.tick(); _fo.sent.length = 0;
+        MV.tempo.fakeNow(400100); press(1); MV.mixer.tick();
+        return [MV.clips.channel(1).loaded, pad(1).classList.contains('queued'), MV.tempo.pending().map(e => [e.key, e.at]), _fo.sent]; })()""",
+     [False, True, [["ch1", 4]], [[144, 93, 124], [157, 93, 126]]]),
+    ("  ...and fires on it", """(MV.tempo.fakeNow(401900), MV.mixer.tick(), (a => (MV.tempo.fakeNow(402000), MV.mixer.tick(),
+        [a, MV.clips.channel(1).name, pad(1).classList.contains('queued'), MV.tempo.pending().length, _fo.sent.slice(-1)[0]]))(MV.clips.channel(1).loaded))""",
+     [False, "blue.mp4", False, 0, [144, 93, 126]]),
+    ("  ...a scene waits too", """(document.querySelector('.scene[data-row="1"] .slaunch').click(), MV.mixer.tick(), (a => (MV.tempo.fakeNow(404000), MV.mixer.tick(), a.concat(MV.clips.launched)))(
+        [MV.clips.launched, document.querySelector('.scene[data-row="1"]').classList.contains('queued')]))""", [0, True, 1]),
+    ("  ...gate pads play at once", """(MV.clips.pads[1].mode = 'gate', MV.clips.eject(1), press(1), (a => (pad(1).dispatchEvent(new PointerEvent('pointerup', {bubbles: true})),
+        [a, MV.clips.channel(1).loaded, MV.tempo.pending().length]))(MV.clips.channel(1).loaded))""", [True, False, 0]),
+    ("  ...tidy", """(MV.clips.pads[1].mode = 'loop', MV.params.setOpt('launch.q', 'off'), MV.tempo.fakeNow(null), MV.midi.fakeOutput('Ableton Push 2 User Port', false),
+        MV.clips.restorePads(_padsBefore), MV.clips.launchScene(0),
+        [MV.clips.channel(0).name, MV.clips.channel(1).name, MV.clips.pads.length, JSON.stringify(MV.clips.pads.slice(0, 2)) === JSON.stringify(_padsBefore)])""",
+     ["red.mp4", "blue.mp4", 16, True]),
 ]
 
 # Arrangement checks: a 40-second test song, the two clips from above still on channels 1 and 2.
@@ -443,7 +524,16 @@ ARR_CHECKS = [
     ("  ...keep going", WAIT % "MV.audio.time > _t1 + 1", True),
     ("a knob sweep is recorded", """(() => { window._t2 = MV.audio.time; for (let v = 64; v >= 0; v -= 4) MV.midi.inject('Test Knobs', [0xb0, 30, v]);
         return MV.mixer.values.mix; })()""", 0),
-    ("  ...and on", WAIT % "MV.audio.time > _t2 + 1", True),
+    # Wait on the recorder's own blocks, not on the song clock. A headless page can
+    # stall for seconds, even inside one frame: the recorder writes the song time it
+    # read at the start of that frame, while the song (and the clips) ran on, so
+    # "song past _t2 + 1" can be true when the blocks only reach the time before the
+    # stall, or when the frame after it has just (rightly) opened a new block that is
+    # too short to keep. The recorder's promise is that a block it has been writing
+    # for a while is extended frame by frame and kept to where the pass stops: so
+    # wait (up to 20 s) until each channel's open block runs past _t2 + 1 and is over
+    # 0.3 s long. A recorder that stopped extending blocks never gets there and fails.
+    ("  ...and on", WAIT.replace("8000", "20000") % "MV.arr.openBlocks.filter(b => b && b.end > _t2 + 1 && b.end - b.start > 0.3).length === 2", True),
     ("record stops", "(MV.arr.toggleRecord(), MV.audio.pause(), window._t3 = MV.audio.time, [MV.arr.recording, MV.arr.armed])", [False, False]),
     ("blocks for both channels", """(d => [d.blocks.filter(b => b.ch === 0).length > 0, d.blocks.filter(b => b.ch === 1).length > 0,
         d.blocks.every(b => b.end > b.start && b.start >= 0), d.blocks.some(b => b.clip === 'red.mp4'), d.blocks.some(b => b.clip === 'blue.mp4'),

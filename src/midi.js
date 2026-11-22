@@ -7,8 +7,8 @@
 //   note(num, dev)  -> the target an unmapped note plays by default (the clip pads), or null
 //   cc(num, dev)    -> the target an unmapped CC drives by default (Push's scene buttons), or null
 //   light(id)       -> how a target's light should look now: 'off', 'dim', 'on', or for pads
-//                      'empty' | 'loaded' | 'playing' | 'missing', for scenes
-//                      'empty' | 'clips' | 'cued' | 'launched'; null for no light
+//                      'empty' | 'loaded' | 'playing' | 'missing' | 'queued', for scenes
+//                      'empty' | 'clips' | 'cued' | 'launched' | 'queued'; null for no light
 //   onMaps()        -> mappings or learn state changed, redraw the learn dots
 //   onDevices()     -> the device list changed
 //   onActivity(name)-> a listening device sent something
@@ -34,11 +34,23 @@
   // rows under the display) take palette indices (0 off, 122 white, 124 dark grey,
   // 125 blue, 126 green, 127 red); the plain white buttons take a brightness
   // (0 off, 1 to 6 dim, 127 bright). Other controllers just get on (127) or off (0).
+  //
+  // 'queued' (a launch waiting for its beat) blinks. On Push's RGB pads and buttons
+  // the blinking is Push's own: per the Push 2 spec, the MIDI channel of a Note On or
+  // CC picks an animation (1 none, 2 to 6 one-shot, 7 to 11 pulsing, 12 to 16
+  // blinking, each from a 24th note to a half note), going between the colour last
+  // sent on channel 1 and the new one. So a pair [base, colour] sends the base on
+  // channel 1, then the colour on PUSH_BLINK_CH (blinking in eighth notes, which Push
+  // times by its own clock unless sent MIDI clock). Not yet checked on hardware.
+  // Everything else blinks in software (BLINK).
+  const PUSH_BLINK_CH = 14;
+  const BLINK = 'blink';
   const LIGHTS = {
-    rgb: { off: 0, empty: 0, dim: 124, on: 122, loaded: 124, playing: 126, missing: 127, clips: 124, cued: 125, launched: 126 },
-    white: { off: 0, empty: 0, dim: 4, on: 127, loaded: 4, playing: 127, missing: 4, clips: 4, cued: 20, launched: 127 },
-    plain: { off: 0, empty: 0, dim: 0, on: 127, loaded: 0, playing: 127, missing: 0, clips: 0, cued: 127, launched: 127 },
+    rgb: { off: 0, empty: 0, dim: 124, on: 122, loaded: 124, playing: 126, missing: 127, clips: 124, cued: 125, launched: 126, queued: [124, 126] },
+    white: { off: 0, empty: 0, dim: 4, on: 127, loaded: 4, playing: 127, missing: 4, clips: 4, cued: 20, launched: 127, queued: BLINK },
+    plain: { off: 0, empty: 0, dim: 0, on: 127, loaded: 0, playing: 127, missing: 0, clips: 0, cued: 127, launched: 127, queued: BLINK },
   };
+  const BLINK_MS = 125; // a software blink: on and off four times a second
   const FLASH_MS = 150; // how long a momentary button stays bright after it fired (see main.js)
   const isPush = (name) => /\bpush\b/i.test(name);
   const pushRgbCc = (n) => (n >= 20 && n <= 27) || (n >= 36 && n <= 43) || (n >= 102 && n <= 109);
@@ -296,15 +308,24 @@
     return kind === 'note' || pushRgbCc(num) ? LIGHTS.rgb : LIGHTS.white;
   }
 
+  // v: a value, or [base, colour] for Push's own blinking (see LIGHTS).
   function sendLight(out, key, v) {
     const [kind, ch, num] = key.split(':');
-    try { out.send([(kind === 'cc' ? 0xb0 : 0x90) | ((parseInt(ch, 10) - 1) & 15), parseInt(num, 10), v]); }
-    catch (e) { /* unplugged while sending */ }
+    const status = kind === 'cc' ? 0xb0 : 0x90;
+    try {
+      if (Array.isArray(v)) {
+        out.send([status | ((parseInt(ch, 10) - 1) & 15), parseInt(num, 10), v[0]]);
+        out.send([status | ((PUSH_BLINK_CH - 1) & 15), parseInt(num, 10), v[1]]);
+      } else {
+        out.send([status | ((parseInt(ch, 10) - 1) & 15), parseInt(num, 10), v]);
+      }
+    } catch (e) { /* unplugged while sending */ }
   }
 
   // Once a frame: work out every light and send only the ones that changed.
   function lights() {
     if (!host || !host.light) return;
+    const blinkOn = Math.floor(performance.now() / BLINK_MS) % 2 === 0;
     for (const { name, out } of litDevices()) {
       const want = new Map();
       const mine = maps[name] || {};
@@ -316,11 +337,14 @@
         const st = host.light(id);
         if (st == null) continue; // a knob or fader: nothing to light
         const kind = key.slice(0, key.indexOf(':'));
-        const v = palette(name, kind, parseInt(key.slice(key.lastIndexOf(':') + 1), 10))[st];
+        const pal = palette(name, kind, parseInt(key.slice(key.lastIndexOf(':') + 1), 10));
+        let v = pal[st];
+        if (v === BLINK) v = blinkOn ? pal.on : pal.dim;
         now.set(key, v == null ? 0 : v);
       }
+      // Compared as text, so a [base, colour] pair counts as unchanged too.
       for (const [key, v] of now) {
-        if (was.get(key) !== v) { sendLight(out, key, v); was.set(key, v); }
+        if (String(was.get(key)) !== String(v)) { sendLight(out, key, v); was.set(key, v); }
       }
       // A control that lost its mapping goes dark.
       for (const [key, v] of was) {

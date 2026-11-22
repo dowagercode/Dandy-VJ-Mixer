@@ -490,6 +490,7 @@
     $('songName').classList.add('on');
     $('stage').classList.add('loaded');
     MV.arr.setSong(file.name);
+    MV.tempo.setSong(file.name); // the song's own tempo and beat 1, if it has them
   }
 
   // Songs go to the transport; videos go on clip pads (`at`: { pad } or { ch } for
@@ -562,6 +563,7 @@
     const def = FX.switchDefault(id); // an effect's On switch, in a chain right now
     if (def != null) return !!P.opt(id, def);
     if (/^c\d\.(bypass|solo)$/.test(id)) return !!P.opt(id, false);
+    if (id === 'scene.auto') return !!P.opt(id, false);
     if (/^c\d\.loop$/.test(id)) return !!P.opt(id, true);
     if (id === 'arr.rec') return MV.arr.armed;
     if (id === 'arr.follow') return MV.arr.following;
@@ -719,6 +721,7 @@
 
     MV.exporter.tick();
     MV.arr.tick();
+    MV.tempo.tick(); // launches waiting for this beat fire before the clips tick
     MV.clips.tick();
 
     const lv = MV.audio.bands(dt);
@@ -742,6 +745,8 @@
       for (let i = 0; i < state.channels.length; i++) state.channels[i].chain = chains[i + 1];
       state.chain = chains[0];
       state.order = MV.clips.order();
+      state.beat = MV.tempo.beat();
+      state.bps = MV.tempo.bpm / 60;
       // Effects that move by themselves (Wave, Strobe, VHS) run on song time while
       // the song plays, so a recorded video shows them where the song is.
       const time = MV.audio.loaded && MV.audio.playing ? MV.audio.time : steps * STEP;
@@ -770,7 +775,8 @@
       return;
     }
     FX.init(); // the effect chains and their sliders, before anything shows them
-    MV.clips.init({ fx, pads: $('pads'), chans: $('chans'), preview: $('preview'), running });
+    MV.tempo.init({ box: $('tempo') });
+    MV.clips.init({ fx, pads: $('pads'), chans: $('chans'), preview: $('preview'), xfade: $('xfade'), running });
     MV.clips.onGrid = () => midiHost.onMaps(); // new rows' learn dots
     // A pad opens its channel's tab with the pad's card on top; a channel strip just the tab.
     MV.clips.onSelect = (ch, pad) => {
@@ -846,6 +852,7 @@
       else if (e.key === 'f' || e.key === 'F') fullscreen();
       else if (e.key === 'c' || e.key === 'C') fx.clear();
       else if (e.key === 'm' || e.key === 'M') MV.midiDebug.toggle();
+      else if (e.key === 't' || e.key === 'T') P.target('tempo.tap').fire();
       else if (e.key === '1') setMode('stage');
       else if (e.key === '2') setMode('perform');
       else if (e.key === '3') setMode('arrange');

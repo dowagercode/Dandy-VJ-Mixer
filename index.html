@@ -48,6 +48,10 @@
       <button id="stopAll" class="btn sm" title="Stop every channel">Stop all</button>
       <button class="learn" data-learn="clips.stop" aria-label="MIDI learn: stop all"></button>
     </div>
+    <div id="cliptools">
+      <div id="tempo"></div>
+      <div id="xfade" title="Crossfader: 0 is side A only, 1 side B only, the middle both at full. Each channel strip picks its side."></div>
+    </div>
     <div id="cliprow">
       <div id="pads"></div>
       <div id="preview"></div>
@@ -101,6 +105,7 @@
 <script src="src/effects.js"></script>
 <script src="src/midi.js"></script>
 <script src="src/mididebug.js"></script>
+<script src="src/tempo.js"></script>
 <script src="src/clips.js"></script>
 <script src="src/arrange.js"></script>
 <script src="src/main.js"></script>

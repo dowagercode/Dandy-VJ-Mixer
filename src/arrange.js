@@ -79,6 +79,8 @@
     if (id === 'midAmt') return 'Mid amount';
     if (id === 'highAmt') return 'High amount';
     if (id === 'out.fps') return 'Frame rate';
+    if (id === 'xfade') return 'Crossfader';
+    if (id === 'scene.autoEvery') return 'Autopilot every';
     return P.specs[id] ? P.specs[id].label : id;
   }
 
@@ -1158,6 +1160,8 @@
 
     get data() { return arr; },
     get recording() { return !!pass; },
+    // For tests: the block each channel is recording into right now (null where none).
+    get openBlocks() { return pass ? pass.open.slice() : []; },
     get armed() { return armed; },
     get following() { return follow; },
     // For tests.

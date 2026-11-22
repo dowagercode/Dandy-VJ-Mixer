@@ -17,6 +17,12 @@
 //
 // Pictures carry alpha from the clip chains into the mixer, so a clip cut out by
 // Luma key (or moved off its edges by Transform) shows the layers beneath.
+//
+// A channel can crossfade: when its clip is replaced (or stopped) with a fade time
+// set, the outgoing picture is kept for that long and mixed with the incoming one
+// before the channel's effect chain. The outgoing picture is the old clip still
+// playing when it was a different clip, or else (the same clip, another region, or
+// a fade started in the middle of another) the last picture, held still.
 (function () {
   const MV = (window.MV = window.MV || {});
 
@@ -232,6 +238,35 @@ void main() {
   outColor = vec4(mix(here.rgb, d, uAmount), here.a);
 }`;
 
+  // Crossfade on a channel: the incoming picture by uT over the outgoing one. Alpha
+  // is mixed too, so fading in from an empty channel (or out to one) shows what
+  // lies beneath instead of black.
+  const FADE = `#version 300 es
+precision highp float;
+in vec2 vUv;
+out vec4 outColor;
+uniform sampler2D uNew;
+uniform sampler2D uOld;
+uniform float uT;
+uniform float uHasNew;
+void main() {
+  vec4 n = texture(uNew, vUv);
+  vec4 o = texture(uOld, vUv);
+  float wn = n.a * uHasNew * uT;
+  float wo = o.a * (1.0 - uT);
+  float a = wn + wo;
+  vec3 c = a > 0.0 ? (n.rgb * wn + o.rgb * wo) / a : vec3(0.0);
+  outColor = vec4(c, a);
+}`;
+
+  // A plain copy, alpha and all (holding a channel's last picture for a fade).
+  const KEEP = `#version 300 es
+precision highp float;
+in vec2 vUv;
+out vec4 outColor;
+uniform sampler2D uTex;
+void main() { outColor = texture(uTex, vUv); }`;
+
   const COPY = `#version 300 es
 precision highp float;
 in vec2 vUv;
@@ -273,6 +308,10 @@ void main() {
 ${body}
 }`;
   const RAD = Math.PI / 180;
+  // Strobe's synced divisions in beats: 1/16, 1/8, 1/4 note, half a bar, 1, 2 and 4 bars.
+  // The labels are in effects.js, in the same order.
+  const DIVS = [0.25, 0.5, 1, 2, 4, 8, 16];
+  const divIndex = (v) => Math.max(0, Math.min(DIVS.length - 1, Math.round(v)));
 
   const EFFECTS = {
     // Inverse mapping: for each screen pixel, where in the source it comes from.
@@ -427,8 +466,14 @@ ${body}
   vec4 c = texture(uSrc, vUv);
   float flash = step(fract(uTime * uRate), uDuty);
   outColor = vec4(mix(c.rgb, vec3(uColour), uAmount * flash), c.a);`),
-      set(f, p) {
-        f('uRate', p.rate);
+      // Sync on: the flashes lock to the beat clock, one every division (see DIVS).
+      set(f, p, aspect, beat) {
+        if (p.sync >= 0.5 && beat != null) {
+          f('uTime', beat);
+          f('uRate', 1 / DIVS[divIndex(p.div)]);
+        } else {
+          f('uRate', p.rate);
+        }
         f('uDuty', p.duty);
         f('uColour', p.colour);
         f('uAmount', p.amount);
@@ -535,6 +580,8 @@ ${body}
     const mixer = program(gl, MIXER);
     const copy = program(gl, COPY);
     const dither = program(gl, DITHER);
+    const fade = program(gl, FADE);
+    const keepProg = program(gl, KEEP);
     // The other effects' shaders are compiled the first time one is used.
     const progs = {};
     function effectProgram(type) {
@@ -585,24 +632,38 @@ ${body}
     // A chain's two scratch buffers, made the first time the chain runs an effect.
     function scratch() { return { a: null, b: null }; }
 
-    const chans = [];
-    for (let i = 0; i < CHANNELS; i++) {
-      const srcTex = gl.createTexture();
-      gl.bindTexture(gl.TEXTURE_2D, srcTex);
+    function sourceTexture() {
+      const tex = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, tex);
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([0, 0, 0, 255]));
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      return tex;
+    }
+
+    const chans = [];
+    for (let i = 0; i < CHANNELS; i++) {
       chans.push({
         video: null,
         hasFrame: false,
         scale: [1, 1],
-        srcTex,
+        srcTex: sourceTexture(),
         adj: makeTarget(false, gl.CLAMP_TO_EDGE),
         scratch: scratch(),
         out: null,      // what this clip's chain made this pass
         live: false,
+        pic: null,      // what goes into the chain: adj, or mixd while fading
+        // crossfade: the outgoing picture (prev), the old clip if it still plays
+        // (fadeVideo, uploaded into fadeTex), and the mixed result (mixd). Made on the first fade.
+        fading: false,
+        fadeVideo: null,
+        fadeHasFrame: false,
+        fadeScale: [1, 1],
+        fadeTex: null,
+        prev: null,
+        mixd: null,
       });
     }
     const mix = makeTarget(false, gl.CLAMP_TO_EDGE);
@@ -647,6 +708,31 @@ ${body}
       gl.bindTexture(gl.TEXTURE_2D, tex);
     }
 
+    function upload(tex, v, scale) {
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, v);
+      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+      // Fill the picture, cropping whichever side overhangs.
+      const a = W / H;
+      const r = v.videoWidth / v.videoHeight;
+      scale[0] = r > a ? a / r : 1;
+      scale[1] = r > a ? 1 : r / a;
+    }
+
+    function adjustPass(target, tex, scale, s) {
+      const u = adjust.uniforms;
+      gl.useProgram(adjust.prog);
+      bind(0, tex);
+      gl.uniform1i(u.uTex, 0);
+      gl.uniform2f(u.uScale, scale[0], scale[1]);
+      gl.uniform1f(u.uBright, s.bright);
+      gl.uniform1f(u.uContrast, s.contrast);
+      gl.uniform1f(u.uSat, s.sat);
+      gl.uniform1f(u.uHue, s.hue);
+      pass(target);
+    }
+
     function feedbackPass(pair, srcTex, p) {
       const u = feedback.uniforms;
       gl.useProgram(feedback.prog);
@@ -688,7 +774,7 @@ ${body}
       pass(target);
     }
 
-    function effectPass(type, target, srcTex, p, time) {
+    function effectPass(type, target, srcTex, p, time, beat) {
       const pr = effectProgram(type);
       const u = pr.uniforms;
       gl.useProgram(pr.prog);
@@ -703,7 +789,7 @@ ${body}
       f('uRes', W, H);
       f('uTime', time);
       f('uAspect', W / H);
-      EFFECTS[type].set(f, p, W / H);
+      EFFECTS[type].set(f, p, W / H, beat);
       pass(target);
     }
 
@@ -711,7 +797,8 @@ ${body}
     //   chain: [{ key, type, on, p }] in order (see main.js)
     //   hold:  this frame has no feedback pass due: Feedback shows what it has
     //          without stepping, everything else still answers its sliders at once
-    function runChain(chain, src, sc, time, hold, log) {
+    //   beat:  the beat clock (for Strobe's sync), or null
+    function runChain(chain, src, sc, time, hold, log, beat) {
       let cur = src;
       for (const e of chain) {
         if (!e.on) continue;
@@ -726,7 +813,7 @@ ${body}
         if (!sc.a) { sc.a = makeTarget(false, gl.CLAMP_TO_EDGE); sc.b = makeTarget(false, gl.CLAMP_TO_EDGE); }
         const dst = sc.a.tex === cur ? sc.b : sc.a;
         if (e.type === 'dither') ditherPass(dst, cur, k.pat || (k.pat = makePattern()), e.p);
-        else if (EFFECTS[e.type]) effectPass(e.type, dst, cur, e.p, time);
+        else if (EFFECTS[e.type]) effectPass(e.type, dst, cur, e.p, time, beat);
         else continue;
         cur = dst.tex;
       }
@@ -786,21 +873,57 @@ ${body}
         chans[i].hasFrame = false;
       },
 
+      // A crossfade starts on channel i: hold what it shows now as the outgoing
+      // picture. old: the outgoing clip's player, if it goes on playing during the
+      // fade (a different clip); null to hold the last picture still. Call it
+      // before setVideo() hands the channel its new clip. It runs until frame() is
+      // given a fade of 1 for the channel, or endFade().
+      beginFade(i, old) {
+        const c = chans[i];
+        if (!c.prev) {
+          c.prev = makeTarget(false, gl.CLAMP_TO_EDGE);
+          c.mixd = makeTarget(false, gl.CLAMP_TO_EDGE);
+          c.fadeTex = sourceTexture();
+        }
+        if (c.live) {
+          gl.useProgram(keepProg.prog);
+          bind(0, c.fading ? c.mixd.tex : c.adj.tex);
+          gl.uniform1i(keepProg.uniforms.uTex, 0);
+          pass(c.prev);
+        } else {
+          gl.bindFramebuffer(gl.FRAMEBUFFER, c.prev.fbo);
+          gl.clearColor(0, 0, 0, 0);
+          gl.clear(gl.COLOR_BUFFER_BIT);
+          gl.clearColor(0, 0, 0, 1);
+        }
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        // A fade begun in the middle of another holds the mixed picture still.
+        c.fadeVideo = c.fading ? null : old || null;
+        c.fadeHasFrame = false;
+        c.fading = true;
+      },
+
+      endFade(i) {
+        chans[i].fading = false;
+        chans[i].fadeVideo = null;
+      },
+
+      // For tests: is channel i crossfading.
+      fading(i) { return chans[i].fading; },
+
       // Copy each clip's current frame into its texture. Call once per display frame.
       uploadSources() {
         for (const c of chans) {
           const v = c.video;
-          if (!v || v.readyState < 2 || !v.videoWidth) continue;
-          gl.bindTexture(gl.TEXTURE_2D, c.srcTex);
-          gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
-          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, v);
-          gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
-          c.hasFrame = true;
-          // Fill the picture, cropping whichever side overhangs.
-          const a = W / H;
-          const r = v.videoWidth / v.videoHeight;
-          c.scale[0] = r > a ? a / r : 1;
-          c.scale[1] = r > a ? 1 : r / a;
+          if (v && v.readyState >= 2 && v.videoWidth) {
+            upload(c.srcTex, v, c.scale);
+            c.hasFrame = true;
+          }
+          const o = c.fading ? c.fadeVideo : null;
+          if (o && o.readyState >= 2 && o.videoWidth) {
+            upload(c.fadeTex, o, c.fadeScale);
+            c.fadeHasFrame = true;
+          }
         }
       },
 
@@ -809,7 +932,9 @@ ${body}
       //   state.chain:       the mix's chain
       //     a chain is [{ key, type, on, p }]: p holds that instance's settings by
       //     slider id (Feedback: zoom, rotate (degrees), hue, decay, displace, edge, mix)
+      //   state.channels[i].fade: how far a crossfade is, 0..1 (1 or missing: none)
       //   state.order:       channel indices bottom to top (default 0, 1, 2, 3)
+      //   state.beat, bps:   the beat clock and beats a second (Strobe's sync)
       //   passes:            how many fixed-rate feedback passes are due this frame
       //   time:              seconds, for effects that move by themselves (song time while the song plays)
       frame(state, passes, time, stepLen) {
@@ -817,20 +942,28 @@ ${body}
         for (let i = 0; i < CHANNELS; i++) {
           const c = chans[i];
           const s = state.channels[i];
-          c.live = !!(c.video && c.hasFrame);
+          const t = s.fade == null ? 1 : s.fade;
+          if (c.fading && t >= 1) { c.fading = false; c.fadeVideo = null; }
+          const has = !!(c.video && c.hasFrame);
+          c.live = has || c.fading;
           wake(s.chain || [], c.live);
           if (!c.live) continue;
           any = true;
-          const u = adjust.uniforms;
-          gl.useProgram(adjust.prog);
-          bind(0, c.srcTex);
-          gl.uniform1i(u.uTex, 0);
-          gl.uniform2f(u.uScale, c.scale[0], c.scale[1]);
-          gl.uniform1f(u.uBright, s.bright);
-          gl.uniform1f(u.uContrast, s.contrast);
-          gl.uniform1f(u.uSat, s.sat);
-          gl.uniform1f(u.uHue, s.hue);
-          pass(c.adj);
+          if (has) adjustPass(c.adj, c.srcTex, c.scale, s);
+          c.pic = c.adj.tex;
+          if (c.fading) {
+            if (c.fadeVideo && c.fadeHasFrame) adjustPass(c.prev, c.fadeTex, c.fadeScale, s);
+            const u = fade.uniforms;
+            gl.useProgram(fade.prog);
+            bind(0, c.adj.tex);
+            bind(1, c.prev.tex);
+            gl.uniform1i(u.uNew, 0);
+            gl.uniform1i(u.uOld, 1);
+            gl.uniform1f(u.uT, t);
+            gl.uniform1f(u.uHasNew, has ? 1 : 0);
+            pass(c.mixd);
+            c.pic = c.mixd.tex;
+          }
         }
         const mixChain = state.chain || [];
         wake(mixChain, true);
@@ -846,11 +979,12 @@ ${body}
         const runs = Math.max(passes, 1);
         for (let k = 0; k < runs; k++) {
           const t = time + k * stepLen;
+          const beat = state.beat == null ? null : state.beat + k * stepLen * (state.bps || 2);
           const hold = passes === 0;
           for (let i = 0; i < CHANNELS; i++) {
             const c = chans[i];
             const log = (ran['c' + (i + 1)] = []);
-            c.out = c.live ? runChain(state.channels[i].chain || [], c.adj.tex, c.scratch, t, hold, log) : c.adj.tex;
+            c.out = c.live ? runChain(state.channels[i].chain || [], c.pic, c.scratch, t, hold, log, beat) : c.adj.tex;
           }
           const u = mixer.uniforms;
           gl.useProgram(mixer.prog);
@@ -864,7 +998,7 @@ ${body}
           gl.uniform1f(u.uTime, t);
           gl.uniform1f(u.uAspect, W / H);
           pass(mix);
-          shown = runChain(mixChain, mix.tex, mixScratch, t, hold, (ran.mix = []));
+          shown = runChain(mixChain, mix.tex, mixScratch, t, hold, (ran.mix = []), beat);
         }
       },
 

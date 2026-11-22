@@ -20,6 +20,19 @@
 // name, so the arrangement (arrange.js) can put any of them on any channel at any
 // point in the song. A channel is either played by hand (pads), or told what to show
 // by the arrangement through ch.follow; pads just light up when a channel shows them.
+//
+// Performing, as in Resolume and Live:
+//   fade        each channel's Fade ('cN.fade', 0 to 4 s): a new clip on the channel
+//               crossfades with the old one over that time instead of cutting (fx.js
+//               mixes them before the channel's effects). Stop fades out the same way.
+//   crossfader  'xfade' (0 = A only, 1 = B only, both full in the middle); each channel
+//               is assigned A, B or neither (opt 'cN.xf': 'A', 'B' or '').
+//   follow      a pad can do something after it has played its region N times (a
+//               one-shot: when it reaches its out point): play the next, previous,
+//               a random or the first pad of its column, or the next scene.
+//   autopilot   opt 'scene.auto': Next by itself every N bars or seconds.
+//   quantise    pads, scenes, Go, Next and follow actions go through MV.tempo.queue,
+//               which fires them on the next beat or bar when launch quantise is on.
 (function () {
   const MV = window.MV;
   const P = MV.params;
@@ -44,6 +57,15 @@
     { id: 'oneshot', label: 'One-shot', title: 'Play the region once and hold the last frame' },
     { id: 'gate', label: 'Gate', title: 'Play (looping) only while the pad or key is held down' },
   ];
+  const FOLLOWS = [
+    { id: 'none', label: 'Nothing' },
+    { id: 'next', label: 'Next pad' },
+    { id: 'prev', label: 'Previous pad' },
+    { id: 'random', label: 'Random pad' },
+    { id: 'first', label: 'First pad' },
+    { id: 'scene', label: 'Next scene' },
+  ];
+  const MAX_LOOPS = 64;
   const MIN_LOOP = 0.1; // seconds
   const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
   // The preview draws with a 2D canvas: the nearest canvas mode to each blend (same order as BLENDS).
@@ -62,6 +84,7 @@
   let cued = null;      // the row the preview shows and Go launches
   let launched = null;  // the row launched last (Next goes on from here)
   let litNow = new Map(); // pad index -> progress, for the pads a channel shows right now
+  let queuedNow = { pads: new Set(), scenes: new Set() }; // waiting for a launch boundary
   const preview = { players: [] };
   let showing = true;   // is the Clips pane open (thumbnails only play while it is)
   let grid = null;
@@ -142,14 +165,48 @@
     return entry;
   }
 
-  // Put a pool clip (or nothing) on a channel.
+  // Put a pool clip (or nothing) on a channel. The old clip keeps playing if a
+  // crossfade is showing it.
   function show(ch, entry) {
     if (ch.clip === entry) return;
-    if (ch.clip) ch.video.pause();
+    if (ch.clip && ch.video !== ch.fadeVideo) ch.video.pause();
     ch.clip = entry;
     ch.video = entry ? videoFor(entry, ch.i) : blank;
     fx.setVideo(ch.i, entry ? ch.video : null);
     paint(ch);
+  }
+
+  // ---- crossfades ----------------------------------------------------------
+
+  // How far the channel's crossfade has gone, 0..1 (1: none going on).
+  function fadeT(ch) {
+    if (!(ch.fadeLen > 0)) return 1;
+    return P.clamp((MV.tempo.now() - ch.fadeAt) / (ch.fadeLen * 1000), 0, 1);
+  }
+
+  // The channel is about to show `entry` (or nothing) instead of what it shows
+  // now: with a fade time set, the old picture fades out as the new one fades in.
+  // A different clip goes on playing through the fade; the same clip (another
+  // region) or a fade begun in the middle of another holds its last picture.
+  function fadeFrom(ch, entry) {
+    const len = P.values[ch.id + '.fade'];
+    if (!(len > 0)) { endFade(ch); return; }
+    const mid = fadeT(ch) < 1;
+    const keep = !mid && ch.clip && entry !== ch.clip ? ch.video : null;
+    const was = ch.fadeVideo;
+    if (was && was !== keep && was !== (entry ? videoFor(entry, ch.i) : null)) was.pause();
+    fx.beginFade(ch.i, keep);
+    ch.fadeVideo = keep;
+    ch.fadeAt = MV.tempo.now();
+    ch.fadeLen = len;
+  }
+
+  function endFade(ch) {
+    const v = ch.fadeVideo;
+    if (v && v !== ch.video) v.pause();
+    ch.fadeVideo = null;
+    ch.fadeLen = 0;
+    fx.endFade(ch.i);
   }
 
   // ---- channel actions ------------------------------------------------------
@@ -159,8 +216,9 @@
     if (MV.clips.onTouch) MV.clips.onTouch(ch.i);
   }
 
-  // Stop: the channel goes blank.
+  // Stop: the channel goes blank (fading out, with a fade time set).
   function stop(ch) {
+    if (ch.clip) fadeFrom(ch, null);
     show(ch, null);
     ch.playing = false;
     ch.in = 0;
@@ -205,6 +263,18 @@
 
   function rate(ch) { return Math.pow(2, P.values[ch.id + '.speed']); }
 
+  // The crossfader's gain for a channel: side A is full from 0 to the middle and
+  // falls away to nothing at 1 on a quarter cosine (B the other way round), so the
+  // middle has both at full and the travel near the ends is smooth.
+  function xfSide(ch) { const v = P.opt(ch.id + '.xf', ''); return v === 'A' || v === 'B' ? v : ''; }
+  function xfGain(ch) {
+    const side = xfSide(ch);
+    if (!side) return 1;
+    const x = P.values.xfade;
+    const away = side === 'A' ? x - 0.5 : 0.5 - x; // how far the fader is towards the other side
+    return away <= 0 ? 1 : Math.max(0, Math.cos(away * Math.PI));
+  }
+
   // ---- pads -----------------------------------------------------------------
 
   function padEntry(p) { return p ? pool.get(p.clip) || null : null; }
@@ -214,7 +284,7 @@
   function channelOf(i) { const p = pads[i]; return p ? p.ch : i % COLS; }
 
   function savePads() {
-    P.setOpt('pads', pads.map((p) => p && { clip: p.clip, in: p.in, out: p.out, mode: p.mode, ch: p.ch }));
+    P.setOpt('pads', pads.map((p) => p && { clip: p.clip, in: p.in, out: p.out, mode: p.mode, ch: p.ch, after: p.after, loops: p.loops }));
   }
 
   // Is the channel showing this pad's clip and region?
@@ -237,8 +307,10 @@
     const entry = padEntry(p);
     if (!entry || entry.error) return;
     const ch = chans[p.ch];
+    if (ch.pad !== p || ch.clip !== entry) fadeFrom(ch, entry); // pressing the same pad again starts it over, with no fade
     show(ch, entry);
     ch.pad = p;
+    ch.loops = 0;
     ch.in = p.in;
     ch.out = p.out;
     ch.playing = true;
@@ -246,6 +318,54 @@
     ch.video.currentTime = p.in;
     touch(ch);
     paint(ch);
+  }
+
+  // A hand (or a controller, or a follow action) on a pad: with launch quantise on
+  // it waits for the next beat or bar, one waiting pad per channel. Gate pads are
+  // played live and never wait.
+  function press(i) {
+    const p = pads[i];
+    if (!playable(p)) return;
+    if (p.mode === 'gate') { trigger(i); return; }
+    MV.tempo.queue('ch' + p.ch, () => trigger(i), { pad: i });
+  }
+
+  // The pad a follow action plays after pad i: among the pads of its column that
+  // have a clip that can play. Random picks one of the others if there are any.
+  function followTarget(i, what) {
+    const col = i % COLS;
+    const list = [];
+    for (let k = col; k < pads.length; k += COLS) if (playable(pads[k])) list.push(k);
+    if (!list.length) return null;
+    if (what === 'first') return list[0];
+    if (what === 'random') {
+      const others = list.filter((k) => k !== i);
+      const from = others.length ? others : list;
+      return from[Math.floor(Math.random() * from.length)];
+    }
+    if (what === 'next') return list.find((k) => k > i) ?? list[0];
+    if (what === 'prev') return list.slice().reverse().find((k) => k < i) ?? list[list.length - 1];
+    return null;
+  }
+
+  // Pad p has played its region its number of times (or a one-shot reached its end).
+  function followAction(p) {
+    const i = pads.indexOf(p);
+    if (i < 0 || !p.after || p.after === 'none') return;
+    if (p.after === 'scene') { launchNext(); return; }
+    const j = followTarget(i, p.after);
+    if (j != null) press(j);
+  }
+
+  // The channel's pad went once round its region.
+  function looped(ch) {
+    const p = ch.pad;
+    if (!p || !p.after || p.after === 'none') return;
+    ch.loops = (ch.loops || 0) + 1;
+    if (ch.loops >= (p.loops || 1)) {
+      ch.loops = 0;
+      followAction(p);
+    }
   }
 
   // Let go of a pad: a gate pad stops its channel.
@@ -296,6 +416,16 @@
     paintScenes();
   }
 
+  // The quantised ways in (the scene buttons, Go, Next, autopilot's fallback):
+  // one scene waits at a time, and it takes the place of pads waiting on its channels.
+  function queueScene(fn, r) {
+    for (let c = 0; c < N; c++) MV.tempo.cancel('ch' + c);
+    MV.tempo.queue('scene', fn, { scene: r });
+  }
+  function launch(r) { queueScene(() => launchScene(r), r); }
+  function launchGo() { queueScene(go, cued != null ? cued : nextRow(launched == null ? -1 : launched)); }
+  function launchNext() { queueScene(next, nextRow(launched == null ? -1 : launched)); }
+
   // Go: launch the cued scene and cue the one after it (nothing cued: as Next).
   function go() {
     const r = cued != null ? cued : nextRow(launched == null ? -1 : launched);
@@ -311,6 +441,7 @@
   }
 
   function stopAll() {
+    MV.tempo.cancelAll(); // nothing waiting goes off after Stop all
     for (const ch of chans) if (ch.clip) stop(ch);
     launched = null;
     paintScenes();
@@ -338,6 +469,8 @@
       clip: entry.name, in: 0, out: null,
       mode: old ? old.mode : 'loop',
       ch: ch != null ? ch : old ? old.ch : i % COLS,
+      after: old ? old.after : 'none',
+      loops: old ? old.loops : 1,
     });
     const was = old && liveChannel(old);
     if (was) was.pad = null;
@@ -416,6 +549,8 @@
         out: ok(p.out) && p.out > (ok(p.in) ? p.in : 0) ? p.out : null,
         mode: MODES.some((m) => m.id === p.mode) ? p.mode : 'loop',
         ch: Number.isInteger(p.ch) && p.ch >= 0 && p.ch < N ? p.ch : 0,
+        after: FOLLOWS.some((f) => f.id === p.after) ? p.after : 'none',
+        loops: Number.isInteger(p.loops) && p.loops >= 1 && p.loops <= MAX_LOOPS ? p.loops : 1,
       };
     });
   }
@@ -466,7 +601,7 @@
       if (e.shiftKey || e.target === num || !pads[i]) return;
       held = true;
       try { root.setPointerCapture(e.pointerId); } catch (err) { /* synthetic event */ }
-      trigger(i);
+      press(i);
     });
     const up = () => { if (held) { held = false; release(i); } };
     root.addEventListener('pointerup', up);
@@ -484,7 +619,7 @@
     const launch = el('button', 'slaunch', '▶');
     launch.title = 'Launch scene ' + (r + 1) + ': every pad in this row plays; a channel with nothing in this row stops';
     launch.setAttribute('aria-label', 'Launch scene ' + (r + 1));
-    launch.addEventListener('click', () => launchScene(r));
+    launch.addEventListener('click', () => MV.clips.launch(r));
     const name = el('button', 'sname', String(r + 1));
     name.title = 'Cue scene ' + (r + 1) + ': the preview shows it and Go launches it. Click again to uncue.';
     name.addEventListener('click', () => cue(cued === r ? null : r));
@@ -522,8 +657,69 @@
     const nx = el('button', 'btn sm', 'Next');
     nx.title = 'Launch the scene after the one launched last';
     nx.addEventListener('click', () => P.target('scene.next').fire());
-    btns.append(go, P.learnDot('scene.go', 'go: launch the cued scene'), nx, P.learnDot('scene.next', 'next scene'));
-    box.append(preview.label, c, btns);
+    // Autopilot: Next by itself every so many bars (or seconds), with a countdown.
+    const auto = (preview.auto = el('button', 'btn sm', 'Auto'));
+    auto.title = 'Autopilot: Next by itself on a schedule (Every below)';
+    auto.addEventListener('click', () => P.target('scene.auto').fire());
+    preview.count = el('span', 'pvcount');
+    preview.count.title = 'Time to the next autopilot launch';
+    btns.append(go, P.learnDot('scene.go', 'go: launch the cued scene'), nx, P.learnDot('scene.next', 'next scene'),
+      auto, P.learnDot('scene.auto', 'autopilot'), preview.count);
+    const every = el('div', 'pvauto');
+    const unit = (preview.unit = el('select'));
+    unit.setAttribute('aria-label', 'Autopilot counts in');
+    unit.title = 'Autopilot counts in bars of the tempo, or in seconds';
+    unit.add(new Option('bars', 'bars'));
+    unit.add(new Option('seconds', 'seconds'));
+    unit.value = autoUnit();
+    unit.addEventListener('change', () => {
+      P.setOpt('scene.autoUnit', unit.value);
+      autoState.due = null;
+      P.apply('scene.autoEvery', P.values['scene.autoEvery']); // its value reads in the new unit
+    });
+    every.append(P.row('scene.autoEvery'), unit);
+    box.append(preview.label, c, btns, every);
+  }
+
+  // ---- autopilot ------------------------------------------------------------
+
+  // due: when the next launch is, in beats (bars) or seconds of the clock.
+  const autoState = { due: null, unit: null };
+  function autoUnit() { return P.opt('scene.autoUnit', 'bars') === 'seconds' ? 'seconds' : 'bars'; }
+
+  function autoTick() {
+    if (!P.opt('scene.auto', false)) { autoState.due = null; paintAuto(null); return; }
+    const unit = autoUnit();
+    const n = Math.round(P.values['scene.autoEvery']);
+    const bars = unit === 'bars';
+    const B = MV.tempo.bar;
+    const x = bars ? MV.tempo.beat() : MV.tempo.now() / 1000;
+    const step = bars ? n * B : n;
+    // Start counting (or again, when the clock jumped or the interval got shorter).
+    // In bars the launches land on bar lines.
+    if (autoState.due == null || autoState.unit !== unit || autoState.due - x > step + 1e-6) {
+      autoState.unit = unit;
+      autoState.due = bars ? (Math.floor(x / B + 1e-9) + n) * B : x + n;
+    }
+    if (x >= autoState.due) {
+      // On schedule already, so not through the launch queue (that would be a bar late).
+      next();
+      autoState.due += step;
+      if (x >= autoState.due) autoState.due = x + step; // fell far behind: count from now
+    }
+    paintAuto(autoState.due - x, bars);
+  }
+
+  function paintAuto(left, bars) {
+    if (!preview.auto) return;
+    const on = left != null;
+    preview.auto.classList.toggle('on', on);
+    let text = '';
+    if (on) {
+      if (!bars) text = left.toFixed(1) + ' s';
+      else text = left > MV.tempo.bar ? Math.ceil(left / MV.tempo.bar) + ' bars' : Math.ceil(left - 1e-6) + (Math.ceil(left - 1e-6) === 1 ? ' beat' : ' beats');
+    }
+    if (preview.count.textContent !== text) preview.count.textContent = text;
   }
 
   function player(c) {
@@ -744,12 +940,29 @@
   // Once a frame: lit pads and their progress bars.
   function paintLit() {
     const lit = (litNow = litPads());
+    queuedNow = queuedPads();
     for (let i = 0; i < pads.length; i++) {
       const u = padUi[i];
       const on = lit.has(i);
       if (on !== u.lit) { u.lit = on; u.root.classList.toggle('lit', on); }
       if (on) u.bar.firstElementChild.style.width = (lit.get(i) * 100).toFixed(1) + '%';
+      const q = queuedNow.pads.has(i);
+      if (q !== u.queued) { u.queued = q; u.root.classList.toggle('queued', q); }
     }
+    for (let r = 0; r < sceneUi.length; r++) {
+      const q = queuedNow.scenes.has(r);
+      if (q !== sceneUi[r].queued) { sceneUi[r].queued = q; sceneUi[r].root.classList.toggle('queued', q); }
+    }
+  }
+
+  // The pads and scenes waiting for a launch boundary.
+  function queuedPads() {
+    const out = { pads: new Set(), scenes: new Set() };
+    for (const e of MV.tempo.pending()) {
+      if (e.info.pad != null) out.pads.add(e.info.pad);
+      if (e.info.scene != null) out.scenes.add(e.info.scene);
+    }
+    return out;
   }
 
   // ---- the pad card (inspector) ---------------------------------------------
@@ -818,7 +1031,7 @@
       btns.append(b);
       return b;
     };
-    card.play = button('Play', 'Play this pad (as pressing it does)', () => trigger(selPad));
+    card.play = button('Play', 'Play this pad (as pressing it does)', () => press(selPad));
     card.setIn = button('In', 'Start the region here', () => setIn(padOf(selPad)));
     card.setOut = button('Out', 'End the region here', () => setOut(padOf(selPad)));
     card.all = button('All', 'The whole clip again', () => wholeClip(padOf(selPad)));
@@ -869,7 +1082,37 @@
     card.dot = P.learnDot('pad.1', 'pad 1');
     row.append(chLabel, chPick, el('span', 'grow'), card.note, card.dot);
 
-    root.append(head, card.clip, view, card.time, btns, modes, row);
+    // Follow action: what happens once the pad has played its region N times.
+    const frow = el('div', 'prow');
+    const fLabel = el('label', '', 'After');
+    const fPick = (card.after = el('select'));
+    fPick.id = 'padAfter';
+    fLabel.htmlFor = fPick.id;
+    fPick.title = 'Follow action: what plays once this pad has played its region the number of times (a one-shot: when it reaches its end). Pads are taken from this pad\'s column.';
+    for (const f of FOLLOWS) fPick.add(new Option(f.label, f.id));
+    fPick.addEventListener('change', () => {
+      const p = padOf(selPad);
+      if (!p) return;
+      p.after = fPick.value;
+      padChanged(p);
+    });
+    const loops = (card.loops = el('input'));
+    loops.type = 'number';
+    loops.min = 1;
+    loops.max = MAX_LOOPS;
+    loops.step = 1;
+    loops.setAttribute('aria-label', 'After how many loops');
+    loops.title = 'After this many times round the region (1 to 64)';
+    loops.addEventListener('change', () => {
+      const p = padOf(selPad);
+      if (!p) return;
+      p.loops = P.clamp(Math.round(Number(loops.value) || 1), 1, MAX_LOOPS);
+      padChanged(p);
+    });
+    card.loopsText = el('span', 'pnote', 'loops');
+    frow.append(fLabel, fPick, loops, card.loopsText);
+
+    root.append(head, card.clip, view, card.time, btns, modes, row, frow);
     return root;
   }
 
@@ -964,6 +1207,12 @@
     }
     card.ch.value = channelOf(i);
     card.ch.disabled = !p;
+    card.after.value = p ? p.after : 'none';
+    card.after.disabled = !p;
+    if (document.activeElement !== card.loops) card.loops.value = p ? p.loops : 1;
+    // A one-shot follows when it reaches its end; the count is for loops.
+    card.loops.disabled = card.loopsText.hidden = !p || p.after === 'none' || p.mode === 'oneshot';
+    card.loops.hidden = card.loopsText.hidden;
     const id = 'pad.' + (i + 1);
     if (card.dot.dataset.learn !== id) {
       card.dot.dataset.learn = id;
@@ -985,6 +1234,7 @@
 
   function tick(ch) {
     ch.blank = false;
+    fadeTick(ch);
     if (ch.follow) { followTick(ch, ch.follow); return; }
     if (!ch.clip) return;
     const v = ch.video;
@@ -995,14 +1245,21 @@
       const a = ch.in;
       const b = outPoint(ch);
       const whole = a <= 0 && ch.out == null;
-      // The browser loops a whole clip more smoothly than a seek can.
-      v.loop = loop && whole;
+      // The browser loops a whole clip more smoothly than a seek can, but then
+      // the loops cannot be counted, so a pad with a follow action loops by seeking.
+      const counting = !!(ch.pad && ch.pad.after && ch.pad.after !== 'none');
+      v.loop = loop && whole && !counting;
       const t = v.currentTime;
-      if (loop && !whole) {
-        if (!v.seeking && (t >= b || t < a - 0.05 || v.ended)) v.currentTime = a;
+      if (loop && (!whole || counting)) {
+        if (!v.seeking && (t >= b || t < a - 0.05 || v.ended)) {
+          const round = t >= b || v.ended; // not a scrub to before the region
+          v.currentTime = a;
+          if (round) looped(ch);
+        }
       } else if (!loop && ch.playing && !v.seeking && (v.ended || (ch.out != null && t >= b))) {
         ch.playing = false; // played through once: hold the last frame
         paint(ch);
+        if (ch.pad) followAction(ch.pad);
       }
     }
 
@@ -1022,6 +1279,17 @@
     paintHead(ch);
   }
 
+  // A crossfade that has run its time lets the old clip go. While it runs, the
+  // old clip plays and pauses with the transport like the channel's own.
+  function fadeTick(ch) {
+    if (!ch.fadeLen) return;
+    if (fadeT(ch) >= 1) { endFade(ch); return; }
+    const v = ch.fadeVideo;
+    if (!v || v === ch.video) return;
+    if (running() && v.paused) v.play().catch(() => {});
+    else if (!running() && !v.paused) v.pause();
+  }
+
   // The arrangement says what this channel shows right now:
   //   { blank } or { entry, in, out, loop, rate, pos, run }
   function followTick(ch, f) {
@@ -1032,6 +1300,7 @@
       if (ch.clip && !ch.video.paused) ch.video.pause();
       return;
     }
+    if (f.entry !== ch.clip) fadeFrom(ch, f.entry); // a block with another clip crossfades as a pad would
     show(ch, f.entry);
     const v = ch.video;
     const d = dur(ch);
@@ -1076,6 +1345,7 @@
     ui.bypass.classList.toggle('on', P.opt(ch.id + '.bypass', false));
     ui.solo.classList.toggle('on', P.opt(ch.id + '.solo', false));
     ui.strip.classList.toggle('muted', silenced(ch));
+    for (const b of ui.xf.children) b.classList.toggle('on', b.dataset.side === xfSide(ch));
     ui.blend.value = P.opt(ch.id + '.blend', 0);
     const whole = ch.in <= 0 && ch.out == null;
     ui.region.hidden = whole || !d;
@@ -1160,6 +1430,7 @@
 
     const ch = {
       i, id, clip: null, video: blank, playing: false, in: 0, out: null, follow: null, blank: false, pad: null, ui: {}, state: {},
+      loops: 0, fadeVideo: null, fadeAt: 0, fadeLen: 0,
       get loaded() { return !!this.clip; },
       get name() { return this.clip ? this.clip.name : ''; },
       get error() { return this.clip ? this.clip.error : ''; },
@@ -1172,6 +1443,8 @@
     P.define({ id: id + '.contrast', label: 'Contrast', min: 0, max: 2, def: 1, fmt: pct });
     P.define({ id: id + '.sat', label: 'Saturation', min: 0, max: 2, def: 1, fmt: pct });
     P.define({ id: id + '.hue', label: 'Hue', min: -0.5, max: 0.5, def: 0, fmt: (v) => Math.round(v * 360) + '°' });
+    P.define({ id: id + '.fade', label: 'Fade', min: 0, max: 4, def: 0, anchor: 0, curve: 2,
+      fmt: (v) => (v < 0.005 ? 'cut' : v.toFixed(2) + ' s') });
 
     // Play, Start and Loop no longer have buttons of their own (pads do that job),
     // but controllers mapped to them before keep working.
@@ -1256,6 +1529,21 @@
     front.addEventListener('click', () => P.target(id + '.front').fire());
     stack.append(ui.place, ui.back, ui.fwd, front, P.learnDot(id + '.front', 'bring channel ' + n + ' to the front'));
 
+    // Which side of the crossfader the channel is on: A, B or neither (—).
+    const xf = el('div', 'sxf');
+    xf.append(el('span', 'splace', 'crossfader'));
+    const sides = (ui.xf = el('div', 'seg'));
+    sides.setAttribute('role', 'group');
+    sides.setAttribute('aria-label', 'Channel ' + n + ' crossfader side');
+    for (const [side, label, title] of [['A', 'A', 'Side A of the crossfader'], ['B', 'B', 'Side B of the crossfader'], ['', '—', 'Not on the crossfader']]) {
+      const b = el('button', 'btn sm', label);
+      b.dataset.side = side;
+      b.title = title;
+      b.addEventListener('click', () => { P.setOpt(id + '.xf', side); paint(ch); });
+      sides.append(b);
+    }
+    xf.append(sides);
+
     const grip = head.querySelector('.num');
     grip.title = 'Drag to restack: the strips go from the back layer on the left to the front on the right';
     grip.addEventListener('pointerdown', () => { strip.draggable = true; });
@@ -1273,7 +1561,7 @@
       MV.clips.dragging = null;
     });
 
-    strip.append(head, scrub, route, stack, P.row(id + '.level'));
+    strip.append(head, scrub, route, stack, xf, P.row(id + '.level'), P.row(id + '.fade'));
     pane.append(strip);
     // Clicking anywhere on a strip opens that channel's effects in the inspector.
     strip.addEventListener('pointerdown', () => { if (MV.clips.onSelect) MV.clips.onSelect(i, null); }, true);
@@ -1299,9 +1587,18 @@
       for (let i = 0; i < N; i++) chans.push(build(i, opts.chans));
       wireStackDrop(opts.chans);
       paintOrder();
-      P.button('scene.go', go);
-      P.button('scene.next', next);
+      P.button('scene.go', launchGo);
+      P.button('scene.next', launchNext);
       P.button('clips.stop', stopAll);
+      P.button('scene.auto', () => {
+        P.setOpt('scene.auto', !P.opt('scene.auto', false));
+        autoState.due = null;
+      });
+      P.define({ id: 'scene.autoEvery', label: 'Every', min: 1, max: 64, def: 8,
+        fmt: (v) => Math.round(v) + (autoUnit() === 'bars' ? (Math.round(v) === 1 ? ' bar' : ' bars') : ' s') });
+      P.define({ id: 'xfade', label: 'Crossfader', min: 0, max: 1, def: 0.5,
+        fmt: (v) => (Math.abs(v - 0.5) < 0.005 ? 'A + B' : v < 0.5 ? 'A ' + Math.round((0.5 - v) * 200) + '%' : 'B ' + Math.round((v - 0.5) * 200) + '%') });
+      if (opts.xfade) opts.xfade.append(P.row('xfade'));
       buildCard();
       if (opts.preview) buildPreview(opts.preview);
       restorePads(P.opt('pads', []));
@@ -1351,6 +1648,7 @@
 
     tick() {
       for (const ch of chans) tick(ch);
+      autoTick();
       thumbs(performance.now());
       paintLit();
       paintCardHead();
@@ -1365,7 +1663,8 @@
       return chans.map((ch) => {
         const s = ch.state;
         const v = P.values;
-        s.level = ch.blank || silenced(ch) ? 0 : v[ch.id + '.level'];
+        s.level = ch.blank || silenced(ch) ? 0 : v[ch.id + '.level'] * xfGain(ch);
+        s.fade = fadeT(ch);
         s.mode = P.opt(ch.id + '.blend', 0);
         s.bright = v[ch.id + '.bright'];
         s.contrast = v[ch.id + '.contrast'];
@@ -1416,13 +1715,13 @@
       if (m) {
         const i = parseInt(m[1], 10) - 1;
         if (i < 0 || i >= pads.length) return null;
-        return { type: 'pad', press: () => trigger(i), release: () => release(i) };
+        return { type: 'pad', press: () => press(i), release: () => release(i) };
       }
       m = /^scene\.(\d+)$/.exec(id);
       if (m) {
         const r = parseInt(m[1], 10) - 1;
         if (r < 0 || r >= rows()) return null;
-        return { type: 'pad', press: () => launchScene(r), release: () => {} };
+        return { type: 'pad', press: () => launch(r), release: () => {} };
       }
       return null;
     },
@@ -1452,12 +1751,14 @@
         const p = pads[i];
         if (!p) return 'empty';
         if (!playable(p)) return 'missing';
+        if (queuedNow.pads.has(i)) return 'queued';
         return litNow.has(i) ? 'playing' : 'loaded';
       }
       m = /^scene\.(\d+)$/.exec(id);
       if (m) {
         const r = parseInt(m[1], 10) - 1;
         if (r >= rows() || !rowHas(r)) return 'empty';
+        if (queuedNow.scenes.has(r)) return 'queued';
         return r === launched ? 'launched' : r === cued ? 'cued' : 'clips';
       }
       return null;
@@ -1468,6 +1769,14 @@
     go,
     next,
     stopAll,
+    // The quantised ways in: as a hand on the pad, the scene button, Go and Next.
+    press,
+    launch,
+    launchGo,
+    launchNext,
+    followTarget,
+    xfGain(i) { return xfGain(chans[i]); },
+    get autoDue() { return autoState.due; },
     get cued() { return cued; },
     get launched() { return launched; },
     // For tests: how many preview players are running.

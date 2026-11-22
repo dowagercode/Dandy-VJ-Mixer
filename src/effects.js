@@ -110,8 +110,11 @@
       { id: 'ny', label: 'Down', min: 1, max: 16, def: 2, fmt: int },
       { id: 'mirror', label: 'Mirror alternate', min: 0, max: 1, def: 0, fmt: sw },
     ] },
-    strobe: { name: 'Strobe', about: 'Flashes to black or white at a steady rate (on song time while the song plays).', params: [
+    strobe: { name: 'Strobe', about: 'Flashes to black or white at a steady rate (on song time while the song plays), or with Sync on, locked to the beat.', params: [
       { id: 'rate', label: 'Rate', min: 0.5, max: 30, def: 4, anchor: 0.5, curve: 1.8, fmt: (v) => v.toFixed(1) + ' Hz' },
+      { id: 'sync', label: 'Sync', min: 0, max: 1, def: 0, fmt: sw },
+      // Same order as DIVS in fx.js.
+      { id: 'div', label: 'Division', min: 0, max: 6, def: 2, fmt: (v) => ['1/16', '1/8', '1/4', '1/2 bar', '1 bar', '2 bars', '4 bars'][Math.round(v)] },
       { id: 'duty', label: 'Duty', min: 0.02, max: 0.98, def: 0.5, fmt: pct },
       { id: 'colour', label: 'Colour', min: 0, max: 1, def: 1, fmt: (v) => (v < 0.02 ? 'black' : v > 0.98 ? 'white' : pct(v)) },
       { id: 'amount', label: 'Amount', min: 0, max: 1, def: 1, fmt: pct },
