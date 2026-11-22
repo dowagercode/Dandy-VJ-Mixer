@@ -21,7 +21,7 @@
   };
   const ACTIONS = {
     unused: 'not used', ignored: 'device ignored', unmapped: 'not mapped', learned: 'learned',
-    pickup: 'waiting for pickup', set: 'set', fired: 'fired', held: 'no action',
+    pickup: 'waiting for pickup', set: 'set', fired: 'fired', released: 'released', held: 'no action',
   };
 
   let tracks = new Map();
@@ -289,7 +289,11 @@
       s = 'now ' + t.last + '   range ' + t.min + '–' + t.max + '   ' + t.n + ' msg   biggest step ' + Math.round(t.maxStep) +
         '   jumps ' + t.jumps + (t.repeats ? '   repeats ' + t.repeats : '');
     }
-    if (t.target) s += '   → ' + t.target;
+    // The control's name as the arrangement's lanes call it ('Mix Wave 2 Amount'), then its id.
+    if (t.target) {
+      const name = MV.arr && MV.arr.label ? MV.arr.label(t.target) : t.target;
+      s += '   → ' + (name && name !== t.target ? name + ' (' + t.target + ')' : t.target);
+    }
     r.stats.textContent = s;
     r.row.classList.toggle('jumpy', t.jumps > 0);
     r.why.textContent = '';

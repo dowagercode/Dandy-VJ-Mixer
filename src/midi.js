@@ -2,7 +2,13 @@
 //
 // The page hands over a host object:
 //   target(id)      -> { type: 'slider', get(), set(v) } with v in 0..1,
-//                      or { type: 'button', fire() }, or null
+//                      or { type: 'button', fire() },
+//                      or { type: 'pad', press(), release() } (hears note off too), or null
+//   note(num, dev)  -> the target an unmapped note plays by default (the clip pads), or null
+//   cc(num, dev)    -> the target an unmapped CC drives by default (Push's scene buttons), or null
+//   light(id)       -> how a target's light should look now: 'off', 'dim', 'on', or for pads
+//                      'empty' | 'loaded' | 'playing' | 'missing', for scenes
+//                      'empty' | 'clips' | 'cued' | 'launched'; null for no light
 //   onMaps()        -> mappings or learn state changed, redraw the learn dots
 //   onDevices()     -> the device list changed
 //   onActivity(name)-> a listening device sent something
@@ -12,11 +18,30 @@
 //
 // Mappings are saved per controller name, so each controller keeps its own
 // layout and replugging just works.
+//
+// Lights go the other way: a controller with an output of the same name (Push's
+// User Port by default, others when ticked) is sent each mapped control's state
+// back on the same note or CC, so its pads and buttons show what they do.
 (function () {
   const MV = (window.MV = window.MV || {});
 
   const LS_MAPS = 'mv.midi.maps';
   const LS_LISTEN = 'mv.midi.listen';
+  const LS_LIGHTS = 'mv.midi.lights';
+
+  // Light values per kind of control. The Push 2 numbers are from its MIDI spec and
+  // not yet checked on hardware: pads and the RGB buttons (scene buttons, the two
+  // rows under the display) take palette indices (0 off, 122 white, 124 dark grey,
+  // 125 blue, 126 green, 127 red); the plain white buttons take a brightness
+  // (0 off, 1 to 6 dim, 127 bright). Other controllers just get on (127) or off (0).
+  const LIGHTS = {
+    rgb: { off: 0, empty: 0, dim: 124, on: 122, loaded: 124, playing: 126, missing: 127, clips: 124, cued: 125, launched: 126 },
+    white: { off: 0, empty: 0, dim: 4, on: 127, loaded: 4, playing: 127, missing: 4, clips: 4, cued: 20, launched: 127 },
+    plain: { off: 0, empty: 0, dim: 0, on: 127, loaded: 0, playing: 127, missing: 0, clips: 0, cued: 127, launched: 127 },
+  };
+  const FLASH_MS = 150; // how long a momentary button stays bright after it fired (see main.js)
+  const isPush = (name) => /\bpush\b/i.test(name);
+  const pushRgbCc = (n) => (n >= 20 && n <= 27) || (n >= 36 && n <= 43) || (n >= 102 && n <= 109);
 
   function load(key) {
     try { return JSON.parse(localStorage.getItem(key)) || {}; } catch (e) { return {}; }
@@ -27,6 +52,7 @@
 
   let maps = load(LS_MAPS);       // { deviceName: { 'cc:1:14': targetId } }
   let listen = load(LS_LISTEN);   // { deviceName: true | false }
+  let lightsPref = load(LS_LIGHTS); // { deviceName: true | false }: send it lights
   let host = null;
   let access = null;
   let learning = null;
@@ -34,9 +60,12 @@
   const state = {};               // 'device|key' -> { last, picked }
   const taps = [];                // monitor hooks: called with a record for every message
 
-  // Live gets first claim on the Ableton boxes, so the engine ignores them unless told otherwise.
+  // Live gets first claim on the Ableton boxes, so the engine ignores them unless
+  // told otherwise. The exception is a Push's User Port: Live leaves that one to
+  // other software (press User on Push 2, switch Push 3 to User mode).
   function listens(name) {
-    return name in listen ? listen[name] : !/\b(push|move)\b/i.test(name);
+    if (name in listen) return listen[name];
+    return /user port/i.test(name) || !/\b(push|move)\b/i.test(name);
   }
 
   function connected() {
@@ -59,11 +88,12 @@
     for (const p of portLabels()) {
       p.input.onmidimessage = (e) => onMessage(p.name, e.data, { port: p.port, time: e.timeStamp });
     }
+    refreshLights(); // a controller that just came back gets every light again
     host.onDevices();
   }
 
   // Turn raw bytes into a record the monitor can show: what kind of message, which
-  // control, what value. Only 'cc' and 'note' go on to drive anything.
+  // control, what value. Only 'cc', 'note' and 'noteoff' go on to drive anything.
   function decode(name, d, meta) {
     const now = performance.now();
     const r = {
@@ -75,7 +105,7 @@
       kind: 'other', ch: null, num: null, val: null,
       listened: listens(name),
       target: null,
-      action: 'unused',   // unused | ignored | unmapped | learned | pickup | set | fired | held
+      action: 'unused',   // unused | ignored | unmapped | learned | pickup | set | fired | released | held
       out: null,          // slider position after the message, 0..1
     };
     if (!d || !d.length) return r;
@@ -106,12 +136,25 @@
 
   function route(r) {
     const { device: name, kind, ch, num, val } = r;
-    if (kind !== 'cc' && kind !== 'note') return;
+    if (kind !== 'cc' && kind !== 'note' && kind !== 'noteoff') return;
     if (!r.listened) { r.action = 'ignored'; return; }
     host.onActivity(name);
 
-    const key = kind + ':' + ch + ':' + num;
+    // A note off shares its key with the note, so it finds the same mapping.
+    const key = (kind === 'noteoff' ? 'note' : kind) + ':' + ch + ':' + num;
     const sk = name + '|' + key;
+
+    // Letting go of a key only matters to a pad (a gate pad stops); it never teaches anything.
+    if (kind === 'noteoff') {
+      const id = (maps[name] && maps[name][key]) || (host.note && host.note(num, name));
+      const t = id && host.target(id);
+      if (t && t.type === 'pad') {
+        t.release();
+        r.target = id;
+        r.action = 'released';
+      }
+      return;
+    }
     r.action = 'unmapped';
 
     if (learning) {
@@ -120,16 +163,17 @@
         learning = null;
         host.onMaps();
       } else {
-        // Sliders take knobs and faders; buttons take pads, keys or a pressed CC button.
+        // Sliders take knobs and faders; buttons and pads take pads, keys or a pressed CC button.
         if (t.type === 'slider' && kind !== 'cc') return;
-        if (t.type === 'button' && kind === 'cc' && val < 64) return;
+        if (t.type !== 'slider' && kind === 'cc' && val < 64) return;
         (maps[name] = maps[name] || {})[key] = learning;
         save(LS_MAPS, maps);
+        refreshLights();
         r.target = learning;
         r.action = 'learned';
         learning = null;
         host.onMaps();
-        if (t.type === 'button') {
+        if (t.type !== 'slider') {
           state[sk] = { last: val, picked: true };
           return; // the press that taught the mapping does not also fire it
         }
@@ -137,12 +181,31 @@
       }
     }
 
-    const id = maps[name] && maps[name][key];
+    // An unmapped note can still play a clip pad (pad k answers to note 36 + k, or
+    // its Session-view place on a Push) until it learns a note of its own; an
+    // unmapped CC can still launch a scene from Push's scene buttons.
+    const def = kind === 'note' ? host.note && host.note(num, name) : host.cc && host.cc(num, name);
+    const id = (maps[name] && maps[name][key]) || def || null;
     if (!id) return;
     const t = host.target(id);
     if (!t) return;
     r.target = id;
     const s = state[sk] || (state[sk] = { last: null, picked: false });
+
+    if (t.type === 'pad') {
+      // A CC button acts as a pad too: pressed at 64 and up, let go below.
+      if (kind === 'cc') {
+        const was = (s.last || 0) >= 64;
+        s.last = val;
+        if ((val >= 64) === was) { r.action = 'held'; return; }
+        if (!was) { t.press(); r.action = 'fired'; }
+        else { t.release(); r.action = 'released'; }
+        return;
+      }
+      t.press();
+      r.action = 'fired';
+      return;
+    }
 
     if (t.type === 'button') {
       r.action = 'held';
@@ -184,9 +247,112 @@
     return found;
   }
 
+  // ---- lights ---------------------------------------------------------------
+
+  const sent = {};      // device name -> Map(key -> value last sent)
+  const defaults = {};  // device name -> [[key, target id]] for its unmapped notes and CCs
+  const fakes = new Map(); // tests: name -> a stand-in output that records what it is sent
+
+  function lightsOn(name) {
+    return name in lightsPref ? lightsPref[name] : isPush(name) && /user port/i.test(name);
+  }
+
+  function outputFor(name) {
+    if (fakes.has(name)) return fakes.get(name);
+    if (!access || !access.outputs) return null;
+    for (const o of access.outputs.values()) if (o.name === name && o.state !== 'disconnected') return o;
+    return null;
+  }
+
+  // Controllers that are listened to, want lights and have an output to send them on.
+  function litDevices() {
+    const names = new Set(fakes.keys());
+    for (const input of connected()) names.add(input.name || 'Unknown controller');
+    const list = [];
+    for (const name of names) {
+      if (!listens(name) || !lightsOn(name)) continue;
+      const out = outputFor(name);
+      if (out) list.push({ name, out });
+    }
+    return list;
+  }
+
+  // The notes and CCs a controller drives without any learning (worked out once,
+  // again when mappings or the pad grid change).
+  function defaultsFor(name) {
+    if (defaults[name]) return defaults[name];
+    const list = [];
+    for (let n = 0; n < 128; n++) {
+      const a = host.note && host.note(n, name);
+      if (a) list.push(['note:1:' + n, a]);
+      const b = host.cc && host.cc(n, name);
+      if (b) list.push(['cc:1:' + n, b]);
+    }
+    return (defaults[name] = list);
+  }
+
+  function palette(name, kind, num) {
+    if (!isPush(name)) return LIGHTS.plain;
+    return kind === 'note' || pushRgbCc(num) ? LIGHTS.rgb : LIGHTS.white;
+  }
+
+  function sendLight(out, key, v) {
+    const [kind, ch, num] = key.split(':');
+    try { out.send([(kind === 'cc' ? 0xb0 : 0x90) | ((parseInt(ch, 10) - 1) & 15), parseInt(num, 10), v]); }
+    catch (e) { /* unplugged while sending */ }
+  }
+
+  // Once a frame: work out every light and send only the ones that changed.
+  function lights() {
+    if (!host || !host.light) return;
+    for (const { name, out } of litDevices()) {
+      const want = new Map();
+      const mine = maps[name] || {};
+      for (const key in mine) want.set(key, mine[key]);
+      for (const [key, id] of defaultsFor(name)) if (!want.has(key)) want.set(key, id);
+      const was = sent[name] || (sent[name] = new Map());
+      const now = new Map();
+      for (const [key, id] of want) {
+        const st = host.light(id);
+        if (st == null) continue; // a knob or fader: nothing to light
+        const kind = key.slice(0, key.indexOf(':'));
+        const v = palette(name, kind, parseInt(key.slice(key.lastIndexOf(':') + 1), 10))[st];
+        now.set(key, v == null ? 0 : v);
+      }
+      for (const [key, v] of now) {
+        if (was.get(key) !== v) { sendLight(out, key, v); was.set(key, v); }
+      }
+      // A control that lost its mapping goes dark.
+      for (const [key, v] of was) {
+        if (now.has(key)) continue;
+        if (v !== 0) sendLight(out, key, 0);
+        was.delete(key);
+      }
+    }
+  }
+
+  // Forget what was sent, so the next frame sends every light again (and turns off
+  // the ones nothing maps to any more).
+  function refreshLights() {
+    for (const name in defaults) delete defaults[name];
+    for (const name in sent) for (const key of sent[name].keys()) sent[name].set(key, NaN);
+  }
+
+  // The page is going away: every light off, so the controller is not left lit.
+  function blankLights() {
+    for (const { name, out } of litDevices()) {
+      for (const [key, v] of sent[name] || []) if (v !== 0) sendLight(out, key, 0);
+      delete sent[name];
+    }
+  }
+
   MV.midi = {
+    flashMs: FLASH_MS,
+
     init(h) {
       host = h;
+      window.addEventListener('beforeunload', blankLights);
+      window.addEventListener('pagehide', blankLights);
       if (!navigator.requestMIDIAccess) {
         status = 'unsupported';
         host.onDevices();
@@ -216,7 +382,7 @@
         const name = input.name || 'Unknown controller';
         if (seen.has(name)) continue;
         seen.add(name);
-        list.push({ name, listen: listens(name) });
+        list.push({ name, listen: listens(name), lights: outputFor(name) ? lightsOn(name) : null });
       }
       return list;
     },
@@ -224,8 +390,27 @@
     setListen(name, on) {
       listen[name] = !!on;
       save(LS_LISTEN, listen);
+      refreshLights();
       host.onDevices();
     },
+
+    // Send lights back to this controller (only does anything if it has an output of the same name).
+    setLights(name, on) {
+      if (!on) blankLights();
+      lightsPref[name] = !!on;
+      save(LS_LIGHTS, lightsPref);
+      refreshLights();
+      host.onDevices();
+    },
+
+    listening: listens,
+    lightsOn,
+
+    // Once a frame (main.js): lights that changed go out to the controllers.
+    tick: lights,
+    // The pad grid changed size, or something else the default lights depend on.
+    refreshLights,
+    blankLights,
 
     // Click on a learn dot: mapped -> unmap; waiting -> cancel; otherwise wait for a control.
     toggleLearn(id) {
@@ -237,6 +422,7 @@
           if (!Object.keys(maps[m.name]).length) delete maps[m.name];
         }
         save(LS_MAPS, maps);
+        refreshLights();
         if (learning === id) learning = null;
       } else {
         learning = learning === id ? null : id;
@@ -293,5 +479,14 @@
 
     // For tests: feed a raw message as if it came from a controller.
     inject(name, bytes, meta) { onMessage(name, bytes, meta); },
+    // For tests: a stand-in output for a controller name; what it is sent lands in
+    // .sent as byte arrays. fakeOutput(name, false) takes it away again.
+    fakeOutput(name, on) {
+      if (on === false) { fakes.delete(name); delete sent[name]; return null; }
+      const fake = { name, sent: [], send(bytes) { this.sent.push(Array.from(bytes)); } };
+      fakes.set(name, fake);
+      delete sent[name];
+      return fake;
+    },
   };
 })();

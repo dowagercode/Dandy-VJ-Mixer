@@ -1,4 +1,4 @@
-// Song transport plus a bass follower. The audio graph is created on the first
+// Song transport plus a three-band follower (bass, mid, high). The audio graph is created on the first
 // play() because browsers only allow sound after a click or key press.
 (function () {
   const MV = (window.MV = window.MV || {});
@@ -10,7 +10,12 @@
   let analyser = null;
   let tap = null;
   let bins = null;
-  let env = 0;
+  const BANDS = [
+    { id: 'bass', lo: 20, hi: 150, fall: 6 },
+    { id: 'mid', lo: 150, hi: 2000, fall: 8 },
+    { id: 'high', lo: 2000, hi: 12000, fall: 14 },
+  ];
+  const env = { bass: 0, mid: 0, high: 0 };
   let url = null;
   let loaded = false;
 
@@ -68,18 +73,26 @@
       if (loaded && this.duration) el.currentTime = Math.max(0, Math.min(this.duration, t));
     },
 
-    // Level of everything below about 150 Hz, 0..1: jumps up on a kick, falls back smoothly.
-    bass(dt) {
-      if (!analyser) return 0;
+    // Levels of three bands, 0..1 each: bass (below 150 Hz), mid (150 Hz-2 kHz)
+    // and high (2-12 kHz). Each jumps up on a hit and falls back smoothly; the
+    // highs fall faster, like a hi-hat.
+    bands(dt) {
+      if (!analyser) return { bass: 0, mid: 0, high: 0 };
       analyser.getByteFrequencyData(bins);
       const hz = ctx.sampleRate / analyser.fftSize;
-      const top = Math.max(2, Math.round(150 / hz));
-      let sum = 0;
-      for (let i = 1; i <= top; i++) sum += bins[i];
-      let raw = sum / (top * 255);
-      raw *= raw;
-      env += (raw - env) * (raw > env ? 0.6 : Math.min(1, dt * 6));
-      return env;
+      const out = {};
+      for (const b of BANDS) {
+        const lo = Math.max(1, Math.round(b.lo / hz));
+        const hi = Math.max(lo + 1, Math.min(bins.length - 1, Math.round(b.hi / hz)));
+        let sum = 0;
+        for (let i = lo; i <= hi; i++) sum += bins[i];
+        let raw = sum / ((hi - lo + 1) * 255);
+        raw *= raw;
+        const e = env[b.id];
+        env[b.id] = e + (raw - e) * (raw > e ? 0.6 : Math.min(1, dt * b.fall));
+        out[b.id] = env[b.id];
+      }
+      return out;
     },
   };
 })();

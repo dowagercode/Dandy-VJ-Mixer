@@ -48,30 +48,44 @@
   // ---- what can be automated ------------------------------------------------
 
   // Clip speed is not a lane: it is part of each block, so clip positions stay exact.
+  // Effect sliders and switches (src/effects.js) are known by their ids even while
+  // no effect in a chain has them, so their lanes are kept (see live()).
   function kind(id) {
     if (P.specs[id]) return /\.speed$/.test(id) ? null : 'slider';
-    if (id === 'fx.master' || /^c\d\.fx$/.test(id)) return 'toggle';
+    const fx = MV.effects.kindOf(id);
+    if (fx) return fx;
+    if (/^c\d\.(bypass|solo)$/.test(id)) return 'toggle';
     if (/^c\d\.blend$/.test(id)) return 'choice';
     return null;
   }
 
+  // Can this lane play and be shown right now? A lane of an effect that was taken
+  // out of its chain is kept in the arrangement but hidden and silent until an
+  // effect with those ids is added again.
+  function live(id) {
+    const p = MV.effects.parse(id);
+    return p ? MV.effects.live(id) : !!kind(id);
+  }
+
   function label(id) {
+    const fx = MV.effects.label(id);
+    if (fx) return fx;
     const m = /^c(\d)\.(.+)$/.exec(id);
     if (m) {
-      const what = m[2] === 'fx' ? 'Feedback on' : m[2] === 'blend' ? 'Blend'
-        : (m[2].startsWith('fb.') ? 'FB ' : '') + P.specs[id].label;
+      const what = m[2] === 'blend' ? 'Blend' : m[2] === 'bypass' ? 'Bypass' : m[2] === 'solo' ? 'Solo' : P.specs[id] ? P.specs[id].label : m[2];
       return 'Clip ' + m[1] + ' ' + what;
     }
-    if (id === 'fx.master') return 'Mix Feedback on';
     if (id === 'bassAmt') return 'Bass amount';
+    if (id === 'midAmt') return 'Mid amount';
+    if (id === 'highAmt') return 'High amount';
     if (id === 'out.fps') return 'Frame rate';
-    return 'Mix FB ' + P.specs[id].label;
+    return P.specs[id] ? P.specs[id].label : id;
   }
 
   function allIds() {
     const ids = Object.keys(P.specs).filter(kind);
-    ids.push('fx.master');
-    for (let n = 1; n <= N; n++) ids.push('c' + n + '.fx', 'c' + n + '.blend');
+    ids.push(...MV.effects.switchIds());
+    for (let n = 1; n <= N; n++) ids.push('c' + n + '.bypass', 'c' + n + '.solo', 'c' + n + '.blend');
     return ids;
   }
 
@@ -88,7 +102,7 @@
   function current(id) {
     const k = kind(id);
     if (k === 'slider') return P.values[id];
-    if (k === 'toggle') return P.opt(id, id === 'fx.master') ? 1 : 0;
+    if (k === 'toggle') return P.opt(id, !!MV.effects.switchDefault(id)) ? 1 : 0;
     return P.opt(id, 0);
   }
   function applyValue(id, v) {
@@ -143,7 +157,7 @@
   // Drop points that sit on the line between their neighbours (within eps of the range).
   function thin(id, eps) {
     const lane = arr.lanes[id];
-    if (!lane || lane.length < 3) return;
+    if (!lane || lane.length < 3 || !live(id)) return; // a waiting lane has no slider to measure against
     if (kind(id) !== 'slider') {
       arr.lanes[id] = lane.filter((p, i) => i === 0 || p[1] !== lane[i - 1][1]);
       return;
@@ -186,7 +200,7 @@
 
   // A slider or switch was moved by hand while recording.
   function write(id, v) {
-    if (!pass || !kind(id)) return;
+    if (!pass || !kind(id) || !live(id)) return;
     const t = MV.audio.time;
     const lane = arr.lanes[id] || (arr.lanes[id] = []);
     let L = pass.latch[id];
@@ -544,16 +558,66 @@
 
   // ---- lane rows ------------------------------------------------------------
 
+  // Which lanes are on screen is a view choice only: hidden lanes still play back.
+  // Saved as opts: 'arr.hidden' (lane ids), 'arr.lanesOpen', 'arr.lanesSmall'.
+  function hiddenSet() { return new Set(P.opt('arr.hidden', [])); }
+  function setHidden(id, hide) {
+    const h = hiddenSet();
+    if (hide) h.add(id); else h.delete(id);
+    P.setOpt('arr.hidden', Array.from(h));
+    syncLaneRows();
+  }
+
   function syncLaneRows() {
     if (!ui) return;
     for (const [id, row] of laneRows) {
-      if (!arr.lanes[id]) { row.row.remove(); laneRows.delete(id); }
+      if (!arr.lanes[id] || !live(id)) { row.row.remove(); laneRows.delete(id); }
     }
-    for (const id of Object.keys(arr.lanes)) if (!laneRows.has(id)) makeLaneRow(id);
+    for (const id of Object.keys(arr.lanes)) if (!laneRows.has(id) && live(id)) makeLaneRow(id);
     ui.add.textContent = '';
     ui.add.add(new Option('Add lane…', ''));
     for (const id of allIds()) if (!arr.lanes[id]) ui.add.add(new Option(label(id), id));
+
+    const hidden = hiddenSet();
+    const open = P.opt('arr.lanesOpen', true);
+    const ids = Array.from(laneRows.keys());
+    const shown = ids.filter((id) => !hidden.has(id)).length;
+    for (const [id, row] of laneRows) row.row.hidden = hidden.has(id);
+    ui.lanes.hidden = !open;
+    ui.lanes.classList.toggle('small', !!P.opt('arr.lanesSmall', false));
+    ui.autoBar.hidden = !ids.length;
+    ui.autoToggle.textContent = (open ? '▾ ' : '▸ ') + 'Automation';
+    ui.autoCount.textContent = shown === ids.length ? ids.length + (ids.length === 1 ? ' lane' : ' lanes')
+      : shown + ' of ' + ids.length + ' lanes shown';
+    ui.autoSmall.classList.toggle('on', !!P.opt('arr.lanesSmall', false));
+    if (!ui.picker.hidden) fillPicker();
     dirty = true;
+  }
+
+  // The lane picker: a checkbox per lane, plus show all / hide all.
+  function fillPicker() {
+    const hidden = hiddenSet();
+    ui.picker.textContent = '';
+    const all = el('div', 'apickrow');
+    const btn = (text, hide) => {
+      const b = el('button', 'btn sm', text);
+      b.addEventListener('click', () => {
+        P.setOpt('arr.hidden', hide ? Array.from(laneRows.keys()) : []);
+        syncLaneRows();
+      });
+      return b;
+    };
+    all.append(btn('Show all', false), btn('Hide all', true));
+    ui.picker.append(all);
+    for (const id of laneRows.keys()) {
+      const row = el('label', 'apick');
+      const box = el('input');
+      box.type = 'checkbox';
+      box.checked = !hidden.has(id);
+      box.addEventListener('change', () => setHidden(id, !box.checked));
+      row.append(box, el('span', '', label(id)));
+      ui.picker.append(row);
+    }
   }
 
   function makeLaneRow(id) {
@@ -565,10 +629,13 @@
     sm.title = 'Smooth this lane';
     sm.hidden = kind(id) !== 'slider';
     sm.addEventListener('click', () => { if (pass) return; snapshot(); smooth(id); save(); });
+    const hide = el('button', 'btn sm', '–');
+    hide.title = 'Hide this lane (it still plays). Lanes… brings it back.';
+    hide.addEventListener('click', () => setHidden(id, true));
     const del = el('button', 'btn sm', '×');
     del.title = 'Delete this lane';
     del.addEventListener('click', () => { if (pass) return; snapshot(); delete arr.lanes[id]; syncLaneRows(); save(); });
-    gut.append(name, sm, del);
+    gut.append(name, sm, hide, del);
     const canvas = el('canvas');
     row.append(gut, canvas);
     ui.lanes.append(row);
@@ -705,7 +772,8 @@
       if (!add.value) return;
       snapshot();
       arr.lanes[add.value] = [];
-      syncLaneRows();
+      P.setOpt('arr.lanesOpen', true);
+      setHidden(add.value, false);
       save();
     });
     const exportMenu = el('select');
@@ -754,6 +822,26 @@
     const ruler = mk('', 'ruler');
     const tracks = [];
     for (let i = 0; i < N; i++) tracks.push(mk('Video ' + (i + 1), 'track'));
+    // Automation bar: collapse all lanes, make them thin, or pick which to see.
+    const autoBar = el('div', 'abar');
+    const autoToggle = button('▾ Automation', 'Collapse or expand the automation lanes (they keep playing)', () => {
+      P.setOpt('arr.lanesOpen', !P.opt('arr.lanesOpen', true));
+      syncLaneRows();
+    });
+    autoToggle.classList.add('atoggle');
+    const autoCount = el('span', 'hint');
+    const autoSmall = button('Thin', 'Thin lanes: more of them fit', () => {
+      P.setOpt('arr.lanesSmall', !P.opt('arr.lanesSmall', false));
+      syncLaneRows();
+    });
+    const picker = el('div', 'apicker');
+    picker.hidden = true;
+    const pickBtn = button('Lanes…', 'Choose which automation lanes to see', () => {
+      picker.hidden = !picker.hidden;
+      if (!picker.hidden) fillPicker();
+    });
+    autoBar.append(autoToggle, autoCount, autoSmall, pickBtn, picker);
+    rows.append(autoBar);
     const lanes = el('div', 'alanes');
     rows.append(lanes);
     const playhead = el('div', 'aplayhead');
@@ -763,7 +851,8 @@
     rangeEl.hidden = true;
     rows.append(rangeEl);
     root.append(head, rows, imp);
-    ui = { root, status, rec, follow: fol, add, ruler, tracks, lanes, playhead, range: rangeEl, exportMenu, stopExport };
+    ui = { root, status, rec, follow: fol, add, ruler, tracks, lanes, playhead, range: rangeEl, exportMenu, stopExport,
+      autoBar, autoToggle, autoCount, autoSmall, picker };
 
     // ruler: click or drag to move through the song; Shift-drag to select a part of it
     let rdrag = null;
@@ -1021,7 +1110,7 @@
       // While paused you can try values by hand; they snap back when the song moves.
       if (follow && (playing || moved)) {
         for (const id in arr.lanes) {
-          if (!arr.lanes[id].length || (pass && pass.latch[id])) continue;
+          if (!arr.lanes[id].length || (pass && pass.latch[id]) || !live(id)) continue;
           applyValue(id, evalLane(id, t));
         }
       }
@@ -1079,5 +1168,9 @@
     value: evalLane,
     thin,
     redraw() { dirty = true; draw(); },
+    // An effect was added to or taken out of a chain: lanes for it show or hide.
+    refresh: syncLaneRows,
+    label,
+    live,
   };
 })();

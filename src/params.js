@@ -5,9 +5,11 @@
 //   row(id)                                    build its DOM row (label, value, learn dot, slider)
 //   set(id, v) / reset(id)                     change it (clamps, redraws, saves)
 //   button(id, fire)                           declare something a pad or button can trigger
+//   undefine(id) / unbutton(id)                forget a slider or button (an effect that was removed)
 //   opt(key, def) / setOpt(key, v)             saved switches and choices (not sliders)
 //   apply(id, v) / applyOpt(key, v)            the same changes made by played-back automation
 //   target(id)                                 what MIDI drives: slider or button
+//   firedAt(id)                                when a button last fired through target(), for its light
 (function () {
   const MV = (window.MV = window.MV || {});
   const LS = 'mv.mixer.v1';
@@ -22,6 +24,7 @@
   const values = {};
   const rows = {};
   const buttons = {};
+  const fired = {};
 
   function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
 
@@ -33,13 +36,27 @@
     }, 300);
   }
 
+  // A slider can have an anchor (a resting value, e.g. zoom 1 or rotate 0) and a
+  // curve. With a curve the travel near the anchor is fine and gets coarse towards
+  // the ends, so a range can reach extremes without making small moves twitchy.
+  // The anchor sits at the slider's left end if it is the minimum, the right end if
+  // it is the maximum, and in the middle otherwise.
+  function anchorAt(p) { return p.anchor === p.min ? 0 : p.anchor === p.max ? 1 : 0.5; }
   function norm(id, v) {
     const p = specs[id];
-    return (v - p.min) / (p.max - p.min);
+    if (!p.curve) return (v - p.min) / (p.max - p.min);
+    const a = anchorAt(p), k = 1 / p.curve;
+    v = clamp(v, p.min, p.max);
+    if (v >= p.anchor) return p.max === p.anchor ? a : a + (1 - a) * Math.pow((v - p.anchor) / (p.max - p.anchor), k);
+    return a - a * Math.pow((p.anchor - v) / (p.anchor - p.min), k);
   }
   function denorm(id, n) {
     const p = specs[id];
-    return p.min + clamp(n, 0, 1) * (p.max - p.min);
+    n = clamp(n, 0, 1);
+    if (!p.curve) return p.min + n * (p.max - p.min);
+    const a = anchorAt(p);
+    if (n >= a) return a === 1 ? p.max : p.anchor + (p.max - p.anchor) * Math.pow((n - a) / (1 - a), p.curve);
+    return p.anchor - (p.anchor - p.min) * Math.pow((a - n) / a, p.curve);
   }
 
   // apply() is how recorded automation moves a slider; set() is a person (or a
@@ -87,6 +104,17 @@
       return spec;
     },
 
+    // An effect instance was removed: its sliders go, and so do their saved
+    // values, so an instance added again later starts from the defaults. MIDI
+    // mappings and automation lanes for the id are kept elsewhere and simply wait.
+    undefine(id) {
+      delete specs[id];
+      delete values[id];
+      delete rows[id];
+      delete savedValues[id];
+      saveSoon();
+    },
+
     reset(id) {
       set(id, specs[id].def);
       if (MV.midi) MV.midi.touched(id);
@@ -123,13 +151,20 @@
 
       row.append(label, out, learnDot(id, p.label), range, mod);
       rows[id] = { row, range, out, dot };
-      set(id, values[id]);
+      // Only paints the row: building one (an effect just added) is not a move to record.
+      apply(id, values[id]);
       return row;
     },
 
     rowParts(id) { return rows[id]; },
 
     button(id, fire) { buttons[id] = fire; },
+    unbutton(id) { delete buttons[id]; },
+    // Forget a saved switch or choice (a removed effect's On switch or pattern).
+    dropOpt(key) {
+      delete opts[key];
+      saveSoon();
+    },
 
     opt(key, def) { return key in opts ? opts[key] : def; },
     setOpt(key, v) {
@@ -144,8 +179,10 @@
 
     target(id) {
       if (specs[id]) return { type: 'slider', get: () => norm(id, values[id]), set: (n) => set(id, denorm(id, n)) };
-      if (buttons[id]) return { type: 'button', fire: buttons[id] };
+      if (buttons[id]) return { type: 'button', fire: () => { fired[id] = performance.now(); buttons[id](); } };
       return null;
     },
+
+    firedAt(id) { return fired[id] || -1e9; },
   };
 })();

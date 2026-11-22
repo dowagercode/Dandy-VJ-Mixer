@@ -11,22 +11,27 @@
   <div id="topbar">
     <div class="seg" id="modes" role="group" aria-label="Layout">
       <button class="btn sm" data-mode="stage" title="Picture only (1)">Stage</button>
-      <button class="btn sm" data-mode="perform" title="Picture, clip players and inspector (2)">Perform</button>
+      <button class="btn sm" data-mode="perform" title="Picture, clip pads and inspector (2)">Perform</button>
       <button class="btn sm" data-mode="arrange" title="Picture, arrangement and inspector (3)">Arrange</button>
     </div>
     <span class="grow"></span>
     <div class="seg" id="panes" role="group" aria-label="Panes">
-      <button class="btn sm" data-pane="clips" title="Show or hide the clip players">Clips</button>
+      <button class="btn sm" data-pane="clips" title="Show or hide the clip pads and channels">Clips</button>
       <button class="btn sm" data-pane="arrange" title="Show or hide the arrangement">Arrangement</button>
       <button class="btn sm" data-pane="inspector" title="Show or hide the inspector">Inspector</button>
       <button class="btn sm" id="monitor" title="See what each controller sends and why a knob jumps (M)">MIDI monitor</button>
+    </div>
+    <div id="outbar">
+      <button class="btn sm" id="output" title="Open the picture in a window of its own, to put fullscreen on another screen (O)">Output window</button>
+      <select id="outScreen" hidden aria-label="Put the output window fullscreen on a screen"></select>
+      <span id="outNote" class="hint" aria-live="polite"></span>
     </div>
     <div id="cpu" title="Load: how much of each frame the page's own work uses, and frames per second. A browser page cannot see the whole computer's CPU."><i></i></div>
     <span id="cpuText">–</span>
   </div>
   <div id="stage">
     <canvas id="out" width="1280" height="720"></canvas>
-    <div id="drop">Drop a song or video clips</div>
+    <div id="drop">Drop a song, video clips or dither patterns</div>
     <div id="error" hidden></div>
   </div>
   <div id="transport">
@@ -37,7 +42,17 @@
   </div>
   <section id="arrange"></section>
   <section id="clips">
-    <div id="strips"></div>
+    <div class="panehead">
+      <h2>Pads</h2>
+      <span class="hint">Click or play a pad to put its clip on its channel. Shift-click (or the number) selects it without playing. ▶ launches a row as a scene; its number cues it. MIDI notes 36 up (Push: Session layout), or learn one in the pad's card.</span>
+      <button id="stopAll" class="btn sm" title="Stop every channel">Stop all</button>
+      <button class="learn" data-learn="clips.stop" aria-label="MIDI learn: stop all"></button>
+    </div>
+    <div id="cliprow">
+      <div id="pads"></div>
+      <div id="preview"></div>
+    </div>
+    <div id="chans"></div>
   </section>
 </main>
 
@@ -49,6 +64,7 @@
       <span id="songName" class="name">none</span>
     </div>
     <input id="songFile" type="file" accept="audio/*" hidden>
+    <input id="patFile" type="file" accept="image/png,image/bmp,image/gif,image/webp,.png,.bmp" multiple hidden>
   </section>
 
   <section id="inspector">
@@ -65,13 +81,8 @@
   </section>
 
   <section>
-    <h2>Bass</h2>
-    <div class="bassrow">
-      <label for="bassTarget">drives Feedback</label>
-      <select id="bassTarget"></select>
-      <div id="bassMeter" title="Bass level"><i></i></div>
-    </div>
-    <div id="bassSliders"></div>
+    <h2>Audio</h2>
+    <div id="bands"></div>
   </section>
 
   <section>
@@ -82,9 +93,12 @@
 </aside>
 
 <script src="src/fx.js"></script>
+<script src="src/dither.js"></script>
 <script src="src/audio.js"></script>
 <script src="src/export.js"></script>
+<script src="src/output.js"></script>
 <script src="src/params.js"></script>
+<script src="src/effects.js"></script>
 <script src="src/midi.js"></script>
 <script src="src/mididebug.js"></script>
 <script src="src/clips.js"></script>
