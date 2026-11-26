@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Push 2 Display Test</title>
+<style>
+  :root { --bg: #111017; --text: #e8e6f0; --dim: #8a8798; --accent: #ff4fa3; --ok: #3ff0d0; }
+  body { background: var(--bg); color: var(--text); font: 14px/1.5 system-ui, sans-serif; margin: 0; padding: 24px 16px; }
+  main { max-width: 760px; margin: 0 auto; }
+  h1 { font-size: 18px; margin: 0 0 8px; }
+  p { color: var(--dim); margin: 6px 0; }
+  button { font: inherit; padding: 8px 14px; border-radius: 6px; border: 1px solid var(--dim); background: #23212c; color: var(--text); cursor: pointer; }
+  button:hover { border-color: var(--text); }
+  #log { margin-top: 14px; padding: 10px; background: #0b0a0f; border-radius: 6px; white-space: pre-wrap; font: 12px/1.5 ui-monospace, monospace; min-height: 120px; }
+  .ok { color: var(--ok); } .bad { color: var(--accent); }
+  canvas { width: 100%; max-width: 960px; image-rendering: pixelated; border: 1px solid #333; margin-top: 12px; background: #000; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Push 2 display test</h1>
+  <p>Checks whether this browser can draw on the Push 2 screen over WebUSB. Try it once with Live open and once with Live closed.</p>
+  <p>Click Connect, pick "Ableton Push 2" in the browser's list, and watch the Push screen. The canvas below shows what is being sent.</p>
+  <button id="go">Connect Push 2 display</button>
+  <button id="stop" hidden>Stop</button>
+  <canvas id="c" width="960" height="160"></canvas>
+  <div id="log"></div>
+</main>
+<script>
+// Push 2 display, per Ableton's published Push 2 interface notes:
+// USB vendor 0x2982, product 0x1967; interface 0, bulk OUT endpoint 1.
+// A frame is a 16-byte header, then 160 lines of 960 pixels. Each line is
+// 1920 bytes of pixels plus 128 filler bytes (2048 bytes a line). Pixels are
+// 16 bits little-endian: blue in the top 5 bits, green in the middle 6, red in
+// the bottom 5. Every line is XORed with the bytes E7 F3 E7 FF repeated. The
+// screen goes dark if no frame arrives for about 2 s, so frames are sent constantly.
+const W = 960, H = 160, LINE = 2048;
+const HEADER = new Uint8Array([0xff, 0xcc, 0xaa, 0x88, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+const MASK = [0xe7, 0xf3, 0xe7, 0xff];
+const logEl = document.getElementById('log');
+const canvas = document.getElementById('c');
+const g = canvas.getContext('2d', { willReadFrequently: true });
+const frame = new Uint8Array(LINE * H);
+let dev = null, running = false, sent = 0, began = 0;
+
+function log(msg, cls) {
+  const line = document.createElement('div');
+  if (cls) line.className = cls;
+  line.textContent = msg;
+  logEl.append(line);
+}
+
+function draw(n) {
+  g.fillStyle = '#000';
+  g.fillRect(0, 0, W, H);
+  g.fillStyle = '#ff4fa3';
+  g.fillRect((n * 6) % (W + 120) - 120, 120, 120, 24);
+  g.fillStyle = '#fff';
+  g.font = 'bold 44px system-ui, sans-serif';
+  g.fillText('MUSIC VIDEO MIXER', 24, 62);
+  g.fillStyle = '#3ff0d0';
+  g.font = '22px ui-monospace, monospace';
+  const fps = began ? (sent / ((performance.now() - began) / 1000)).toFixed(1) : '0';
+  g.fillText('frame ' + n + '   ' + fps + ' fps', 24, 100);
+}
+
+function encode() {
+  const px = g.getImageData(0, 0, W, H).data;
+  for (let y = 0; y < H; y++) {
+    const row = y * LINE;
+    for (let x = 0; x < W; x++) {
+      const i = (y * W + x) * 4;
+      const v = ((px[i + 2] >> 3) << 11) | ((px[i + 1] >> 2) << 5) | (px[i] >> 3);
+      const o = row + x * 2;
+      frame[o] = (v & 0xff) ^ MASK[o & 3];
+      frame[o + 1] = (v >> 8) ^ MASK[(o + 1) & 3];
+    }
+    for (let o = row + W * 2; o < row + LINE; o++) frame[o] = MASK[o & 3];
+  }
+}
+
+async function loop() {
+  began = performance.now();
+  while (running) {
+    draw(sent);
+    encode();
+    try {
+      await dev.transferOut(1, HEADER);
+      // Sent in 16 KB pieces, which the display handles more reliably than one large transfer.
+      for (let o = 0; o < frame.length; o += 16384) await dev.transferOut(1, frame.subarray(o, o + 16384));
+    } catch (e) {
+      log('Sending stopped: ' + e.message, 'bad');
+      running = false;
+      break;
+    }
+    sent++;
+    if (sent === 1) log('First frame sent. Is it on the Push screen?', 'ok');
+    await new Promise((r) => setTimeout(r, 30));
+  }
+}
+
+document.getElementById('go').addEventListener('click', async () => {
+  if (!navigator.usb) {
+    log('This browser has no WebUSB. Use Chrome, or in Brave check brave://flags and site settings for USB devices.', 'bad');
+    return;
+  }
+  try {
+    dev = await navigator.usb.requestDevice({ filters: [{ vendorId: 0x2982, productId: 0x1967 }] });
+  } catch (e) {
+    log('No device picked (' + e.message + ').', 'bad');
+    return;
+  }
+  log('Picked: ' + (dev.productName || 'Push 2'));
+  try {
+    await dev.open();
+    if (dev.configuration === null) await dev.selectConfiguration(1);
+    log('Opened.', 'ok');
+  } catch (e) {
+    log('Could not open it: ' + e.message, 'bad');
+    return;
+  }
+  try {
+    await dev.claimInterface(0);
+    log('Display interface claimed.', 'ok');
+  } catch (e) {
+    log('Could not claim the display (' + e.message + '). Something else is holding it, most likely Live. Quit Live and try again.', 'bad');
+    return;
+  }
+  running = true;
+  document.getElementById('stop').hidden = false;
+  loop();
+});
+
+document.getElementById('stop').addEventListener('click', async () => {
+  running = false;
+  document.getElementById('stop').hidden = true;
+  try { await dev.releaseInterface(0); await dev.close(); log('Released.'); } catch (e) { /* already gone */ }
+});
+</script>
+</body>
+</html>

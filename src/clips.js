@@ -479,9 +479,10 @@
     if (was || ch != null || !chans[p.ch].clip) trigger(i);
   }
 
-  // The next empty pad. When every pad is full the grid grows by a row.
-  function nextEmpty() {
-    let i = pads.indexOf(null);
+  // The next empty pad at or after pad `from`. When there is none the grid grows
+  // by a row, so a batch of clips always lands in order.
+  function nextEmpty(from) {
+    let i = pads.indexOf(null, from || 0);
     if (i < 0) {
       i = pads.length;
       growTo(pads.length + COLS);
@@ -575,6 +576,7 @@
   function buildPad(i) {
     const root = el('div', 'pad empty');
     root.dataset.pad = i;
+    root.dataset.map = 'pad.' + (i + 1); // in MIDI map mode a click picks the pad to learn a note
     // Placed by row and column, so each row's scene button can sit at its end.
     root.style.gridRow = String(Math.floor(i / COLS) + 1);
     root.style.gridColumn = String((i % COLS) + 1);
@@ -623,7 +625,8 @@
     const name = el('button', 'sname', String(r + 1));
     name.title = 'Cue scene ' + (r + 1) + ': the preview shows it and Go launches it. Click again to uncue.';
     name.addEventListener('click', () => cue(cued === r ? null : r));
-    root.append(launch, name, P.learnDot('scene.' + (r + 1), 'launch scene ' + (r + 1)));
+    // The learn dot follows ▶, so MIDI map mode (main.js) outlines ▶ as what it maps.
+    root.append(launch, P.learnDot('scene.' + (r + 1), 'launch scene ' + (r + 1)), name);
     grid.append(root);
     return { root, launch, name };
   }
@@ -927,6 +930,9 @@
       u.root.classList.toggle('empty', !p);
       u.root.classList.toggle('missing', missing || err);
       u.root.classList.toggle('selected', i === selPad);
+      // The channel's colour (colours.js): an edge on the pad, its light when playing.
+      const c = p ? MV.colours.css(MV.colours.keyOf(p.ch)) : '';
+      if (u.colour !== c) { u.colour = c; if (c) u.root.style.setProperty('--c', c); else u.root.style.removeProperty('--c'); }
       u.name.textContent = p ? p.clip : '';
       u.root.title = !p ? 'Pad ' + (i + 1) + ': empty. Drop a video here.'
         : missing ? p.clip + ' is missing: load the same file again.'
@@ -1380,7 +1386,8 @@
     paintOrder();
   }
 
-  // The strips stand in layer order, back on the left; the ends say which is which.
+  // The strips stand in layer order (back first in the page; style.css shows them
+  // back at the bottom in Perform's column); the ends say which is which.
   function paintOrder() {
     const o = order();
     o.forEach((i, k) => {
@@ -1397,14 +1404,18 @@
     if (o.some((i, k) => now[k] !== chans[i].ui.strip)) for (const i of o) pane.append(chans[i].ui.strip);
   }
 
-  // A strip dragged over the strips lands before the first one whose middle is right of the pointer.
+  // A strip dragged over the strips lands past every strip it is beyond: right of
+  // its middle when the strips stand side by side (back on the left), above its
+  // middle when they are stacked in a column (back at the bottom, as style.css
+  // stands them in Perform).
   function wireStackDrop(pane) {
-    const index = (x) => {
+    const index = (x, y) => {
+      const column = getComputedStyle(pane).flexDirection === 'column-reverse';
       let k = 0;
       for (const i of order()) {
         if (i === MV.clips.dragging) continue;
         const r = chans[i].ui.strip.getBoundingClientRect();
-        if (x > r.left + r.width / 2) k++;
+        if (column ? y < r.top + r.height / 2 : x > r.left + r.width / 2) k++;
       }
       return k;
     };
@@ -1418,7 +1429,7 @@
       if (MV.clips.dragging == null) return;
       e.preventDefault();
       e.stopPropagation();
-      restack(MV.clips.dragging, index(e.clientX));
+      restack(MV.clips.dragging, index(e.clientX, e.clientY));
     });
   }
 
@@ -1459,6 +1470,7 @@
     const ui = ch.ui;
     const strip = (ui.strip = el('div', 'chan empty'));
     strip.dataset.ch = i;
+    strip.style.setProperty('--c', MV.colours.css(MV.colours.keyOf(i)));
 
     const head = el('div', 'shead');
     ui.name = el('span', 'name', 'empty');
@@ -1518,10 +1530,10 @@
     // Dragging the strip by its number restacks it too.
     const stack = el('div', 'sstack');
     ui.place = el('span', 'splace');
-    ui.back = el('button', 'btn sm', '◀');
+    ui.back = el('button', 'btn sm lback', '◀');
     ui.back.title = 'Back: one layer further down';
     ui.back.addEventListener('click', () => restack(i, order().indexOf(i) - 1));
-    ui.fwd = el('button', 'btn sm', '▶');
+    ui.fwd = el('button', 'btn sm lfwd', '▶');
     ui.fwd.title = 'Forward: one layer further up';
     ui.fwd.addEventListener('click', () => restack(i, order().indexOf(i) + 1));
     const front = el('button', 'btn sm', 'Front');
@@ -1531,7 +1543,7 @@
 
     // Which side of the crossfader the channel is on: A, B or neither (—).
     const xf = el('div', 'sxf');
-    xf.append(el('span', 'splace', 'crossfader'));
+    xf.title = 'Crossfader side: A, B or not on it (—)';
     const sides = (ui.xf = el('div', 'seg'));
     sides.setAttribute('role', 'group');
     sides.setAttribute('aria-label', 'Channel ' + n + ' crossfader side');
@@ -1561,7 +1573,10 @@
       MV.clips.dragging = null;
     });
 
-    strip.append(head, scrub, route, stack, xf, P.row(id + '.level'), P.row(id + '.fade'));
+    // Layer order and crossfader side share a line, to keep the strip short.
+    const line = el('div', 'sline');
+    line.append(stack, xf);
+    strip.append(head, scrub, route, line, P.row(id + '.level'), P.row(id + '.fade'));
     pane.append(strip);
     // Clicking anywhere on a strip opens that channel's effects in the inspector.
     strip.addEventListener('pointerdown', () => { if (MV.clips.onSelect) MV.clips.onSelect(i, null); }, true);
@@ -1618,11 +1633,16 @@
 
     // Put video files on pads. at: { pad } puts the first one on that pad
     // (replacing it); { ch } puts it on a new pad that plays on that channel.
-    // The others go on the next empty pads, except a file already on a pad, which
+    // The others go on the following empty pads, except a file already on a pad, which
     // just comes back there (a "missing" pad lights up again).
+    // Files go in name order (numbers counted as numbers, so "clip 10" follows
+    // "clip 9"), each on the first empty pad after the one before, starting with
+    // the first empty pad (or the pad dropped on).
     addFiles(files, at) {
       let first = true;
       let last = null;
+      let from = 0;
+      files = Array.from(files).sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
       for (const file of files) {
         const entry = addToPool(file);
         let i = first && at && at.pad != null ? at.pad : -1;
@@ -1636,9 +1656,10 @@
             continue;
           }
         }
-        if (i < 0) i = nextEmpty();
+        if (i < 0) i = nextEmpty(from);
         place(i, entry, ch);
         last = i;
+        from = i + 1;
       }
       savePads();
       paintPads();
@@ -1743,7 +1764,8 @@
       return 'scene.' + (r + 1);
     },
 
-    // How a pad's or scene's light on a controller should look (see midi.js).
+    // How a pad's or scene's light on a controller should look (see midi.js). A
+    // pad's state carries its channel's colour key ('playing.2', colours.js).
     light(id) {
       let m = /^pad\.(\d+)$/.exec(id);
       if (m) {
@@ -1751,8 +1773,9 @@
         const p = pads[i];
         if (!p) return 'empty';
         if (!playable(p)) return 'missing';
-        if (queuedNow.pads.has(i)) return 'queued';
-        return litNow.has(i) ? 'playing' : 'loaded';
+        const ck = '.' + MV.colours.keyOf(p.ch);
+        if (queuedNow.pads.has(i)) return 'queued' + ck;
+        return (litNow.has(i) ? 'playing' : 'loaded') + ck;
       }
       m = /^scene\.(\d+)$/.exec(id);
       if (m) {

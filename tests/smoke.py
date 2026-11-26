@@ -5,7 +5,7 @@ and clips loop, mix and take Feedback.
 The clip checks need ffmpeg (to make two tiny test videos) and are skipped without it.
 usage: python3 tests/smoke.py
 """
-import base64, json, os, shutil, socket, subprocess, sys, tempfile, time, urllib.request
+import base64, hashlib, json, os, re, shutil, socket, subprocess, sys, tempfile, threading, time, urllib.request
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 B = "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser"
@@ -18,6 +18,73 @@ def free_port():
         return sock.getsockname()[1]
 
 PORT = int(os.environ.get("CDP_PORT", "0")) or free_port()
+# The page looks for the Live device on this port instead of 49731, so a device
+# running in Live on this computer is never touched by the test.
+LINK_PORT = free_port()
+
+class LiveStub:
+    """A stand-in for the video-mixer-link device's WebSocket server, to check the
+    page's real WebSocket code: it says hello, sends Live's state (97 BPM, stopped)
+    twenty times a second and keeps what the page sends."""
+    def __init__(self, port):
+        self.port, self.got, self.done, self.srv = port, [], threading.Event(), None
+    def start(self):
+        self.srv = socket.socket()
+        self.srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self.srv.bind(("127.0.0.1", self.port))
+        self.srv.listen(4)
+        self.srv.settimeout(0.2)
+        threading.Thread(target=self.run, daemon=True).start()
+        return True
+    def run(self):
+        while not self.done.is_set():
+            try: c, _ = self.srv.accept()
+            except (socket.timeout, OSError): continue
+            threading.Thread(target=self.serve, args=(c,), daemon=True).start()
+    def serve(self, c):
+        try:
+            data = b""
+            while b"\r\n\r\n" not in data:
+                d = c.recv(4096)
+                if not d: return
+                data += d
+            key = re.search(rb"Sec-WebSocket-Key: *(\S+)", data, re.I).group(1)
+            accept = base64.b64encode(hashlib.sha1(key + b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11").digest())
+            c.sendall(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " + accept + b"\r\n\r\n")
+            def frame(obj):
+                p = json.dumps(obj).encode()
+                c.sendall(bytes([0x81, len(p)]) + p)  # all under 126 bytes
+            frame({"type": "hello", "device": "video-mixer-link", "version": 1, "port": self.port, "levels": False})
+            c.settimeout(0.05)
+            buf, t0 = data.split(b"\r\n\r\n", 1)[1], time.time()
+            while not self.done.is_set():
+                frame({"type": "state", "t": round((time.time() - t0) * 1000, 1), "playing": False, "tempo": 97, "num": 4, "den": 4, "beat": 0})
+                try:
+                    d = c.recv(4096)
+                    if not d: return
+                    buf += d
+                except socket.timeout:
+                    pass
+                while len(buf) >= 6 and len(buf) >= 6 + (buf[1] & 0x7F):
+                    n, mask = buf[1] & 0x7F, buf[2:6]
+                    op, payload = buf[0] & 0x0F, bytes(b ^ mask[i % 4] for i, b in enumerate(buf[6:6 + n]))
+                    buf = buf[6 + n:]
+                    if op == 1: self.got.append(json.loads(payload))
+                    if op == 8: return
+        except OSError:
+            pass
+        finally:
+            c.close()
+    def stop(self):
+        self.done.set()
+        self.srv.close()
+        return True
+    def wait_for(self, n, secs=5):
+        t0 = time.time()
+        while len(self.got) < n and time.time() - t0 < secs: time.sleep(0.05)
+        return [m.get("type") for m in self.got]
+
+stub = LiveStub(LINK_PORT)
 
 # A headless browser hands out frames unreliably, so the checks drive the page's
 # frame function themselves on a timer. FRAMES runs 12 frames, then evaluates.
@@ -38,7 +105,7 @@ CHECKS = [
         if (++n < 30) requestAnimationFrame(f); else r(MV.mixer.steps > 20); })(); })""", True),
     ("picture is not black", "MV.mixer.fx.probe() > 0.005", True),
     ("sliders: 19 + 20 per clip", "document.querySelectorAll('.row input[type=range]').length", 99),
-    ("learn dots: 31 + 26 per clip + the pad card's + one per scene row", "document.querySelectorAll('.learn').length", 140),
+    ("learn dots: 32 + 26 per clip + the pad card's + one per scene row", "document.querySelectorAll('.learn').length", 141),
     # frame rate: at 5 a second, half a second makes two or three pictures, not thirty
     ("frame rate slider is on the Mix tab", "!!document.querySelector('#groups .group [id=\"p-out.fps\"]')", True),
     ("low frame rate makes fewer pictures", """new Promise(r => { MV.mixer.setValue('out.fps', 5); const p0 = MV.mixer.pictures, s0 = MV.mixer.steps; let n = 0;
@@ -56,9 +123,10 @@ CHECKS = [
         document.getElementById('console').hidden])""", [True, True, True]),
     ("back to perform", "(MV.mixer.setMode('perform'), MV.mixer.togglePane('arrange', true), document.getElementById('console').hidden)", False),
     ("inspector opens on the mix", "[MV.mixer.selected, document.querySelectorAll('#groups .group:not([hidden])').length, document.getElementById('targetName').textContent]",
-     ["mix", 1, "Whole mix"]),
+     ["mix", 1, "Mix"]),
     ("clicking a channel strip opens that clip", FRAMES % """(document.querySelectorAll('.chan')[1].dispatchEvent(new PointerEvent('pointerdown', {bubbles: true})), MV.mixer.tick(),
-        [MV.mixer.selected, document.getElementById('targetName').textContent, !!document.querySelector('#groups .group:not([hidden]) [id="p-c2.fb.zoom"]'),
+        [MV.mixer.selected, document.getElementById('targetName').textContent + ': ' + document.getElementById('crumbClip').textContent,
+         !!document.querySelector('#groups .group:not([hidden]) [id="p-c2.fb.zoom"]'),
          !!document.querySelector('#groups .group:not([hidden]) [id="p-c2.speed"]'), document.querySelectorAll('.chan.selected').length])""",
      ["c2", "Clip 2: empty", True, True, 1]),
     ("each clip has its own feedback settings", """(MV.mixer.setValue('c2.fb.zoom', 0.95), [MV.mixer.values.zoom.toFixed(2), MV.mixer.values['c1.fb.zoom'].toFixed(2),
@@ -66,6 +134,75 @@ CHECKS = [
     ("reset only touches what is shown", "(document.getElementById('reset').click(), MV.mixer.values['c2.fb.zoom'].toFixed(2))", "1.02"),
     ("clicking the picture goes back to the mix", "(document.getElementById('stage').click(), MV.mixer.selected)", "mix"),
     ("load meter shows", FRAMES % "(MV.mixer.tick(), /\\d+%\\s+\\d+ fps/.test(document.getElementById('cpuText').textContent) || document.getElementById('cpuText').textContent)", True),
+    # the interface: MIDI map mode, Setup, folding effect cards, the command palette, the top bar
+    ("learn dots are out of sight until MIDI map mode", """(window.key = (k, o) => window.dispatchEvent(new KeyboardEvent('keydown', Object.assign({key: k, bubbles: true}, o))),
+        window.shown = (e) => !!e && e.getClientRects().length > 0,
+        [getComputedStyle(document.querySelector('[data-learn=zoom]')).display, MV.mixer.mapping])""", ["none", False]),
+    ("M switches map mode on: dots show, the button lights", """(key('m'), [MV.mixer.mapping, document.body.classList.contains('mapping'),
+        getComputedStyle(document.querySelector('[data-learn=zoom]')).display !== 'none', document.getElementById('mapBtn').classList.contains('on')])""",
+     [True, True, True, True]),
+    ("  ...clicking a slider waits for a knob, and the knob maps it", """(() => { MV.mixer.select('mix'); MV.mixer.openCard('mix', 'feedback1');
+        const row = document.getElementById('p-rotate').closest('.row'); row.click(); const a = [MV.midi.learning, row.hasAttribute('data-learning')];
+        MV.midi.inject('Test Knobs', [0xb0, 21, 64]); MV.params.reset('rotate');
+        return a.concat(MV.midi.describe('rotate'), MV.midi.learning, row.hasAttribute('data-mapped'), document.querySelector('[data-learn=rotate]').textContent); })()""",
+     ["rotate", True, "Test Knobs: CC 21 (ch 1)", None, True, "Test · CC 21"]),
+    ("  ...a pad clicked in map mode learns instead of playing or selecting", """(() => { const was = MV.clips.selectedPad; const p = document.querySelector('#pads .pad[data-pad="3"]');
+        p.dispatchEvent(new PointerEvent('pointerdown', {bubbles: true})); p.click(); const r = [MV.clips.selectedPad === was, MV.midi.learning];
+        key('Escape'); return r.concat(MV.midi.learning, MV.mixer.mapping); })()""", [True, "pad.4", None, True]),
+    ("  ...Delete unmaps the control clicked", """(document.getElementById('p-rotate').closest('.row').click(), key('Delete'),
+        [MV.midi.describe('rotate'), MV.midi.learning, document.getElementById('p-rotate').closest('.row').hasAttribute('data-mapped')])""", ["", None, False]),
+    ("  ...Esc lets go of the control, then leaves map mode; the dots hide again", """(key('Escape'), key('Escape'), [MV.mixer.mapping,
+        getComputedStyle(document.querySelector('[data-learn=zoom]')).display, MV.mixer.values.rotate])""", [False, "none", 0.4]),
+    ("  ...map mode is a learnable button too", "[MV.params.target('ui.map').type, !!document.querySelector('[data-learn=\"ui.map\"]')]", ["button", True]),
+    ("Setup (4) has the controllers, Push screen, output window, patterns and audio bands", """(key('4'), [MV.mixer.mode, shown(document.getElementById('midiDevices')),
+        shown(document.getElementById('pushScreen')), shown(document.getElementById('output')), shown(document.getElementById('patLoad')),
+        shown(document.getElementById('bassTarget')), shown(document.getElementById('bpmField')), shown(document.getElementById('clips')), shown(document.getElementById('console'))])""",
+     ["setup", True, True, True, True, True, True, False, False]),
+    ("  ...and Perform (2) does not", """(key('2'), [MV.mixer.mode, shown(document.getElementById('midiDevices')), shown(document.getElementById('pushScreen')),
+        shown(document.getElementById('output')), shown(document.getElementById('patLoad')), shown(document.getElementById('bassTarget')),
+        shown(document.getElementById('pads')), shown(document.getElementById('p-bassAmt')), shown(document.getElementById('launchQ'))])""",
+     ["perform", False, False, False, False, False, True, True, True]),
+    ("effect cards fold: only the open one shows its main sliders", """(() => { MV.mixer.select('mix'); MV.mixer.openCard('mix', 'feedback1');
+        const g = document.querySelector('#groups .group:not([hidden])');
+        return [g.querySelectorAll(':scope > .fxcard.open').length, shown(document.getElementById('p-zoom')), shown(document.getElementById('p-decay')),
+          shown(document.getElementById('p-edge')), shown(document.getElementById('p-dither.cell')), shown(document.getElementById('p-out.fps')),
+          document.getElementById('targetName').textContent + ' › ' + document.getElementById('crumbCard').textContent]; })()""",
+     [1, True, True, False, False, False, "Mix › Feedback"]),
+    ("  ...a click on a folded card's head opens it", "(document.querySelector('#groups .group:not([hidden]) > .fxcard[data-uid=\"dither1\"] .fxhead b').click(), MV.mixer.selectedCard.uid)", "dither1"),
+    ("  ...and the others fold, with a summary of their values", FRAMES % """[document.querySelector('.fxcard[data-uid="dither1"]').classList.contains('open'), shown(document.getElementById('p-dither.cell')), shown(document.getElementById('p-zoom')),
+         document.getElementById('crumbCard').textContent, document.querySelector('#groups .group:not([hidden]) > .fxcard[data-uid="feedback1"] .fxsum').textContent]""",
+     [True, True, False, "Dither", "×1.020 · 0.40° · 0.970"]),
+    ("  ...'more' shows the rest of a card's sliders", """(() => { MV.mixer.openCard('mix', 'feedback1'); const b = document.querySelector('.fxcard[data-uid="feedback1"] .morebtn');
+        const a = shown(document.getElementById('p-edge')); b.click(); const c = shown(document.getElementById('p-edge')); b.click();
+        MV.mixer.selectCard(null); return [a, c, shown(document.getElementById('p-edge')), shown(document.getElementById('p-zoom'))]; })()""", [False, True, False, True]),
+    ("palette: '/' opens it", """(MV.mixer.setMode('setup'), MV.mixer.select('c2'), MV.mixer.openCard('mix', 'dither1'), key('/'),
+        [MV.palette.isOpen, document.activeElement.id])""", [True, "palInput"]),
+    ("  ...'zoom' finds Mix FB Zoom first, with its value", """(() => { const i = document.getElementById('palInput'); i.value = 'zoom'; i.dispatchEvent(new Event('input'));
+        return [MV.palette.labels()[0], document.querySelector('.palrow.on .palvalue').textContent]; })()""", ["Mix FB Zoom", "×1.020"]),
+    ("  ...Enter goes to it: Perform, the Mix tab, Feedback open, the slider focused", """(document.getElementById('palInput').dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true})),
+        [MV.palette.isOpen, MV.mixer.mode, MV.mixer.selected, document.activeElement.id, document.querySelector('.fxcard[data-uid="feedback1"]').classList.contains('open'),
+         document.getElementById('p-zoom').closest('.row').classList.contains('flash'), shown(document.getElementById('p-zoom'))])""",
+     [False, "perform", "mix", "p-zoom", True, True, True]),
+    ("  ...a slider behind 'more' opens 'more'", """(() => { key('/'); const i = document.getElementById('palInput'); i.value = 'mix fb edge'; i.dispatchEvent(new Event('input'));
+        i.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true})); const c = document.querySelector('.fxcard[data-uid="feedback1"]');
+        const r = [document.activeElement.id, c.classList.contains('more'), shown(document.getElementById('p-edge'))]; c.querySelector('.morebtn').click(); return r; })()""",
+     ["p-edge", True, True]),
+    ("  ...⌥Enter puts it back to its default", """(() => { MV.mixer.setValue('zoom', 1.1); key('/'); const i = document.getElementById('palInput'); i.value = 'mix fb zoom';
+        i.dispatchEvent(new Event('input')); i.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', altKey: true, bubbles: true}));
+        const r = [MV.mixer.values.zoom.toFixed(3), MV.palette.isOpen]; i.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}));
+        return r.concat(MV.palette.isOpen); })()""", ["1.020", True, False]),
+    ("  ...⌘Enter waits for a knob in map mode", """(() => { key('k', {metaKey: true}); const open = MV.palette.isOpen; const i = document.getElementById('palInput'); i.value = 'mix fb rotate';
+        i.dispatchEvent(new Event('input')); i.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', metaKey: true, bubbles: true}));
+        const r = [open, MV.mixer.mapping, MV.midi.learning]; MV.mixer.setMapMode(false); return r.concat(MV.mixer.mapping, MV.midi.learning); })()""",
+     [True, True, "rotate", False, None]),
+    ("  ...keys typed in it are not shortcuts", """(() => { key('/'); const i = document.getElementById('palInput'); const m = MV.mixer.mode;
+        for (const k of ['1', 'm', 'c', 'Enter']) i.dispatchEvent(new KeyboardEvent('keydown', {key: k, bubbles: true}));
+        const r = [MV.mixer.mode, MV.mixer.mapping]; i.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true})); return r.concat(m); })()""",
+     ["perform", False, "perform"]),
+    ("top bar: modes, transport, tempo, status lights, Live grey until the device connects", """[Array.from(document.querySelectorAll('#modes .btn')).map(b => b.textContent),
+        !!document.querySelector('#topbar #play'), !!document.querySelector('#topbar .beats'), !!document.querySelector('#topbar #outLight'), !!document.querySelector('#topbar #pushLight'),
+        document.getElementById('liveLight').textContent, document.getElementById('liveLight').classList.contains('on'), /not connected/.test(document.getElementById('liveLight').title)]""",
+     [["Stage", "Perform", "Arrange", "Setup"], True, True, True, True, "Live", False, True]),
     ("sixteen empty pads, four empty channels", "[document.querySelectorAll('#pads .pad').length, document.querySelectorAll('.pad.empty').length, document.querySelectorAll('.chan.empty').length]",
      [16, 16, 4]),
     ("a pad's card shows its default note", "(MV.clips.selectPad(5), document.querySelector('.padcard .pnote').textContent)", "note 41 · F1"),
@@ -87,7 +224,7 @@ CHECKS = [
     ("solo shows only soloed channels", "(MV.clips.channel(0).ui.bypass.click(), MV.clips.channel(1).ui.solo.click(), MV.clips.state().map(s => s.level))", [0, 0.5, 0, 0]),
     ("  ...and lifting it brings them back", "(MV.clips.channel(1).ui.solo.click(), MV.clips.state().map(s => s.level))", [1, 0.5, 0.5, 0.5]),
     # the crossfader: side A full from 0 to the middle, B from the middle to 1, unassigned always full
-    ("tempo, launch quantise and the crossfader are in the Clips pane, a fade on every strip", """[!!document.querySelector('#tempo .bpm'), document.querySelectorAll('#tempo .beats i').length,
+    ("tempo and launch quantise in the top bar, the tempo field in Setup, the crossfader in the Clips pane, a fade on every strip", """[!!document.querySelector('#tempoSetup .bpm') && !!document.querySelector('#topbar #tempo .bpmshow'), document.querySelectorAll('#tempo .beats i').length,
         Array.from(document.getElementById('launchQ').options).map(o => o.textContent), !!document.querySelector('#xfade [id="p-xfade"]'),
         document.querySelectorAll('.chan .sxf .btn').length, [1, 2, 3, 4].every(n => !!document.getElementById('p-c' + n + '.fade'))]""",
      [True, 4, ["Off", "1 beat", "1 bar", "2 bars", "4 bars"], True, 12, True]),
@@ -101,10 +238,58 @@ CHECKS = [
      [[1, 0, 1], [1, 1, 1], [0, 1, 1], [1, 0.71, 1], 4, "A", "B", 1, 0.5, 0.5, 0.5]),
     # tempo: tap with given times (ms)
     ("tap tempo averages the last four taps", """(MV.tempo.resetTaps(), MV.tempo.setBpm(120), [MV.tempo.tap(10000), MV.tempo.tap(10500), MV.tempo.tap(11000), MV.tempo.tap(11500),
-        MV.tempo.tap(12100), document.querySelector('#tempo .bpm').value])""", [120, 120, 120, 120, 112.5, "112.5"]),
+        MV.tempo.tap(12100), document.querySelector('#tempoSetup .bpm').value, document.querySelector('#tempo .bpmshow').textContent])""", [120, 120, 120, 120, 112.5, "112.5", "112.5"]),
     ("  ...a gap of over two seconds starts the count again", "[MV.tempo.tap(15000), MV.tempo.tap(15600), MV.tempo.bpm]", [112.5, 100, 100]),
     ("  ...Tap and Set 1 are learnable", "(MV.tempo.setBpm(120), ['tempo.tap', 'tempo.one'].map(id => !!document.querySelector('[data-learn=\"' + id + '\"]') && MV.params.target(id).type))",
      ["button", "button"]),
+    # the Live link (link.js) through a stand-in WebSocket (MV.link.fake), on a frozen clock
+    ("Live link: connecting turns the Live light green", """(window._lk = MV.link.fake(), _lk.open(), _lk.feed({type: 'hello', device: 'video-mixer-link', version: 1, port: 49731, levels: true}),
+        [MV.link.state, document.getElementById('liveLight').classList.contains('on'), /connected on port/.test(document.getElementById('liveLight').title),
+         /^Connected to Live/.test(document.querySelector('#linkSetup .linkstatus').textContent)])""", ["on", True, True, True]),
+    ("  ...following: Live's tempo and beat, run on between messages", """(() => { MV.tempo.fakeNow(500000);
+        _lk.feed({type: 'state', t: 1000, playing: true, tempo: 128, num: 4, den: 4, beat: 16}); const a = [MV.tempo.following, MV.tempo.bpm, MV.tempo.beat()];
+        MV.tempo.fakeNow(500500); return a.concat(Math.round(MV.tempo.beat() * 1000) / 1000, document.querySelector('#tempo .bpmshow').textContent); })()""",
+     [True, 128, 16, 17.067, "128"]),
+    ("  ...a message a little off nudges the beat, one far off jumps", """(() => { _lk.feed({type: 'state', t: 1500, playing: true, tempo: 128, num: 4, den: 4, beat: 17.1});
+        const a = Math.round(MV.tempo.beat() * 1000) / 1000; _lk.feed({type: 'state', t: 1500, playing: true, tempo: 128, num: 4, den: 4, beat: 40});
+        return [a, MV.tempo.beat()]; })()""", [17.073, 40]),
+    ("  ...Tap and Set 1 rest, with a note, and the tempo field too", """(() => { const tap = Array.from(document.querySelectorAll('#tempo .btn')).find(b => b.textContent === 'Tap');
+        const one = Array.from(document.querySelectorAll('#tempoSetup .btn')).find(b => b.textContent === 'Set 1');
+        return [tap.disabled, one.disabled, MV.tempo.tap(510000), MV.tempo.tap(510300), MV.tempo.bpm, !document.querySelector('#tempoSetup .follow').hidden,
+          document.getElementById('bpmField').disabled]; })()""", [True, True, 128, 128, 128, True, True]),
+    ("  ...launch quantise waits for Live's bar (3/4: three beats)", """(() => { MV.tempo.fakeNow(501000);
+        _lk.feed({type: 'state', t: 2000, playing: true, tempo: 120, num: 3, den: 4, beat: 7.5}); MV.params.setOpt('launch.q', '4'); window._fired = null;
+        MV.tempo.queue('test', () => { window._fired = Math.round(MV.tempo.beat() * 10) / 10; }); const a = [MV.tempo.bar, MV.tempo.pending().map(e => e.at)];
+        MV.tempo.fakeNow(501700); MV.tempo.tick(); const b = window._fired; MV.tempo.fakeNow(501800); MV.tempo.tick();
+        return a.concat(b, window._fired, document.querySelectorAll('#tempo .beats i').length); })()""", [3, [9], None, 9.1, 3]),
+    ("  ...with Live stopped a launch goes at once", """(_lk.feed({type: 'state', t: 2800, playing: false, tempo: 120, num: 3, den: 4, beat: 9.1}), window._fired = null,
+        MV.tempo.queue('test', () => { window._fired = 'now'; }), MV.params.setOpt('launch.q', 'off'), [window._fired, MV.tempo.pending().length])""", ["now", 0]),
+    ("  ...Live's levels drive the bands, unless switched off", """(() => { _lk.feed({type: 'state', t: 2900, playing: false, tempo: 120, num: 4, den: 4, beat: 0, levels: [0.5, 0.001, 0]});
+        const a = MV.audio.bands(0.016); MV.params.setOpt('link.audio', false); const b = MV.audio.bands(0.016); const n = MV.link.levels(); MV.params.setOpt('link.audio', true);
+        return [a.bass > 0.4, a.mid < 0.01, a.high, MV.link.levels().length, b.bass, n]; })()""", [True, True, 0, 3, 0, None]),
+    ("  ...Play and tempo go to Live only with transport control on", """(() => { _lk.sent.length = 0; MV.params.setOpt('link.transport', false); MV.mixer.togglePlay(); MV.tempo.setBpm(131); const off = _lk.sent.length;
+        MV.params.setOpt('link.transport', true); MV.mixer.togglePlay();
+        _lk.feed({type: 'state', t: 3000, playing: true, tempo: 120, num: 4, den: 4, beat: 0}); MV.mixer.togglePlay(); MV.tempo.setBpm(133);
+        _lk.feed({type: 'state', t: 3010, playing: false, tempo: 120, num: 4, den: 4, beat: 0}); MV.mixer.togglePlay(); MV.params.setOpt('link.transport', false);
+        return [off, _lk.sent.map(m => m.type + (m.bpm ? ' ' + m.bpm : ''))]; })()""", [0, ["play", "stop", "tempo 133", "play"]]),
+    ("  ...losing it: grey again, the page's clock carries on at Live's tempo, tries again after 1, 2, 4, 5 s", """(() => { _lk.delays.length = 0; _lk.fail();
+        const tap = Array.from(document.querySelectorAll('#tempo .btn')).find(b => b.textContent === 'Tap');
+        const st = [MV.link.state, document.getElementById('liveLight').classList.contains('on'), MV.tempo.following, tap.disabled, MV.tempo.bpm,
+          /^Not connected\\. Looking for the device on port \\d+ every 1 s\\.$/.test(document.querySelector('#linkSetup .linkstatus').textContent)];
+        for (let i = 0; i < 5; i++) { _lk.retry(); _lk.fail(); }
+        const d = _lk.delays.slice(); _lk.retry(); _lk.open(); _lk.fail(); return st.concat([d, _lk.delays.slice(-1)[0]]); })()""",
+     ["off", False, False, False, 120, True, [1000, 2000, 4000, 5000, 5000, 5000], 1000]),
+    ("  ...the palette has Connect to Live and Follow Live tempo", """(() => { key('/'); const i = document.getElementById('palInput'); i.value = 'live'; i.dispatchEvent(new Event('input'));
+        const l = MV.palette.labels(); i.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}));
+        return ['Connect to Live', 'Follow Live tempo'].map(x => l.includes(x)); })()""", [True, True]),
+    # the same through a real WebSocket, to a stand-in device in this script
+    ("Live link over a real WebSocket: a stand-in device starts", lambda: stub.start(), True),
+    ("  ...the page finds it and follows its tempo", WAIT % "(window._lc || (window._lc = (MV.tempo.fakeNow(null), MV.link.fake(null), 1)), MV.link.connected && MV.tempo.bpm === 97)", True),
+    ("  ...Play goes to it", "(MV.params.setOpt('link.transport', true), MV.mixer.togglePlay(), MV.params.setOpt('link.transport', false), true)", True),
+    ("  ...and it gets 'play'", lambda: stub.wait_for(1), ["play"]),
+    ("  ...it stops: the light goes grey and the page's own clock runs again", lambda: stub.stop(), True),
+    ("  ...grey", WAIT % "!MV.link.connected && !MV.tempo.following && !document.getElementById('liveLight').classList.contains('on')", True),
+    ("  ...tidy", "(MV.tempo.setBpm(120), MV.tempo.bpm)", 120),
     ("strobe sync locks the flashes to the beat", """(() => { const fx = MV.mixer.fx; const chs = MV.clips.state().map(s => Object.assign({}, s, {chain: []}));
         const p = {}; for (const s of MV.effects.TYPES.strobe.params) p[s.id] = s.def; Object.assign(p, {sync: 1, div: 2, duty: 0.5, colour: 1, amount: 1, rate: 30});
         const run = (beat) => { fx.frame({channels: chs, chain: [{key: 'test:strobe', type: 'strobe', on: true, p}], order: [0, 1, 2, 3], beat, bps: 2}, 1, 3.3, 1 / 60);
@@ -124,9 +309,10 @@ CHECKS = [
           MV.output.close(); f.remove(); return r.concat(MV.output.isOpen, document.getElementById('output').classList.contains('on'));
         } finally { window.open = real; } })()""", [True, True, True, True, True, False, False]),
     # lights back to Push, through a stand-in output
+    # 16 pads + 4 scene buttons, all dark while empty, + 11 default buttons by the screen (push2.js)
     ("Push lights: every default light is sent once", """(() => { window._fo = MV.midi.fakeOutput('Ableton Push 2 User Port'); MV.mixer.tick(); const s = _fo.sent;
-        return [s.length, s.every(m => m[2] === 0), s.some(m => m[0] === 0x90 && m[1] === 92), s.some(m => m[0] === 0xb0 && m[1] === 43)]; })()""",
-     [20, True, True, True]),
+        return [s.length, s.filter(m => m[0] === 0x90 || (m[1] >= 36 && m[1] <= 43)).every(m => m[2] === 0), s.some(m => m[0] === 0x90 && m[1] === 92), s.some(m => m[0] === 0xb0 && m[1] === 43)]; })()""",
+     [31, True, True, True]),
     ("  ...then only changes", "(_fo.sent.length = 0, MV.mixer.tick(), MV.mixer.tick(), _fo.sent.length)", 0),
     ("a learned Push button lights its switch", """(() => { const P2 = 'Ableton Push 2 User Port'; MV.midi.toggleLearn('c3.fx');
         MV.midi.inject(P2, [0xb0, 20, 127]); MV.midi.inject(P2, [0xb0, 20, 0]); MV.mixer.tick(); const dim = _fo.sent.filter(m => m[1] === 20 && m[0] === 0xb0);
@@ -134,13 +320,117 @@ CHECKS = [
         return [dim, MV.params.opt('c3.fx'), _fo.sent]; })()""", [[[176, 20, 124]], True, [[176, 20, 122]]]),
     ("  ...dim again when off", """(_fo.sent.length = 0, MV.midi.inject('Ableton Push 2 User Port', [0xb0, 20, 127]), MV.midi.inject('Ableton Push 2 User Port', [0xb0, 20, 0]),
         MV.mixer.tick(), [MV.params.opt('c3.fx'), _fo.sent])""", [False, [[176, 20, 124]]]),
-    ("  ...and dark once unmapped", "(_fo.sent.length = 0, MV.midi.toggleLearn('c3.fx'), MV.mixer.tick(), _fo.sent.filter(m => m[0] === 0xb0 && m[1] === 20))", [[176, 20, 0]]),
+    # unmapped, CC 20 goes back to its default (the clip 1 tab button, dim while another tab shows)
+    ("  ...and back to its default once unmapped", "(_fo.sent.length = 0, MV.midi.toggleLearn('c3.fx'), MV.mixer.tick(), _fo.sent.filter(m => m[0] === 0xb0 && m[1] === 20))", [[176, 20, 124]]),
     ("a one-press button flashes when fired", """new Promise(r => { const P2 = 'Ableton Push 2 User Port'; MV.midi.toggleLearn('scene.next');
         MV.midi.inject(P2, [0xb0, 85, 127]); MV.midi.inject(P2, [0xb0, 85, 0]); MV.mixer.tick(); _fo.sent.length = 0;
         MV.midi.inject(P2, [0xb0, 85, 127]); MV.midi.inject(P2, [0xb0, 85, 0]); MV.mixer.tick(); const a = _fo.sent.slice();
-        setTimeout(() => { MV.mixer.tick(); const b = _fo.sent.slice(a.length); MV.midi.toggleLearn('scene.next'); r([a, b]); }, 250); })""",
+        const c85 = (l) => l.filter(m => m[1] === 85);
+        setTimeout(() => { MV.mixer.tick(); const b = _fo.sent.slice(a.length); MV.midi.toggleLearn('scene.next'); r([c85(a), c85(b)]); }, 250); })""",
      [[[176, 85, 127]], [[176, 85, 4]]]),
     ("  ...tidy", "(MV.midi.fakeOutput('Ableton Push 2 User Port', false), MV.midi.describe('c3.fx') + MV.midi.describe('scene.next'))", ""),
+    # Push 2 screen (push2.js) through a stand-in USB device: it records each transfer's size and when it was made
+    ("Push screen: a screen held by another program says so, and retries", """(() => {
+        window._usb = (fail) => ({ opened: false, configuration: null, log: [], inflight: 0, maxInflight: 0,
+          open() { this.opened = true; return Promise.resolve(); }, selectConfiguration() { this.configuration = {}; return Promise.resolve(); },
+          claimInterface() { return fail ? Promise.reject(new Error('busy')) : Promise.resolve(); },
+          releaseInterface() { return Promise.resolve(); }, close() { this.opened = false; return Promise.resolve(); },
+          transferOut(ep, data) { this.inflight++; this.maxInflight = Math.max(this.maxInflight, this.inflight); this.log.push([performance.now(), data.byteLength, ep]);
+            return Promise.resolve().then(() => { this.inflight--; return { status: 'ok', bytesWritten: data.byteLength }; }); } });
+        // whole frames: a 16-byte header and what follows it (the stand-in finishes every transfer at once, so none is cut short)
+        window._frames = (log) => { const f = []; for (const [t, n] of log) { if (n === 16) f.push({ t, n: 0 }); else if (f.length) f[f.length - 1].n += n; } return f; };
+        const d = _usb(true);
+        return MV.push2.fake(d).then(ok => { const r = [ok, document.getElementById('pushNote').textContent === MV.push2.liveMessage, MV.push2.retrying, MV.push2.state, d.log.length];
+          return MV.push2.disconnect().then(() => r.concat(MV.push2.retrying)); }); })()""", [False, True, True, "off", 0, False]),
+    ("Push screen: connected, it sends header + 327680 bytes a frame, one at a time", """new Promise(r => { MV.mixer.select('mix'); MV.mixer.selectCard(null); window._ud = _usb(false);
+        MV.push2.fake(_ud).then(ok => setTimeout(() => { const f = _frames(_ud.log);
+          r([ok, MV.push2.state, document.getElementById('pushScreen').classList.contains('on'), f.length >= 1, f.every(x => x.n === 327680), _ud.log.every(e => e[2] === 1), _ud.maxInflight]); }, 900)); })""",
+     [True, "on", True, True, True, True, 1]),
+    ("  ...nothing changed: nothing packed again, but resent within 500 ms", """new Promise(r => { MV.tempo.fakeNow(500000); setTimeout(() => {
+        const e0 = MV.push2.stats.encodes, n0 = _ud.log.length;
+        setTimeout(() => { const f = _frames(_ud.log.slice(n0)); const gaps = f.slice(1).map((x, i) => x.t - f[i].t);
+          MV.tempo.fakeNow(null); r([MV.push2.stats.encodes - e0, f.length >= 2, Math.max.apply(null, gaps) < 500]); }, 1300); }, 1200); })""", [0, True, True]),
+    ("  ...the screen's text for a known state", """(MV.tempo.setBpm(120), MV.params.setOpt('launch.q', 'off'), MV.mixer.select('mix'), MV.mixer.selectCard(null),
+        (t => [t.cols[2], t.header, t.page, t.sliders.map(x => x && x[0])])(MV.push2.texts()))""",
+     [["TEMPO", "120", "launch off"], "Mix · Feedback", "1/2", ["Zoom", "Rotate", "Hue drift", "Decay / gain"]]),
+    ("  ...encoder 5 moves the first slider 1/200 of its travel, Shift finer", """(() => { const P2 = 'Ableton Push 2 User Port', was = MV.mixer.values.zoom;
+        const n = () => MV.params.norm('zoom', MV.mixer.values.zoom); const n0 = n(); MV.midi.inject(P2, [0xb0, 75, 1]); const a = n() - n0;
+        MV.midi.inject(P2, [0xb0, 75, 127]); const b = n() - n0; MV.midi.inject(P2, [0xb0, 49, 127]); MV.midi.inject(P2, [0xb0, 75, 1]); const c = n() - n0;
+        MV.midi.inject(P2, [0xb0, 49, 0]); const shiftUp = MV.push2.shift; const msg = MV.push2.texts().msg; MV.mixer.setValue('zoom', was);
+        return [Math.round(a * 1e6) / 1e6, Math.round(b * 1e6) / 1e6, Math.round(c * 1e6) / 1e6, shiftUp, /^Feedback Zoom ×/.test(msg)]; })()""", [0.005, 0, 0.001, False, True]),
+    ("  ...upper row 6 / 5 select the next / previous effect card, 8 the next page", """(() => { const P2 = 'Ableton Push 2 User Port'; const hit = (cc) => { MV.midi.inject(P2, [0xb0, cc, 127]); MV.midi.inject(P2, [0xb0, cc, 0]); };
+        hit(107); const a = [MV.mixer.selectedCard && MV.mixer.selectedCard.uid, MV.push2.texts().header, document.querySelector('.fxcard.selected b').textContent];
+        hit(106); const b = MV.mixer.selectedCard.uid; hit(109); const t = MV.push2.texts(); hit(108);
+        return [a, b, t.page, t.sliders.map(x => x && x[0]), MV.push2.texts().page]; })()""",
+     [["dither1", "Mix · Dither", "Dither"], "feedback1", "2/2", ["Displacement", "Edge", "Mix", None], "1/2"]),
+    ("  ...lower row picks the inspector tab", """(() => { const P2 = 'Ableton Push 2 User Port'; const hit = (cc) => { MV.midi.inject(P2, [0xb0, cc, 127]); MV.midi.inject(P2, [0xb0, cc, 0]); };
+        hit(22); const a = [MV.mixer.selected, MV.push2.texts().header]; hit(24); return a.concat(MV.mixer.selected); })()""", ["c3", "Clip 3 · Feedback", "mix"]),
+    ("  ...encoder 1 moves the cued scene over rows with clips", """(() => { const P2 = 'Ableton Push 2 User Port'; const old = JSON.parse(JSON.stringify(MV.clips.pads));
+        const l = Array(12).fill(null); l[0] = {clip: 'x.mp4', in: 0, out: null, mode: 'loop', ch: 0}; l[9] = {clip: 'y.mp4', in: 0, out: null, mode: 'loop', ch: 1}; MV.clips.restorePads(l);
+        MV.midi.inject(P2, [0xb0, 71, 5]); const a = MV.clips.cued; MV.midi.inject(P2, [0xb0, 71, 3]); const b = MV.clips.cued; MV.midi.inject(P2, [0xb0, 71, 2]); const c = MV.clips.cued;
+        MV.midi.inject(P2, [0xb0, 71, 123]); const d = MV.clips.cued; const t = MV.push2.texts().cols[0];
+        MV.clips.cue(null); MV.clips.restorePads(old); return [a, b, c, d, t]; })()""", [0, 0, 2, 0, ["SCENE", "–", "cued 1"]]),
+    ("  ...touch notes 0 to 7 never play or learn a pad, and show the setting", """(() => { const P2 = 'Ableton Push 2 User Port';
+        const notes = [0, 1, 2, 3, 4, 5, 6, 7].map(n => MV.clips.note(n, P2)); MV.midi.toggleLearn('pad.1');
+        for (let n = 0; n < 8; n++) MV.midi.inject(P2, [0x90, n, 127]); const learning = MV.midi.learning; MV.midi.cancelLearn();
+        for (let n = 0; n < 8; n++) MV.midi.inject(P2, [0x90, n, 0]); for (let n = 0; n < 8; n++) MV.midi.inject(P2, [0x90, n, 127]);
+        const msg = MV.push2.texts().msg; for (let n = 0; n < 8; n++) MV.midi.inject(P2, [0x90, n, 0]);
+        return [notes.every(x => x === null), MV.push2.note(4, P2), /^Scene /.test(msg), learning, MV.midi.describe('pad.1'), MV.tempo.pending().length,
+          [0, 1, 2, 3].map(i => MV.clips.channel(i).loaded)]; })()""", [True, "push.touch.5", True, "pad.1", "", 0, [False, False, False, False]]),
+    ("  ...letting go leaves the screen black and the device closed", """MV.push2.disconnect().then(() => { const f = _frames(_ud.log); const last = _ud.log.slice(-20);
+        return [MV.push2.state, MV.push2.connected, _ud.opened, f.length > 1]; })""", ["off", False, False, True]),
+    # Push with Live closed: Push 2 stays in Live mode and sends on its Live Port. With the screen held
+    # (Live cannot be running), every Push port counts and Push 2 is switched to User mode by SysEx.
+    ("Push Live Port: ignored until the screen is held, then listened and switched to User mode", """(() => {
+        MV.midi.fakeSysex(true); MV.midi.resetDiag(); const L = 'Ableton Push 2 Live Port', U = 'Ableton Push 2 User Port';
+        window._mode = (o, v) => o.sent.filter(m => m.length === 9 && m[0] === 0xf0 && m[5] === 1 && m[6] === 0x0a && m[7] === v && m[8] === 0xf7).length;
+        const before = [MV.midi.listening(L), MV.midi.lightsOn(L)]; window._lo = MV.midi.fakeOutput(L); window._uo = MV.midi.fakeOutput(U);
+        const none = _mode(_lo, 1) + _mode(_uo, 1); window._pd = _usb(false);
+        return MV.push2.fake(_pd).then(ok => { for (let i = 0; i < 3; i++) MV.mixer.tick(); window._loSys = _lo.sent.filter(m => m[0] === 0xf0);
+          return before.concat([none, ok, MV.midi.listening(L), MV.midi.lightsOn(L), MV.midi.pushOwned, _mode(_lo, 1), _mode(_uo, 1), MV.midi.diag().mode]); }); })()""",
+     [False, False, 0, True, True, True, True, 1, 1, "user mode sent"]),
+    ("  ...encoders and buttons from the Live Port work as from the User Port", """(() => { const L = 'Ableton Push 2 Live Port'; MV.mixer.select('mix'); MV.mixer.selectCard(null);
+        const hit = (cc) => { MV.midi.inject(L, [0xb0, cc, 127]); MV.midi.inject(L, [0xb0, cc, 0]); }; const was = MV.mixer.values.zoom;
+        const n0 = MV.params.norm('zoom', was); MV.midi.inject(L, [0xb0, 75, 1]); const d = Math.round((MV.params.norm('zoom', MV.mixer.values.zoom) - n0) * 1e6) / 1e6;
+        MV.mixer.setValue('zoom', was); hit(22); const tab = MV.mixer.selected; hit(24); MV.midi.inject(L, [0x90, 3, 127]); MV.midi.inject(L, [0x90, 3, 0]);
+        const t = MV.midi.diag(); return [d, tab, MV.mixer.selected, t.active, t.count, /in: Push 2 Live Port · out: Push 2 Live Port · user mode sent · 7 msgs from Push · last: note off 3/.test(t.text) || t.text,
+          _mode(_lo, 1) + _mode(_uo, 1)]; })()""",
+     [0.005, "c3", "mix", "Ableton Push 2 Live Port", 7, True, 2]),
+    ("  ...lights go to the port Push answers on, in the channel colours", """(() => { _lo.sent.length = 0; _uo.sent.length = 0; MV.midi.refreshLights(); MV.mixer.tick();
+        const cc = (o, n) => o.sent.filter(m => m.length === 3 && m[0] === 0xb0 && m[1] === n).map(m => m[2]);
+        return [cc(_lo, 20), cc(_lo, 24), cc(_lo, 102), _lo.sent.some(m => m[0] === 0x90 && m[1] === 92), _uo.sent.length]; })()""",
+     [[2], [9], [12], True, 0]),
+    ("  ...the palette SysEx sent on claim gives Push the screen's channel colours", """(() => { const ent = {};
+        for (const m of _loSys) if (m[6] === 3 && m.length === 17) ent[m[7]] = [m[8] | (m[9] << 7), m[10] | (m[11] << 7), m[12] | (m[13] << 7)];
+        return ['0', '1', '2', '3', 'mix'].map(k => JSON.stringify(ent[MV.colours.pushSlots[k].bright]) === JSON.stringify(MV.push2.colour(k)))
+          .concat(_loSys.slice(-1)[0].join(','), MV.colours.pushSlots['0'].bright); })()""",
+     [True, True, True, True, True, "240,0,33,29,1,1,5,247", 1]),
+    ("  ...letting go switches Push back to Live mode, and the Live Port is ignored again", """MV.push2.disconnect().then(() => {
+        const L = 'Ableton Push 2 Live Port', r = [_mode(_lo, 0), _mode(_uo, 0), MV.midi.listening(L), MV.midi.pushOwned, MV.midi.diag().mode];
+        MV.midi.fakeOutput(L, false); MV.midi.fakeOutput('Ableton Push 2 User Port', false); return r; })""",
+     [1, 1, False, False, "screen not held: User Port only"]),
+    ("Push without SysEx: the Live Port is listened while the screen is held, no mode switch", """(() => { MV.midi.fakeSysex(false); const L = 'Ableton Push 2 Live Port';
+        const lo = MV.midi.fakeOutput(L); const d = _usb(false);
+        return MV.push2.fake(d).then(() => { MV.mixer.tick(); const r = [MV.midi.listening(L), lo.sent.filter(m => m[0] === 0xf0).length, MV.midi.diag().mode,
+          lo.sent.some(m => m[0] === 0xb0 && m[1] === 20 && m[2] === 124)];
+          return MV.push2.disconnect().then(() => { MV.midi.fakeOutput(L, false); MV.midi.fakeSysex(null); return r.concat(MV.midi.listening(L)); }); }); })()""",
+     [True, 0, "no sysex: Push stays in Live mode", True, False]),
+    ("Push diagnostics line in the MIDI list", """new Promise(r => setTimeout(() => r(/^MIDI/.test(document.getElementById('midiDiag').textContent) || document.getElementById('midiDiag').textContent), 300))""", True),
+    # the pixel layout
+    ("pixel font: the A glyph's pixels, crisp", """(() => { const c = document.createElement('canvas'); c.width = 5; c.height = 9; const x = c.getContext('2d');
+        x.fillStyle = '#000'; x.fillRect(0, 0, 5, 9); MV.push2.font.draw(x, 'A', 0, 0, 1, '#fff'); const d = x.getImageData(0, 0, 5, 9).data; const rows = [];
+        for (let y = 2; y < 7; y++) { let s = ''; for (let i = 0; i < 5; i++) { const v = d[(y * 5 + i) * 4]; s += v === 255 ? '#' : v === 0 ? '.' : '?'; } rows.push(s); } return rows; })()""",
+     [".##..", "#..#.", "####.", "#..#.", "#..#."]),
+    ("  ...the screen is drawn without smoothing (few distinct colours), GO in Go's colour", """(() => { MV.push2.render(); const d = MV.push2.canvas.getContext('2d').getImageData(0, 0, 960, 160).data;
+        const set = new Set(); for (let i = 0; i < d.length; i += 4) set.add(d[i] << 16 | d[i + 1] << 8 | d[i + 2]);
+        const go = MV.colours.rgb('go'); let hit = false; const gd = MV.push2.canvas.getContext('2d').getImageData(0, 0, 120, 22).data;
+        for (let i = 0; i < gd.length; i += 4) if (gd[i] === go[0] && gd[i + 1] === go[1] && gd[i + 2] === go[2]) hit = true;
+        return [set.size < 80 || set.size, hit]; })()""", [True, True]),
+    ("  ...the mirror in the page copies the screen", """(() => { MV.push2.showMirror(true); MV.push2.render(); const m = document.getElementById('pushMirrorCanvas');
+        const a = MV.push2.canvas.getContext('2d').getImageData(0, 0, 960, 160).data, b = m.getContext('2d').getImageData(0, 0, 960, 160).data;
+        let same = true; for (let i = 0; i < a.length; i += 397) if (a[i] !== b[i]) { same = false; break; }
+        const r = [!!m, m.width, m.height, document.getElementById('pushMirror').hidden, same, getComputedStyle(m).imageRendering]; MV.push2.showMirror(false);
+        return r.concat(document.getElementById('pushMirror').hidden); })()""", [True, 960, 160, False, True, "pixelated", True]),
     ("clear wipes the buffer", "(MV.mixer.fx.clear(), MV.mixer.fx.probe())", 0),
     # learn: click the zoom dot, wiggle CC 14 on a made-up controller
     ("learn takes the knob", """(MV.midi.toggleLearn('zoom'),
@@ -309,7 +599,7 @@ CHECKS = [
 
 # Clip checks: two 2-second test videos (one red, one blue) loaded as if dropped on the page.
 CLIP_CHECKS = [
-    ("two clips fill pads 1 and 2 and start on channels 1 and 2", """(MV.mixer.takeFiles([vid('red'), vid('blue')]),
+    ("two clips fill pads 1 and 2 and start on channels 1 and 2", """(MV.mixer.takeFiles([vid('red')]), MV.mixer.takeFiles([vid('blue')]),
         [MV.clips.pads[0].clip, MV.clips.pads[1].clip, MV.clips.pads[1].ch, document.querySelectorAll('.pad.empty').length,
          MV.clips.channel(0).name, MV.clips.channel(1).name, document.querySelectorAll('.chan.empty').length])""",
      ["red.mp4", "blue.mp4", 1, 14, "red.mp4", "blue.mp4", 2]),
@@ -421,9 +711,23 @@ CLIP_CHECKS = [
         MV.clips.restorePads(list); MV.mixer.takeFiles([new File([vid('red')], 'extra.mp4', {type: 'video/mp4'})]);
         const n = [MV.clips.pads.length, document.querySelectorAll('#pads .pad').length, MV.clips.pads[16].clip];
         MV.clips.eject(0); MV.clips.restorePads(list.slice(0, 2)); return n.concat(MV.clips.pads.length); })()""", [20, 20, "extra.mp4", 16]),
+    ("a batch fills empty pads in name order", """(() => { const keep = MV.clips.pads.slice(0, 2).map(p => Object.assign({}, p));
+        const list = keep.concat([null, {clip: 'held.mp4', in: 0, out: null, mode: 'loop', ch: 3}]); MV.clips.restorePads(list);
+        MV.mixer.takeFiles(['b10', 'b2', 'b1'].map(n => new File([vid('red')], n + '.mp4', {type: 'video/mp4'})));
+        const got = MV.clips.pads.slice(0, 6).map(p => p && p.clip);
+        MV.clips.eject(0); MV.clips.eject(2); MV.clips.restorePads(keep); return got; })()""",
+     ["red.mp4", "blue.mp4", "b1.mp4", "held.mp4", "b2.mp4", "b10.mp4"]),
     # Push in User mode, scenes and the preview
     ("Push note 92 plays pad 1", FRAMES % """(MV.clips.eject(0), MV.midi.inject('Ableton Push 2 User Port', [0x90, 92, 100]), MV.midi.inject('Ableton Push 2 User Port', [0x80, 92, 0]),
         MV.mixer.tick(), [MV.clips.channel(0).name, pad(0).classList.contains('lit')])""", ["red.mp4", True]),
+    ("Push Live Port: a pad note plays only while the screen is held, lit in its channel's colour", """new Promise(r => { MV.midi.fakeSysex(true);
+        const L = 'Ableton Push 2 Live Port'; const lo = MV.midi.fakeOutput(L); MV.clips.eject(0); MV.midi.inject(L, [0x90, 92, 100]); MV.midi.inject(L, [0x80, 92, 0]);
+        const before = MV.clips.channel(0).loaded; const d = _usb(false);
+        MV.push2.fake(d).then(() => { MV.midi.inject(L, [0x90, 92, 100]); MV.midi.inject(L, [0x80, 92, 0]); for (let i = 0; i < 12; i++) MV.mixer.tick();
+          const last = {}; for (const m of lo.sent) if (m.length === 3) last[m[0] + ':' + m[1]] = m[2];
+          const res = [before, MV.clips.channel(0).name, MV.clips.pads[0].ch, last['144:92'], MV.colours.pushSlots[String(MV.clips.pads[0].ch)].bright];
+          MV.push2.disconnect().then(() => { MV.midi.fakeOutput(L, false); MV.midi.fakeSysex(null); r(res); }); }); })""",
+     [False, "red.mp4", 0, 1, 1]),
     ("a scene button on every row", """(() => { const l = MV.clips.pads.slice(0, 2).map(p => Object.assign({}, p)); while (l.length < 4) l.push(null);
         l.push({clip: 'blue.mp4', in: 0, out: null, mode: 'gate', ch: 0}); MV.clips.restorePads(l);
         return [document.querySelectorAll('#pads .scene').length, document.querySelectorAll('#pads .scene.empty').length]; })()""", [4, 2]),
@@ -495,7 +799,7 @@ CLIP_CHECKS = [
     ("launch quantise: a pressed pad waits for the next bar, blinking on Push", """(() => { MV.tempo.setBpm(120); MV.tempo.fakeNow(400000); MV.tempo.setOne(); MV.params.setOpt('launch.q', '4');
         MV.clips.eject(1); window._fo = MV.midi.fakeOutput('Ableton Push 2 User Port'); MV.mixer.tick(); _fo.sent.length = 0;
         MV.tempo.fakeNow(400100); press(1); MV.mixer.tick();
-        return [MV.clips.channel(1).loaded, pad(1).classList.contains('queued'), MV.tempo.pending().map(e => [e.key, e.at]), _fo.sent]; })()""",
+        return [MV.clips.channel(1).loaded, pad(1).classList.contains('queued'), MV.tempo.pending().map(e => [e.key, e.at]), _fo.sent.filter(m => (m[0] & 0xf0) === 0x90)]; })()""",
      [False, True, [["ch1", 4]], [[144, 93, 124], [157, 93, 126]]]),
     ("  ...and fires on it", """(MV.tempo.fakeNow(401900), MV.mixer.tick(), (a => (MV.tempo.fakeNow(402000), MV.mixer.tick(),
         [a, MV.clips.channel(1).name, pad(1).classList.contains('queued'), MV.tempo.pending().length, _fo.sent.slice(-1)[0]]))(MV.clips.channel(1).loaded))""",
@@ -707,6 +1011,7 @@ try:
             if r.get("id") == mid[0]: return r
 
     call("Runtime.enable"); call("Page.enable")
+    call("Page.addScriptToEvaluateOnNewDocument", {"source": "try { if (!localStorage.getItem('mv.mixer.v1')) localStorage.setItem('mv.mixer.v1', JSON.stringify({opts: {'link.port': %d}})); } catch (e) {}" % LINK_PORT})
     call("Emulation.setFocusEmulationEnabled", {"enabled": True})
     call("Page.navigate", {"url": "file://" + ROOT + "/index.html"})
     time.sleep(4)
@@ -719,14 +1024,29 @@ try:
     if os.environ.get("CHECKS_FILE"):  # debugging aid: run a JSON list of [name, js, want] instead
         checks = [tuple(c) for c in json.load(open(os.environ["CHECKS_FILE"]))]
     for name, js, want in checks:
-        r = call("Runtime.evaluate", {"expression": js, "awaitPromise": True, "returnByValue": True})
-        res = r.get("result", {})
-        got = res.get("result", {}).get("value")
-        if "exceptionDetails" in res:
-            got = "THREW " + json.dumps(res["exceptionDetails"])[:400]
+        if callable(js):  # a step on this side: the stand-in Live device
+            got = js()
+        else:
+            r = call("Runtime.evaluate", {"expression": js, "awaitPromise": True, "returnByValue": True})
+            res = r.get("result", {})
+            got = res.get("result", {}).get("value")
+            if "exceptionDetails" in res:
+                got = "THREW " + json.dumps(res["exceptionDetails"])[:400]
         ok = got == want
         failed += not ok
         print(time.strftime("%M:%S ") + ("ok    " if ok else "FAIL  ") + name + ("" if ok else f"   got {got!r}, wanted {want!r}"))
+    # The device's WebSocket server, in Node: node on the PATH, or the one Live bundles for Node for Max.
+    node = shutil.which("node") or next((n for n in [
+        "/Applications/Ableton Live 12 Suite.app/Contents/App-Resources/Max/Max.app/Contents/Resources/C74/packages/Node for Max/source/bin/osx/node/node",
+        "/Applications/Ableton Live 12 Standard.app/Contents/App-Resources/Max/Max.app/Contents/Resources/C74/packages/Node for Max/source/bin/osx/node/node",
+        "/Applications/Max.app/Contents/Resources/C74/packages/Node for Max/source/bin/osx/node/node"] if os.path.exists(n)), None)
+    if node:
+        r = subprocess.run([node, os.path.join(ROOT, "video-mixer-link", "tools", "test-server.js")], capture_output=True, text=True, timeout=60)
+        ok = r.returncode == 0
+        failed += not ok
+        print(time.strftime("%M:%S ") + ("ok    " if ok else "FAIL  ") + "the Live device's WebSocket server (video-mixer-link/tools/test-server.js)" + ("" if ok else "\n" + r.stdout + r.stderr))
+    else:
+        print("skip  the Live device's WebSocket server (no node)")
     for line in logs:
         failed += 1
         print("FAIL  page logged:", line)

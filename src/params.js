@@ -10,6 +10,7 @@
 //   apply(id, v) / applyOpt(key, v)            the same changes made by played-back automation
 //   target(id)                                 what MIDI drives: slider or button
 //   firedAt(id)                                when a button last fired through target(), for its light
+//   buttonIds()                                every declared button (the command palette lists them)
 (function () {
   const MV = (window.MV = window.MV || {});
   const LS = 'mv.mixer.v1';
@@ -159,6 +160,8 @@
     rowParts(id) { return rows[id]; },
 
     button(id, fire) { buttons[id] = fire; },
+    // Every button id declared so far (for the command palette).
+    buttonIds() { return Object.keys(buttons); },
     unbutton(id) { delete buttons[id]; },
     // Forget a saved switch or choice (a removed effect's On switch or pattern).
     dropOpt(key) {

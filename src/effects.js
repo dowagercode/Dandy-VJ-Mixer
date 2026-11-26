@@ -52,15 +52,17 @@
   ];
 
   // Every effect type: its name, its sliders, and a line for the card's tooltip.
+  // main: the two to four sliders its card shows when open; the rest sit behind
+  // the card's 'more', so a chain of cards stays short enough to read.
   // The shaders are in fx.js under the same type names. Switch-like settings are
   // sliders read as off below the middle and on above it, so they can be mapped
   // to a knob or automated like everything else.
   const TYPES = {
-    feedback: { name: 'Feedback', short: 'FB', params: FB,
+    feedback: { name: 'Feedback', short: 'FB', params: FB, main: ['zoom', 'rotate', 'decay'],
       about: 'The picture fed back into itself through zoom, rotate and decay: trails, tunnels, blooms.' },
-    dither: { name: 'Dither', params: DZ, pattern: true,
+    dither: { name: 'Dither', params: DZ, pattern: true, main: ['cell', 'levels', 'motif'],
       about: 'Pixel art: big pixels, a few brightness steps and a repeating pattern between them.' },
-    transform: { name: 'Transform', about: 'Move, scale, rotate, flip and crop the picture.', params: [
+    transform: { name: 'Transform', main: ['x', 'y', 'scale', 'rotate'], about: 'Move, scale, rotate, flip and crop the picture.', params: [
       { id: 'x', label: 'Position x', min: -1, max: 1, def: 0, anchor: 0, curve: 1.6, fmt: signed(2) },
       { id: 'y', label: 'Position y', min: -1, max: 1, def: 0, anchor: 0, curve: 1.6, fmt: signed(2) },
       { id: 'scale', label: 'Scale', min: 0.1, max: 4, def: 1, anchor: 1, curve: 2, fmt: (v) => '×' + v.toFixed(2) },
@@ -70,47 +72,47 @@
       { id: 'crop', label: 'Crop', min: 0, max: 0.45, def: 0, fmt: pct },
       { id: 'tile', label: 'Edges', min: 0, max: 1, def: 0, fmt: (v) => (v < 1 / 3 ? 'clear' : v < 2 / 3 ? 'stretch' : 'repeat') },
     ] },
-    kaleido: { name: 'Kaleidoscope', about: 'Folds the picture into mirrored slices around a centre.', params: [
+    kaleido: { name: 'Kaleidoscope', main: ['segments', 'rotate'], about: 'Folds the picture into mirrored slices around a centre.', params: [
       { id: 'segments', label: 'Segments', min: 2, max: 16, def: 6, fmt: int },
       { id: 'rotate', label: 'Rotate', min: -180, max: 180, def: 0, anchor: 0, curve: 1.6, fmt: deg },
       { id: 'cx', label: 'Centre x', min: -0.5, max: 0.5, def: 0, fmt: signed(2) },
       { id: 'cy', label: 'Centre y', min: -0.5, max: 0.5, def: 0, fmt: signed(2) },
       { id: 'zoom', label: 'Zoom', min: 0.25, max: 4, def: 1, anchor: 1, curve: 2, fmt: (v) => '×' + v.toFixed(2) },
     ] },
-    mirror: { name: 'Mirror', about: 'One half (or quarter) of the picture reflected onto the rest.', params: [
+    mirror: { name: 'Mirror', main: ['mode', 'offset'], about: 'One half (or quarter) of the picture reflected onto the rest.', params: [
       { id: 'mode', label: 'Mode', min: 0, max: 2, def: 0, fmt: (v) => ['left → right', 'top → bottom', 'quad'][Math.round(v)] },
       { id: 'offset', label: 'Offset', min: -0.5, max: 0.5, def: 0, fmt: signed(2) },
     ] },
-    split: { name: 'RGB split', about: 'Red and blue pulled apart from green, sideways or out from the centre.', params: [
+    split: { name: 'RGB split', main: ['amount', 'angle'], about: 'Red and blue pulled apart from green, sideways or out from the centre.', params: [
       { id: 'amount', label: 'Amount', min: 0, max: 0.1, def: 0.01, anchor: 0, curve: 2, fmt: num(3) },
       { id: 'angle', label: 'Angle', min: -180, max: 180, def: 0, fmt: deg },
       { id: 'radial', label: 'Radial', min: 0, max: 1, def: 0, fmt: pct },
     ] },
-    wave: { name: 'Wave', about: 'Ripples the picture with a moving sine wave.', params: [
+    wave: { name: 'Wave', main: ['amount', 'speed'], about: 'Ripples the picture with a moving sine wave.', params: [
       { id: 'amount', label: 'Amount', min: 0, max: 0.2, def: 0.02, anchor: 0, curve: 2, fmt: num(3) },
       { id: 'freq', label: 'Frequency', min: 0.5, max: 40, def: 6, anchor: 0.5, curve: 2, fmt: num(1) },
       { id: 'speed', label: 'Speed', min: -4, max: 4, def: 0.5, anchor: 0, curve: 2, fmt: (v) => v.toFixed(2) + ' Hz' },
       { id: 'angle', label: 'Direction', min: -180, max: 180, def: 0, fmt: deg },
     ] },
-    glow: { name: 'Glow', about: 'The bright parts bleed light around them.', params: [
+    glow: { name: 'Glow', main: ['amount', 'threshold'], about: 'The bright parts bleed light around them.', params: [
       { id: 'threshold', label: 'Threshold', min: 0, max: 1, def: 0.6, fmt: pct },
       { id: 'amount', label: 'Amount', min: 0, max: 4, def: 1.2, anchor: 0, curve: 1.6, fmt: num(2) },
       { id: 'radius', label: 'Radius', min: 1, max: 60, def: 16, anchor: 1, curve: 1.6, fmt: (v) => Math.round(v) + ' px' },
     ] },
-    blur: { name: 'Blur', about: 'Soft focus.', params: [
+    blur: { name: 'Blur', main: ['radius'], about: 'Soft focus.', params: [
       { id: 'radius', label: 'Radius', min: 0, max: 40, def: 6, anchor: 0, curve: 1.6, fmt: (v) => v.toFixed(1) + ' px' },
     ] },
-    edge: { name: 'Edge', about: 'Neon outlines where the picture changes (Sobel).', params: [
+    edge: { name: 'Edge', main: ['amount', 'mix'], about: 'Neon outlines where the picture changes (Sobel).', params: [
       { id: 'amount', label: 'Amount', min: 0, max: 4, def: 1.5, anchor: 0, curve: 1.6, fmt: num(2) },
       { id: 'threshold', label: 'Threshold', min: 0, max: 1, def: 0.1, anchor: 0, curve: 1.6, fmt: num(2) },
       { id: 'mix', label: 'Original', min: 0, max: 1, def: 0, fmt: pct },
     ] },
-    tile: { name: 'Tile', about: 'The picture repeated in a grid.', params: [
+    tile: { name: 'Tile', main: ['nx', 'ny'], about: 'The picture repeated in a grid.', params: [
       { id: 'nx', label: 'Across', min: 1, max: 16, def: 2, fmt: int },
       { id: 'ny', label: 'Down', min: 1, max: 16, def: 2, fmt: int },
       { id: 'mirror', label: 'Mirror alternate', min: 0, max: 1, def: 0, fmt: sw },
     ] },
-    strobe: { name: 'Strobe', about: 'Flashes to black or white at a steady rate (on song time while the song plays), or with Sync on, locked to the beat.', params: [
+    strobe: { name: 'Strobe', main: ['rate', 'amount'], about: 'Flashes to black or white at a steady rate (on song time while the song plays), or with Sync on, locked to the beat.', params: [
       { id: 'rate', label: 'Rate', min: 0.5, max: 30, def: 4, anchor: 0.5, curve: 1.8, fmt: (v) => v.toFixed(1) + ' Hz' },
       { id: 'sync', label: 'Sync', min: 0, max: 1, def: 0, fmt: sw },
       // Same order as DIVS in fx.js.
@@ -119,19 +121,19 @@
       { id: 'colour', label: 'Colour', min: 0, max: 1, def: 1, fmt: (v) => (v < 0.02 ? 'black' : v > 0.98 ? 'white' : pct(v)) },
       { id: 'amount', label: 'Amount', min: 0, max: 1, def: 1, fmt: pct },
     ] },
-    vhs: { name: 'VHS', about: 'Worn tape: scanlines, wobbling lines, colour bleed, noise and a rolling picture.', params: [
+    vhs: { name: 'VHS', main: ['jitter', 'bleed', 'noise'], about: 'Worn tape: scanlines, wobbling lines, colour bleed, noise and a rolling picture.', params: [
       { id: 'scan', label: 'Scanlines', min: 0, max: 1, def: 0.35, fmt: pct },
       { id: 'jitter', label: 'Jitter', min: 0, max: 0.05, def: 0.004, anchor: 0, curve: 2, fmt: num(4) },
       { id: 'bleed', label: 'Colour bleed', min: 0, max: 0.03, def: 0.004, anchor: 0, curve: 2, fmt: num(4) },
       { id: 'noise', label: 'Noise', min: 0, max: 1, def: 0.15, anchor: 0, curve: 1.6, fmt: pct },
       { id: 'roll', label: 'Roll', min: -2, max: 2, def: 0, anchor: 0, curve: 2, fmt: (v) => v.toFixed(2) + '/s' },
     ] },
-    key: { name: 'Luma key', about: 'Cuts out the dark parts (or, inverted, the bright ones) so the layers beneath show through. On the mix they go black.', params: [
+    key: { name: 'Luma key', main: ['threshold', 'soft'], about: 'Cuts out the dark parts (or, inverted, the bright ones) so the layers beneath show through. On the mix they go black.', params: [
       { id: 'threshold', label: 'Threshold', min: 0, max: 1, def: 0.25, fmt: pct },
       { id: 'soft', label: 'Softness', min: 0, max: 0.5, def: 0.05, anchor: 0, curve: 1.6, fmt: num(3) },
       { id: 'invert', label: 'Invert', min: 0, max: 1, def: 0, fmt: sw },
     ] },
-    colour: { name: 'Colour', about: 'Invert, posterize, threshold and hue rotate.', params: [
+    colour: { name: 'Colour', main: ['invert', 'posterize'], about: 'Invert, posterize, threshold and hue rotate.', params: [
       { id: 'invert', label: 'Invert', min: 0, max: 1, def: 0, fmt: pct },
       { id: 'posterize', label: 'Posterize', min: 2, max: 32, def: 32, fmt: (v) => (Math.round(v) >= 32 ? 'off' : Math.round(v) + ' levels') },
       { id: 'threshold', label: 'Threshold', min: 0, max: 1, def: 0, fmt: pct },

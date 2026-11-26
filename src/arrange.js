@@ -1168,6 +1168,9 @@
     load(data) { adopt(data); save(); },
     fileText,
     openText,
+    // The pane's Save and Open…, for the top bar's ⋯ menu.
+    saveFile: () => saveFile(false),
+    openFile: () => openFile(),
     position: pos,
     value: evalLane,
     thin,

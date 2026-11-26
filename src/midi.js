@@ -3,6 +3,8 @@
 // The page hands over a host object:
 //   target(id)      -> { type: 'slider', get(), set(v) } with v in 0..1,
 //                      or { type: 'button', fire() },
+//                      or { type: 'encoder', turn(d) } for a relative knob (Push's
+//                      encoders: 1..63 is +d, 65..127 is d - 128),
 //                      or { type: 'pad', press(), release() } (hears note off too), or null
 //   note(num, dev)  -> the target an unmapped note plays by default (the clip pads), or null
 //   cc(num, dev)    -> the target an unmapped CC drives by default (Push's scene buttons), or null
@@ -22,6 +24,17 @@
 // Lights go the other way: a controller with an output of the same name (Push's
 // User Port by default, others when ticked) is sent each mapped control's state
 // back on the same note or CC, so its pads and buttons show what they do.
+//
+// Push with Live closed. Without Live, Push 2 stays in its Live MIDI mode and sends
+// everything on its Live Port. So while push2.js holds the Push screen (which Live
+// would hold if it were running), setPushOwned(true) makes every Push port count:
+// the Live Port is listened to and lit too (unless unticked in the device list),
+// and, with SysEx allowed, Push 2 is switched to User mode (Push 2 'set MIDI mode'
+// SysEx F0 00 21 1D 01 01 0A 01 F7, per the published spec: 0 Live, 1 User, 2 Dual)
+// and given the channel colours (colours.js). Letting go of the screen, or the page
+// closing, switches it back to Live mode (mode 0), so Live finds Push as it expects.
+// Lights go to the Push output whose name matches the Push input that last sent
+// something, or to every Push output until one has. diag() says what it all is.
 (function () {
   const MV = (window.MV = window.MV || {});
 
@@ -52,7 +65,7 @@
   };
   const BLINK_MS = 125; // a software blink: on and off four times a second
   const FLASH_MS = 150; // how long a momentary button stays bright after it fired (see main.js)
-  const isPush = (name) => /\bpush\b/i.test(name);
+  const isPush = MV.isPush; // colours.js
   const pushRgbCc = (n) => (n >= 20 && n <= 27) || (n >= 36 && n <= 43) || (n >= 102 && n <= 109);
 
   function load(key) {
@@ -69,16 +82,27 @@
   let access = null;
   let learning = null;
   let status = 'starting';        // starting | ok | unsupported | denied
+  let sysexOk = false;            // the browser allowed SysEx
+  let fakeSysex = null;           // tests: true / false instead of the browser's answer
+  let pushOwned = false;          // push2.js holds the Push screen, so Live is not running
+  const modeSent = new Set();     // Push outputs switched to User mode and given the palette
+  // What came from Push ports, for diag().
+  const pushIn = { count: 0, last: '', at: 0, active: null, seen: new Set() };
   const state = {};               // 'device|key' -> { last, picked }
   const taps = [];                // monitor hooks: called with a record for every message
 
   // Live gets first claim on the Ableton boxes, so the engine ignores them unless
   // told otherwise. The exception is a Push's User Port: Live leaves that one to
-  // other software (press User on Push 2, switch Push 3 to User mode).
+  // other software (press User on Push 2, switch Push 3 to User mode). And while
+  // the mixer holds the Push screen, Live is not running, so every Push port counts.
   function listens(name) {
     if (name in listen) return listen[name];
-    return /user port/i.test(name) || !/\b(push|move)\b/i.test(name);
+    if (/user port/i.test(name)) return true;
+    if (isPush(name)) return pushOwned;
+    return !/\bmove\b/i.test(name);
   }
+
+  const sysexOn = () => (fakeSysex != null ? fakeSysex : sysexOk);
 
   function connected() {
     if (!access) return [];
@@ -97,10 +121,16 @@
   }
 
   function attach() {
+    // A Push output that went away is switched again when it comes back.
+    if (access && access.outputs) {
+      const live = new Set(Array.from(access.outputs.values()).filter((o) => o.state !== 'disconnected').map((o) => o.name));
+      for (const name of Array.from(modeSent)) if (!live.has(name) && !fakes.has(name)) modeSent.delete(name);
+    }
     for (const p of portLabels()) {
       p.input.onmidimessage = (e) => onMessage(p.name, e.data, { port: p.port, time: e.timeStamp });
     }
     refreshLights(); // a controller that just came back gets every light again
+    syncMode();      // a Push that just came back goes to User mode again (while the screen is held)
     host.onDevices();
   }
 
@@ -140,9 +170,26 @@
 
   function onMessage(name, d, meta) {
     const r = decode(name, d, meta);
+    if (isPush(name) && r.kind !== 'rt' && r.kind !== 'sys' && r.kind !== 'other') notePush(r);
     route(r);
     for (const fn of taps) {
       try { fn(r); } catch (e) { console.error(e); }
+    }
+  }
+
+  // A message from a Push port: counted and remembered for diag(), and the port it
+  // came on is where lights go from now on (see litDevices).
+  function notePush(r) {
+    pushIn.count++;
+    pushIn.at = performance.now();
+    pushIn.seen.add(r.device);
+    const what = r.kind === 'cc' ? 'cc ' + r.num + ' val ' + r.val
+      : r.kind === 'note' ? 'note ' + r.num + ' vel ' + r.val
+        : r.kind === 'noteoff' ? 'note off ' + r.num : r.kind + (r.num != null ? ' ' + r.num : '') + (r.val != null ? ' ' + r.val : '');
+    pushIn.last = what + ' ch ' + r.ch;
+    if (r.listened && pushIn.active !== r.device) {
+      pushIn.active = r.device;
+      refreshLights(); // the port that answers gets every light
     }
   }
 
@@ -178,6 +225,11 @@
         // Sliders take knobs and faders; buttons and pads take pads, keys or a pressed CC button.
         if (t.type === 'slider' && kind !== 'cc') return;
         if (t.type !== 'slider' && kind === 'cc' && val < 64) return;
+        // Push sends notes below 36 when an encoder is touched (0 to 7 for the eight
+        // above the screen): a hand on a knob is not a pad being chosen.
+        if (t.type !== 'slider' && kind === 'note' && num < 36 && isPush(name)) return;
+        // Nor is turning one of its encoders (CC 71 to 79, 14, 15) a button being pressed.
+        if (t.type !== 'slider' && kind === 'cc' && isPush(name) && ((num >= 71 && num <= 79) || num === 14 || num === 15)) return;
         (maps[name] = maps[name] || {})[key] = learning;
         save(LS_MAPS, maps);
         refreshLights();
@@ -228,6 +280,14 @@
       }
       return;
     }
+    // A relative encoder says how far it turned, not where it is: no pickup needed.
+    if (t.type === 'encoder') {
+      if (kind !== 'cc') { r.action = 'held'; return; }
+      const d = val < 64 ? val : val - 128;
+      if (d) t.turn(d);
+      r.action = 'set';
+      return;
+    }
     if (kind !== 'cc') { r.action = 'held'; return; }
 
     // Pickup: a knob takes over only once it reaches or passes the current value,
@@ -266,7 +326,8 @@
   const fakes = new Map(); // tests: name -> a stand-in output that records what it is sent
 
   function lightsOn(name) {
-    return name in lightsPref ? lightsPref[name] : isPush(name) && /user port/i.test(name);
+    if (name in lightsPref) return lightsPref[name];
+    return isPush(name) && (pushOwned || /user port/i.test(name));
   }
 
   function outputFor(name) {
@@ -276,17 +337,63 @@
     return null;
   }
 
+  // Every output there is (and the tests' stand-ins), by name.
+  function outputs() {
+    const list = [];
+    for (const [name, out] of fakes) list.push({ name, out });
+    if (access && access.outputs) {
+      for (const o of access.outputs.values()) if (o.state !== 'disconnected' && !fakes.has(o.name)) list.push({ name: o.name || '', out: o });
+    }
+    return list;
+  }
+
   // Controllers that are listened to, want lights and have an output to send them on.
+  // Of Push's ports, only the one that last sent something once one has (Push in
+  // User mode ignores lights on its Live Port, and in Live mode those on its User
+  // Port); until then all of them, which is cheap.
   function litDevices() {
     const names = new Set(fakes.keys());
     for (const input of connected()) names.add(input.name || 'Unknown controller');
     const list = [];
+    const active = pushIn.active && names.has(pushIn.active) && listens(pushIn.active) && lightsOn(pushIn.active) && outputFor(pushIn.active)
+      ? pushIn.active : null;
     for (const name of names) {
       if (!listens(name) || !lightsOn(name)) continue;
+      if (active && isPush(name) && name !== active) continue;
       const out = outputFor(name);
       if (out) list.push({ name, out });
     }
     return list;
+  }
+
+  // ---- Push 2 MIDI mode and palette (SysEx; see the top of this file) ----------
+
+  function sendSysex(out, bytes) {
+    try { out.send(bytes); return true; } catch (e) { return false; }
+  }
+
+  // Push outputs that have not been switched to User mode yet get the switch and
+  // the channel colours (on every Push output: the spec takes SysEx on either port).
+  function syncMode() {
+    if (!pushOwned || !sysexOn()) return;
+    let any = false;
+    for (const { name, out } of outputs()) {
+      if (!isPush(name) || modeSent.has(name)) continue;
+      if (!sendSysex(out, MV.colours.modeMessage(1))) continue;
+      for (const m of MV.colours.paletteMessages()) sendSysex(out, m);
+      modeSent.add(name);
+      any = true;
+    }
+    if (any) {
+      pushIn.active = null; // Push answers on its User Port from now on
+      refreshLights();      // every light again, in the new mode and colours
+    }
+  }
+
+  // Back to Live mode on every Push output switched before.
+  function releaseMode() {
+    for (const { name, out } of outputs()) if (modeSent.has(name)) sendSysex(out, MV.colours.modeMessage(0));
+    modeSent.clear();
   }
 
   // The notes and CCs a controller drives without any learning (worked out once,
@@ -302,6 +409,9 @@
     }
     return (defaults[name] = list);
   }
+
+  // The custom palette (channel colours) is in Push while it was switched to User mode here.
+  const customColours = () => modeSent.size > 0;
 
   function palette(name, kind, num) {
     if (!isPush(name)) return LIGHTS.plain;
@@ -334,11 +444,16 @@
       const was = sent[name] || (sent[name] = new Map());
       const now = new Map();
       for (const [key, id] of want) {
-        const st = host.light(id);
-        if (st == null) continue; // a knob or fader: nothing to light
+        const full = host.light(id);
+        if (full == null) continue; // a knob or fader: nothing to light
+        // 'playing.2': a state and the colour key of what it belongs to (colours.js).
+        const dot = full.indexOf('.');
+        const st = dot < 0 ? full : full.slice(0, dot);
+        const ck = dot < 0 ? null : full.slice(dot + 1);
         const kind = key.slice(0, key.indexOf(':'));
         const pal = palette(name, kind, parseInt(key.slice(key.lastIndexOf(':') + 1), 10));
-        let v = pal[st];
+        let v = ck != null && pal === LIGHTS.rgb ? MV.colours.led(ck, st, customColours()) : null;
+        if (v == null) v = pal[st];
         if (v === BLINK) v = blinkOn ? pal.on : pal.dim;
         now.set(key, v == null ? 0 : v);
       }
@@ -370,30 +485,92 @@
     }
   }
 
+  function unload() {
+    blankLights();
+    releaseMode(); // Push back in Live mode, for Live next time
+  }
+
+  // push2.js holds the Push screen (on) or let it go (off).
+  function setPushOwned(on) {
+    on = !!on;
+    if (on === pushOwned) return;
+    if (!on) {
+      // Lights off on Push while it is still in User mode, then back to Live mode.
+      for (const { name, out } of litDevices()) {
+        if (!isPush(name)) continue;
+        for (const [key, v] of sent[name] || []) if (v !== 0) sendLight(out, key, 0);
+        delete sent[name];
+      }
+      releaseMode();
+    }
+    pushOwned = on;
+    pushIn.active = null;
+    if (on) syncMode();
+    refreshLights();
+    if (host) host.onDevices();
+  }
+
+  const short = (name) => String(name).replace(/^ableton\s+/i, '');
+
+  // What the MIDI side sees of Push, as values and as one line of text (shown on
+  // the Push screen's bottom row and in the MIDI list), to tell on hardware what is wrong.
+  function diag() {
+    const now = performance.now();
+    const ins = new Set(pushIn.seen);
+    for (const i of connected()) if (isPush(i.name)) ins.add(i.name);
+    const outs = outputs().filter((o) => isPush(o.name)).map((o) => o.name);
+    const lit = litDevices().filter((d) => isPush(d.name)).map((d) => d.name);
+    const heard = Array.from(ins).filter(listens);
+    const st = fakeSysex != null ? 'ok' : status;
+    const d = {
+      status: st, sysex: sysexOn(), owned: pushOwned, ins: Array.from(ins), outs, lit, heard,
+      active: pushIn.active, count: pushIn.count, last: pushIn.last, ago: pushIn.count ? Math.floor((now - pushIn.at) / 1000) : null,
+      mode: modeSent.size ? 'user mode sent' : pushOwned ? (sysexOn() ? 'no Push output for the mode switch' : 'no sysex: Push stays in Live mode') : 'screen not held: User Port only',
+    };
+    let t;
+    if (st === 'unsupported') t = 'MIDI: none in this browser';
+    else if (st === 'denied') t = 'MIDI: no access (permission?)';
+    else if (st === 'starting') t = 'MIDI: asking for access...';
+    else if (!ins.size && !outs.length) t = 'MIDI ok' + (d.sysex ? '' : ' (no sysex)') + ' · no Push ports seen';
+    else {
+      t = 'MIDI ok' + (d.sysex ? '' : ' (no sysex)')
+        + ' · in: ' + (d.active ? short(d.active) : heard.length ? heard.map(short).join(' + ') : 'none listened')
+        + ' · out: ' + (lit.length ? lit.map(short).join(' + ') : 'none')
+        + ' · ' + d.mode
+        + ' · ' + d.count + ' msg' + (d.count === 1 ? '' : 's') + ' from Push'
+        + (d.count ? ' · last: ' + d.last + ' · ' + (d.ago < 100 ? d.ago + ' s ago' : 'long ago') : '');
+    }
+    d.text = t;
+    return d;
+  }
+
   MV.midi = {
     flashMs: FLASH_MS,
 
     init(h) {
       host = h;
-      window.addEventListener('beforeunload', blankLights);
-      window.addEventListener('pagehide', blankLights);
+      window.addEventListener('beforeunload', unload);
+      window.addEventListener('pagehide', unload);
       if (!navigator.requestMIDIAccess) {
         status = 'unsupported';
         host.onDevices();
         return;
       }
-      navigator.requestMIDIAccess({ sysex: false }).then(
-        (a) => {
-          access = a;
-          status = 'ok';
-          access.onstatechange = attach; // fires on plug and unplug
-          attach();
-        },
-        () => {
+      const got = (a) => {
+        access = a;
+        sysexOk = !!a.sysexEnabled;
+        status = 'ok';
+        access.onstatechange = attach; // fires on plug and unplug
+        attach();
+      };
+      // SysEx switches Push 2 to User mode and gives it the channel colours; without
+      // it everything else still works (lights in Push's fixed colours, and Push
+      // listened to on whichever port it sends on).
+      navigator.requestMIDIAccess({ sysex: true }).then(got, () =>
+        navigator.requestMIDIAccess({ sysex: false }).then(got, () => {
           status = 'denied';
           host.onDevices();
-        }
-      );
+        }));
     },
 
     get status() { return status; },
@@ -429,6 +606,12 @@
 
     listening: listens,
     lightsOn,
+    setPushOwned,
+    get pushOwned() { return pushOwned; },
+    get sysex() { return sysexOn(); },
+    diag,
+    // How a target's light looks now (the host's answer), for the Push screen's bands.
+    light: (id) => (host && host.light ? host.light(id) : null),
 
     // Once a frame (main.js): lights that changed go out to the controllers.
     tick: lights,
@@ -458,6 +641,32 @@
       if (!learning) return;
       learning = null;
       host.onMaps();
+    },
+
+    // MIDI map mode (main.js): clicking a control waits for a knob or pad without
+    // unmapping it first, so a mapped control can take another controller too.
+    // learn(null) or learn of the same id again stops waiting.
+    learn(id) {
+      learning = !id || learning === id ? null : id;
+      host.onMaps();
+    },
+
+    // Map mode's Delete: forget every mapping of this control.
+    unmap(id) {
+      if (!mappingsFor(id).length) return false;
+      this.toggleLearn(id); // mapped: toggleLearn unmaps
+      if (learning === id) { learning = null; host.onMaps(); }
+      return true;
+    },
+
+    // Short text for map mode's labels, e.g. "Push · CC 71" or "nanoKONTROL · note 36".
+    // A second mapping shows as "+1". Empty if unmapped.
+    short(id) {
+      const m = mappingsFor(id);
+      if (!m.length) return '';
+      const [kind, , num] = m[0].key.split(':');
+      const dev = isPush(m[0].name) ? 'Push' : m[0].name.split(/\s+/)[0].slice(0, 12);
+      return dev + ' · ' + (kind === 'cc' ? 'CC ' : 'note ') + num + (m.length > 1 ? ' +' + (m.length - 1) : '');
     },
 
     // Text for a learn dot's tooltip, e.g. "nanoKONTROL Studio: CC 14 (ch 1)". Empty if unmapped.
@@ -506,11 +715,18 @@
     // For tests: a stand-in output for a controller name; what it is sent lands in
     // .sent as byte arrays. fakeOutput(name, false) takes it away again.
     fakeOutput(name, on) {
-      if (on === false) { fakes.delete(name); delete sent[name]; return null; }
+      if (on === false) { fakes.delete(name); delete sent[name]; modeSent.delete(name); return null; }
       const fake = { name, sent: [], send(bytes) { this.sent.push(Array.from(bytes)); } };
       fakes.set(name, fake);
       delete sent[name];
+      modeSent.delete(name);
+      syncMode();
       return fake;
     },
+    // For tests: pretend the browser gave MIDI access with SysEx (true) or without it
+    // (false); null: what the browser really said.
+    fakeSysex(on) { fakeSysex = on == null ? null : !!on; },
+    // For tests: forget what came from Push ports.
+    resetDiag() { pushIn.count = 0; pushIn.last = ''; pushIn.at = 0; pushIn.active = null; pushIn.seen.clear(); },
   };
 })();

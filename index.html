@@ -6,96 +6,173 @@
 <title>Feedback Mixer</title>
 <link rel="stylesheet" href="style.css">
 </head>
-<body>
-<main>
-  <div id="topbar">
-    <div class="seg" id="modes" role="group" aria-label="Layout">
+<body class="mode-perform">
+<header id="topbar">
+  <div class="tbside">
+    <div class="seg" id="modes" role="group" aria-label="Mode">
       <button class="btn sm" data-mode="stage" title="Picture only (1)">Stage</button>
-      <button class="btn sm" data-mode="perform" title="Picture, clip pads and inspector (2)">Perform</button>
-      <button class="btn sm" data-mode="arrange" title="Picture, arrangement and inspector (3)">Arrange</button>
+      <button class="btn sm" data-mode="perform" title="Pads, channels, inspector and picture (2)">Perform</button>
+      <button class="btn sm" data-mode="arrange" title="Arrangement, inspector and picture (3)">Arrange</button>
+      <button class="btn sm" data-mode="setup" title="Controllers, Push screen, output window, tempo, patterns and audio routing (4)">Setup</button>
     </div>
-    <span class="grow"></span>
-    <div class="seg" id="panes" role="group" aria-label="Panes">
-      <button class="btn sm" data-pane="clips" title="Show or hide the clip pads and channels">Clips</button>
-      <button class="btn sm" data-pane="arrange" title="Show or hide the arrangement">Arrangement</button>
-      <button class="btn sm" data-pane="inspector" title="Show or hide the inspector">Inspector</button>
-      <button class="btn sm" id="monitor" title="See what each controller sends and why a knob jumps (M)">MIDI monitor</button>
+    <div class="seg icons" id="panes" role="group" aria-label="Panes">
+      <button class="btn sm" data-pane="clips" title="Show or hide the clip pads and channels" aria-label="Clips pane">▦</button>
+      <button class="btn sm" data-pane="arrange" title="Show or hide the arrangement" aria-label="Arrangement pane">☰</button>
+      <button class="btn sm" data-pane="inspector" title="Show or hide the inspector" aria-label="Inspector pane">◧</button>
     </div>
-    <div id="outbar">
-      <button class="btn sm" id="output" title="Open the picture in a window of its own, to put fullscreen on another screen (O)">Output window</button>
-      <select id="outScreen" hidden aria-label="Put the output window fullscreen on a screen"></select>
-      <span id="outNote" class="hint" aria-live="polite"></span>
-    </div>
-    <div id="cpu" title="Load: how much of each frame the page's own work uses, and frames per second. A browser page cannot see the whole computer's CPU."><i></i></div>
-    <span id="cpuText">–</span>
   </div>
-  <div id="stage">
-    <canvas id="out" width="1280" height="720"></canvas>
-    <div id="drop">Drop a song, video clips or dither patterns</div>
-    <div id="error" hidden></div>
-  </div>
-  <div id="transport">
-    <button id="play" class="btn" title="Play / pause (Space)">Play</button>
+  <div class="tbcentre" id="transport">
+    <button id="play" class="btn sm" title="Play / pause (Space)">Play</button>
     <button class="learn" data-learn="play" aria-label="MIDI learn: play / pause"></button>
-    <input id="seek" type="range" min="0" max="1" step="0.0005" value="0" aria-label="Song position">
-    <span id="time">0:00 / 0:00</span>
+    <span id="time" title="Song position / length">0:00 / 0:00</span>
+    <div id="tempo"></div>
   </div>
-  <section id="arrange"></section>
+  <div class="tbside right">
+    <button class="status" id="outLight" title="Output window: click to open or close it (O)"><i></i>Output</button>
+    <button class="status" id="pushLight" title="Push screen: set it up in Setup"><i></i>Push</button>
+    <button class="status" id="liveLight" title="Live: not connected. Click for Setup."><i></i>Live</button>
+    <button class="btn sm" id="mapBtn" title="MIDI map: show every mappable control; click one, then move a knob or press a pad (M)">MIDI map</button>
+    <button class="learn" data-learn="ui.map" aria-label="MIDI learn: MIDI map mode"></button>
+    <div id="more">
+      <button class="btn sm" id="moreBtn" title="More actions" aria-label="More actions" aria-expanded="false">⋯</button>
+      <div id="moreMenu" hidden>
+        <div class="mrow"><button id="clear" class="mitem" title="Wipe every feedback buffer (C)">Clear feedback<kbd>C</kbd></button><button class="learn" data-learn="clear" aria-label="MIDI learn: clear"></button></div>
+        <button id="full" class="mitem" title="Fullscreen (F)">Fullscreen<kbd>F</kbd></button>
+        <button id="reset" class="mitem" title="The sliders of the inspector tab shown back to their defaults">Reset this tab</button>
+        <button id="palBtn" class="mitem" title="Find any control or action">Find a control…<kbd>/</kbd></button>
+        <hr>
+        <button id="songMenu" class="mitem">Load song…</button>
+        <button id="arrSave" class="mitem">Save arrangement</button>
+        <button id="arrOpen" class="mitem">Open arrangement…</button>
+        <button id="monitor" class="mitem" title="See what each controller sends and why a knob jumps (Shift-M)">MIDI monitor<kbd>⇧M</kbd></button>
+        <hr>
+        <div class="mrow load" title="Load: how much of each frame the page's own work uses, and frames per second. A browser page cannot see the whole computer's CPU.">
+          <span class="mlabel">Load</span><div id="cpu"><i></i></div><span id="cpuText">–</span>
+        </div>
+      </div>
+    </div>
+  </div>
+</header>
+
+<div id="work">
   <section id="clips">
-    <div class="panehead">
-      <h2>Pads</h2>
-      <span class="hint">Click or play a pad to put its clip on its channel. Shift-click (or the number) selects it without playing. ▶ launches a row as a scene; its number cues it. MIDI notes 36 up (Push: Session layout), or learn one in the pad's card.</span>
-      <button id="stopAll" class="btn sm" title="Stop every channel">Stop all</button>
-      <button class="learn" data-learn="clips.stop" aria-label="MIDI learn: stop all"></button>
-    </div>
-    <div id="cliptools">
-      <div id="tempo"></div>
-      <div id="xfade" title="Crossfader: 0 is side A only, 1 side B only, the middle both at full. Each channel strip picks its side."></div>
-    </div>
-    <div id="cliprow">
+    <div id="padcol">
+      <div class="panehead">
+        <h2 title="Click or play a pad to put its clip on its channel. Shift-click (or the number) selects it without playing. ▶ launches a row as a scene; its number cues it. MIDI notes 36 up (Push: Session layout), or learn one in the pad's card.">Pads</h2>
+        <span class="grow"></span>
+        <button id="stopAll" class="btn sm" title="Stop every channel">Stop all</button>
+        <button class="learn" data-learn="clips.stop" aria-label="MIDI learn: stop all"></button>
+      </div>
       <div id="pads"></div>
       <div id="preview"></div>
     </div>
-    <div id="chans"></div>
+    <div id="chancol">
+      <div class="panehead"><h2 title="Front layer on top, back layer at the bottom. Drag a strip by its number to restack.">Channels</h2></div>
+      <div id="xfade" title="Crossfader: 0 is side A only, 1 side B only, the middle both at full. Each channel strip picks its side."></div>
+      <div id="chans"></div>
+      <div id="audioStrip">
+        <div class="panehead"><h2 title="How much each band pushes its setting. The settings and meters are in Setup.">Audio</h2></div>
+        <div id="bandAmts"></div>
+      </div>
+    </div>
   </section>
-</main>
 
-<aside id="console">
-  <section>
-    <h2>Song</h2>
-    <div class="file">
-      <button id="pickSong" class="btn">Song…</button>
-      <span id="songName" class="name">none</span>
+  <aside id="console">
+    <section id="inspector">
+      <div class="seg" id="targets" role="group" aria-label="What the inspector shows"></div>
+      <div id="crumb"><i class="chip"></i><span id="targetName"></span><span class="sep">›</span><span id="crumbCard"></span><span id="crumbClip" class="hint"></span></div>
+      <div id="groups"></div>
+    </section>
+  </aside>
+
+  <div id="view">
+    <div id="pushMirror" hidden></div>
+    <div id="stage">
+      <canvas id="out" width="1280" height="720"></canvas>
+      <div id="drop">Drop a song, video clips or dither patterns</div>
+      <div id="error" hidden></div>
+    </div>
+    <input id="seek" type="range" min="0" max="1" step="0.0005" value="0" aria-label="Song position">
+  </div>
+
+  <section id="arrange"></section>
+
+  <section id="setup" hidden>
+    <div class="setupgrid">
+      <section class="sbox">
+        <h2>Song</h2>
+        <div class="file">
+          <button id="pickSong" class="btn sm">Song…</button>
+          <span id="songName" class="name">none</span>
+        </div>
+        <p class="hint">Or drop it on the page. The arrangement and the tempo are kept per song file name.</p>
+      </section>
+
+      <section class="sbox">
+        <h2>Tempo</h2>
+        <div id="tempoSetup"></div>
+        <p class="hint">Tap (T), the beat dots and launch quantise are in the top bar.</p>
+      </section>
+
+      <section class="sbox">
+        <h2>MIDI controllers</h2>
+        <div id="midiDevices" class="hint">Looking for controllers…</div>
+        <div id="midiDiag" title="What the mixer sees of Push: MIDI access, the Push ports, the mode switch and the last message (also on the Push screen's bottom row)"></div>
+        <p class="hint">Map controls with MIDI map in the top bar (M). The monitor (⋯ menu, Shift-M) shows what each controller sends.</p>
+      </section>
+
+      <section class="sbox">
+        <h2>Push screen</h2>
+        <div class="actions">
+          <button class="btn sm" id="pushScreen">Push screen</button>
+          <button class="btn sm" id="pushMirrorBtn" title="Show a copy of the Push 2 screen above the picture, with or without a Push">Mirror</button>
+        </div>
+        <div id="pushPicture"></div>
+        <p id="pushNote" class="hint" aria-live="polite"></p>
+      </section>
+
+      <section class="sbox">
+        <h2>Output window</h2>
+        <div class="actions">
+          <button class="btn sm" id="output" title="Open the picture in a window of its own, to put fullscreen on another screen (O)">Output window</button>
+          <select id="outScreen" hidden aria-label="Put the output window fullscreen on a screen"></select>
+        </div>
+        <p id="outNote" class="hint" aria-live="polite"></p>
+      </section>
+
+      <section class="sbox">
+        <h2>Video mixer link</h2>
+        <div id="linkSetup"></div>
+        <p class="hint">Put the video-mixer-link device (the <code>video-mixer-link</code> folder) on Live's master track; the mixer finds it on this port.</p>
+      </section>
+
+      <section class="sbox">
+        <h2>Dither patterns</h2>
+        <div class="actions"><button class="btn sm" id="patLoad" title="Load pattern images: Aseprite dithering matrices, dithering strips or black-and-white brush tiles (PNG or BMP). Dropping them on the page works too.">Load…</button></div>
+        <div id="patList"></div>
+        <p class="hint">The pattern menu is on each Dither card. A loaded pattern goes to the selected Dither card, or the first Dither of the inspector's tab.</p>
+      </section>
+
+      <section class="sbox">
+        <h2>Audio bands</h2>
+        <div id="bands"></div>
+        <p class="hint">Each band pushes one setting on every effect of that kind. The amounts are in Perform, under the channels.</p>
+      </section>
     </div>
     <input id="songFile" type="file" accept="audio/*" hidden>
     <input id="patFile" type="file" accept="image/png,image/bmp,image/gif,image/webp,.png,.bmp" multiple hidden>
   </section>
+</div>
 
-  <section id="inspector">
-    <h2>Inspector</h2>
-    <div class="seg" id="targets" role="group" aria-label="What the inspector shows"></div>
-    <div id="targetName" class="hint"></div>
-    <div id="groups"></div>
-    <div class="actions">
-      <button id="clear" class="btn" title="Wipe every feedback buffer (C)">Clear</button>
-      <button class="learn" data-learn="clear" aria-label="MIDI learn: clear"></button>
-      <button id="reset" class="btn" title="These sliders back to their defaults">Reset</button>
-      <button id="full" class="btn" title="Fullscreen (F)">Fullscreen</button>
-    </div>
-  </section>
+<div id="palette" hidden>
+  <div class="palbox" role="dialog" aria-label="Find a control">
+    <input id="palInput" type="text" placeholder="Find a control or action…" autocomplete="off" spellcheck="false" aria-label="Find a control or action">
+    <div id="palList" role="listbox"></div>
+    <div class="palhint">↑ ↓ choose · Enter go · ⌥Enter reset · ⌘Enter map · Esc close</div>
+  </div>
+</div>
 
-  <section>
-    <h2>Audio</h2>
-    <div id="bands"></div>
-  </section>
-
-  <section>
-    <h2>MIDI</h2>
-    <div id="midiDevices" class="hint">Looking for controllers…</div>
-    <p class="hint">Click the dot next to a control, then move a knob or fader. Click a lit dot to unmap it.</p>
-  </section>
-</aside>
-
+<script src="src/colours.js"></script>
 <script src="src/fx.js"></script>
 <script src="src/dither.js"></script>
 <script src="src/audio.js"></script>
@@ -106,8 +183,11 @@
 <script src="src/midi.js"></script>
 <script src="src/mididebug.js"></script>
 <script src="src/tempo.js"></script>
+<script src="src/link.js"></script>
 <script src="src/clips.js"></script>
+<script src="src/push2.js"></script>
 <script src="src/arrange.js"></script>
+<script src="src/palette.js"></script>
 <script src="src/main.js"></script>
 </body>
 </html>
