@@ -72,6 +72,7 @@
     const fx = MV.effects.kindOf(id);
     if (fx) return fx;
     if (/^o\d+\.blend$/.test(id)) return 'choice';
+    if (/^o\d+\.3d$/.test(id)) return 'toggle'; // a layer's 3D switch (layers.js)
     return null;
   }
 
@@ -88,7 +89,7 @@
     if (fx) return fx;
     const m = /^o(\d+)\.(.+)$/.exec(id);
     if (m) {
-      const what = m[2] === 'blend' ? 'Blend' : P.specs[id] ? (/^frame\./.test(m[2]) && m[2] !== 'frame.on' ? 'Frame ' : '') + P.specs[id].label : m[2];
+      const what = m[2] === 'blend' ? 'Blend' : m[2] === '3d' ? '3D' : P.specs[id] ? (/^frame\./.test(m[2]) && m[2] !== 'frame.on' ? 'Frame ' : '') + P.specs[id].label : m[2];
       return 'Object ' + m[1] + ' ' + what;
     }
     if (/^cam\./.test(id)) return 'Camera ' + (P.specs[id] ? P.specs[id].label : id.slice(4));
@@ -104,7 +105,7 @@
   function allIds() {
     const ids = Object.keys(P.specs).filter(kind);
     ids.push(...MV.effects.switchIds());
-    for (const o of MV.clips.objectIds()) ids.push(o + '.blend');
+    for (const o of MV.clips.objectIds()) ids.push(o + '.blend', o + '.3d');
     return ids;
   }
 

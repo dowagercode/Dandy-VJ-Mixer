@@ -238,8 +238,9 @@
     if (objects.has(id)) return objects.get(id);
     const n = parseInt(id.slice(1), 10);
     const key = padIndex == null ? '0' : slotKey(padIndex);
-    // New objects land a little in front of the ones before, so nothing z-fights.
-    const zDef = Math.min(0.5, 0.02 * objects.size);
+    // Every object starts at z = 0: what covers what is the layer order (layers.js),
+    // and switching 3D on with the default camera does not move it.
+    const zDef = 0;
     const def = (s) => P.define(Object.assign({}, s, { id: id + '.' + s.id }));
     def({ id: 'x', label: 'X', min: -8, max: 8, def: 0, anchor: 0, curve: 1.6, fmt: units });
     def({ id: 'y', label: 'Y', min: -8, max: 8, def: 0, anchor: 0, curve: 1.6, fmt: units });
@@ -318,7 +319,7 @@
     const now = visValue(o);
     const len = cut ? 0 : P.values[o.id + '.fade'] || 0;
     o.vis = { from: now, to: on ? 1 : 0, at: MV.tempo.now(), len };
-    if (on && !o.shown) o.seq = ++showSeq;
+    if (on && !o.shown) { o.seq = ++showSeq; if (MV.layers) MV.layers.raise(o.id); } // a newly shown object goes on top
     o.shown = on;
   }
 
@@ -1839,6 +1840,7 @@
         s.alpha = vis * v[id + '.opacity'];
         s.fade = fadeT(o);
         s.mode = P.opt(id + '.blend', 0);
+        s.d3 = !!P.opt(id + '.3d', 0); // 3D layer, or flat on the picture (layers.js)
         s.bright = v[id + '.bright'];
         s.contrast = v[id + '.contrast'];
         s.sat = v[id + '.sat'];

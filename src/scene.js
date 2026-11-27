@@ -15,6 +15,13 @@
 //   drag empty space        orbit the camera round the scene's centre
 //   right-drag              pan the camera (and the centre it orbits)
 //   wheel on empty space    dolly the camera in and out
+// A 2D layer (layers.js) lies flat on the picture and the camera does not move
+// it: dragging moves X / Y, the handles scale, Alt-drag turns it about its centre
+// (Rotate Z), Shift-wheel scales it, the plain wheel and Shift+arrows leave its
+// depth alone (Shift+arrows nudge it ten times further). Picking goes down the
+// layer stack from the top: a 2D layer under the pointer wins over everything
+// below it; among a run of 3D layers next to each other in the stack the nearest
+// along the ray wins.
 // Every move is a slider change (P.set), so MIDI mapping, the arrangement's
 // recording and pickup work as for any slider.
 //
@@ -108,7 +115,7 @@
     // every object showing (from above, objects stand edge on and spread in depth).
     let reach = 0;
     for (const id of MV.clips.objectIds()) {
-      if (!MV.clips.visible(id)) continue;
+      if (!MV.clips.visible(id) || !is3d(id)) continue; // the camera moves 3D layers only
       const o = objState(id);
       const [hw, hh] = half(id, o);
       reach = Math.max(reach, S.len(S.sub([o.x, o.y, o.z], t)) + Math.hypot(hw, hh));
@@ -160,10 +167,19 @@
     return [((e.clientX - r.left) / r.width) * 2 - 1, 1 - ((e.clientY - r.top) / r.height) * 2];
   }
 
+  const is3d = (id) => MV.layers.is3d(id);
+  const FLAT = { x: 0, y: 0, z: S.DIST, yaw: 0, pitch: 0, roll: 0, fov: S.FOV };
+  // The camera 2D layers are seen through: the default one, always.
+  function flatCam() { return S.camera(FLAT, canvas.width / canvas.height); }
+  // The camera an object is seen through.
+  function camOf(id) { return is3d(id) ? camNow() : flatCam(); }
+
+  // Where an object is as it is drawn: a 2D layer at z = 0, facing the picture.
   function objState(id) {
+    const d3 = is3d(id);
     return {
-      x: v(id + '.x'), y: v(id + '.y'), z: v(id + '.z'),
-      rx: v(id + '.rx'), ry: v(id + '.ry'), rz: v(id + '.rz'), scale: v(id + '.scale'),
+      x: v(id + '.x'), y: v(id + '.y'), z: d3 ? v(id + '.z') : 0,
+      rx: d3 ? v(id + '.rx') : 0, ry: d3 ? v(id + '.ry') : 0, rz: v(id + '.rz'), scale: v(id + '.scale'),
     };
   }
 
@@ -175,17 +191,30 @@
     return [hw * o.scale, hh * o.scale];
   }
 
-  // The nearest object showing under the point (nx, ny): { id, t, u, v, p } or null.
+  // The object showing under the point (nx, ny): { id, t, u, v, p } or null.
+  // Down the layer stack from the top: a 2D layer hit is the answer; a run of 3D
+  // layers next to each other is one group, where the nearest hit along the ray wins.
   function pick(nx, ny) {
-    const c = camNow();
-    const r = S.ray(c, nx, ny);
-    let best = null;
-    for (const id of MV.clips.objectIds()) {
-      if (!MV.clips.visible(id) || !fx.extent(id)) continue;
+    const r3 = S.ray(camNow(), nx, ny);
+    const r2 = S.ray(flatCam(), nx, ny);
+    const hit = (id, r) => {
       const o = objState(id);
       const [hw, hh] = half(id, o);
       const h = S.hitQuad(r, o, hw, hh);
-      if (h && (!best || h.t < best.t)) best = Object.assign({ id }, h);
+      return h ? Object.assign({ id }, h) : null;
+    };
+    const list = MV.layers.order().filter((id) => MV.clips.visible(id) && fx.extent(id));
+    let best = null; // the nearest hit in the 3D group being looked at
+    for (let i = list.length - 1; i >= 0; i--) {
+      const id = list[i];
+      if (is3d(id)) {
+        const h = hit(id, r3);
+        if (h && (!best || h.t < best.t)) best = h;
+        continue;
+      }
+      if (best) return best; // the group above this 2D layer had a hit
+      const h = hit(id, r2);
+      if (h) return h;
     }
     return best;
   }
@@ -193,7 +222,7 @@
   // An object's corners on the screen, in px relative to the canvas, or null.
   function corners(id) {
     if (!MV.clips.visible(id) || !fx.extent(id)) return null;
-    const c = camNow();
+    const c = camOf(id);
     const o = objState(id);
     const [hw, hh] = half(id, o);
     const a = S.axes(o);
@@ -211,7 +240,7 @@
 
   // An object's centre on the screen, in client px (for tests), or null.
   function screenOf(id) {
-    const c = camNow();
+    const c = camOf(id);
     const o = objState(id);
     const q = S.project(c, [o.x, o.y, o.z]);
     if (!q) return null;
@@ -257,8 +286,13 @@
         select(hit.id);
         const o = objState(hit.id);
         const ctr = [o.x, o.y, o.z];
-        const mode = e.altKey ? 'rotate' : e.shiftKey ? 'depth' : 'move';
-        drag = Object.assign(base, { mode, id: hit.id, o, c, ctr, hit0: onPlane(c, nx, ny, ctr), dist: Math.max(0.5, S.depth(c, ctr)) });
+        const flat = !is3d(hit.id);
+        const oc = flat ? flatCam() : c;
+        // A 2D layer: drag moves it (Shift too: it has no depth), Alt-drag turns it about its centre.
+        const mode = e.altKey ? (flat ? 'spin' : 'rotate') : e.shiftKey && !flat ? 'depth' : 'move';
+        const sc = screenOf(hit.id);
+        drag = Object.assign(base, { mode, id: hit.id, o, c: oc, ctr, flat, hit0: onPlane(oc, nx, ny, ctr), dist: Math.max(0.5, S.depth(oc, ctr)),
+          sc, a0: sc ? Math.atan2(e.clientY - sc.y, e.clientX - sc.x) : 0 });
       } else {
         const t = target(c);
         drag = Object.assign(base, { mode: 'orbit', c, t, dist: Math.max(0.3, S.len(S.sub(t, c.pos))), yaw: v('cam.yaw'), pitch: v('cam.pitch') });
@@ -286,7 +320,14 @@
       if (snap) pos = pos.map((x) => snapTo(x, SNAP));
       setv(id + '.x', pos[0]);
       setv(id + '.y', pos[1]);
-      setv(id + '.z', pos[2]);
+      if (!drag.flat) setv(id + '.z', pos[2]);
+    } else if (drag.mode === 'spin') {
+      // Turn a 2D layer about its centre on the screen (the screen's y runs down).
+      if (!drag.sc) return;
+      const a = Math.atan2(e.clientY - drag.sc.y, e.clientX - drag.sc.x);
+      let rz = drag.o.rz - ((a - drag.a0) * 180) / Math.PI;
+      if (snap) rz = snapTo(rz, SNAP_DEG);
+      setv(id + '.rz', wrap(rz));
     } else if (drag.mode === 'depth') {
       // Up pushes it away, down pulls it nearer, faster the further it is.
       const k = drag.dist * 0.006;
@@ -333,6 +374,11 @@
       setv(id + '.rz', wrap(v(id + '.rz') + d * 0.1));
       return;
     }
+    if (!is3d(id)) {
+      // A 2D layer has no depth: Shift-wheel scales it, the plain wheel leaves it be.
+      if (e.shiftKey) setv(id + '.scale', v(id + '.scale') * Math.exp(-d * 0.0015));
+      return;
+    }
     const c = camNow();
     const o = objState(id);
     const dist = Math.max(0.5, S.depth(c, [o.x, o.y, o.z]));
@@ -375,6 +421,15 @@
     if (e.key === 'Escape') { select(null); return; }
     const step = 0.05;
     const nudge = (k, d) => { e.preventDefault(); setv(id + '.' + k, v(id + '.' + k) + d); };
+    if (!is3d(id) && e.key.startsWith('Arrow')) {
+      // A 2D layer has no depth: Shift+arrows nudge it further instead.
+      const k = e.shiftKey ? step * 10 : step;
+      if (e.key === 'ArrowLeft') nudge('x', -k);
+      else if (e.key === 'ArrowRight') nudge('x', k);
+      else if (e.key === 'ArrowUp') nudge('y', k);
+      else if (e.key === 'ArrowDown') nudge('y', -k);
+      return;
+    }
     if (e.key === 'ArrowLeft' && !e.shiftKey) nudge('x', -step);
     else if (e.key === 'ArrowRight' && !e.shiftKey) nudge('x', step);
     else if (e.key === 'ArrowUp') nudge(e.shiftKey ? 'z' : 'y', e.shiftKey ? -step : step);
@@ -473,15 +528,16 @@
     const box = el('div', 'map');
     const c = el('canvas');
     c.title = 'From above: X across, further away up. Drag the bold line to move this object, its end to turn it.';
-    box.append(c);
-    const m = { canvas: c, view: null, id, drag: null, key: '' };
+    const flat = el('div', 'mapflat hint');
+    box.append(c, flat);
+    const m = { canvas: c, view: null, id, drag: null, key: '', flat, flatText: null };
     maps.set(id, m);
     const at = (e) => {
       const r = c.getBoundingClientRect();
       return [e.clientX - r.left, e.clientY - r.top];
     };
     c.addEventListener('pointerdown', (e) => {
-      if (e.button || !m.view || !P.specs[id + '.x']) return;
+      if (e.button || !m.view || !P.specs[id + '.x'] || !is3d(id)) return;
       const [px, py] = at(e);
       const seg = segment(id);
       const W2 = m.view;
@@ -553,7 +609,15 @@
     const w = c.clientWidth;
     const h = c.clientHeight;
     if (!w || !h) return;
-    const ids = MV.clips.objectIds().filter((id) => id === m.id || MV.clips.visible(id));
+    // 3D layers only: a 2D layer is flat on the picture, listed under the map.
+    const all = MV.clips.objectIds().filter((id) => id === m.id || MV.clips.visible(id));
+    const ids = all.filter(is3d);
+    const flatText = all.filter((id) => !is3d(id)).map((id) => (id === m.id ? 'this one' : String(MV.clips.padOf(id) + 1))).join(', ');
+    if (flatText !== m.flatText) {
+      m.flatText = flatText;
+      m.flat.textContent = flatText ? 'Flat (2D, not on the map): ' + flatText : '';
+      m.flat.title = 'Layers that are 2D, by pad number. Turn 3D on to place them in depth.';
+    }
     const segs = ids.map((id) => ({ id, s: segment(id) }));
     const cm = camera();
     // What is drawn, as text: redraw only when it changed.

@@ -23,6 +23,11 @@
 // a pixel grid and draws the border as pixel art, quantised with a dither
 // pattern; a dithered drop shadow sits behind it. Its output is premultiplied.
 //
+// Layers: objects are drawn in the layer stack's order (state.order, layers.js).
+// A 2D layer (s.d3 false) is flat on the picture: drawn through the default
+// camera at z = 0 facing it, so the camera never moves it. Each run of
+// consecutive 3D layers in the stack is sorted by depth through the camera.
+//
 // Composite: normal blend is GL's premultiplied blending; the other modes copy the
 // composite so far and draw the quad with a shader that reads it (one copy per
 // such object).
@@ -208,7 +213,8 @@ void main() {
   // The frame pass. The output is the object's picture with uPad pixels added on
   // every side. Inside the clip's own rectangle the picture is kept as it is.
   // Around it, a border uB pixels wide on a grid of uCell pixels (the frame's
-  // Pixel size in picture pixels, turned into the object's own; anchored at the
+  // Pixel size in the object's own pixels, as many as picture pixels it covers at
+  // scale 1 facing the default camera at z = 0; anchored at the
   // border's outer corner, so the clip's edge is a grid line): each cell works out
   // a value for its style and quantises it with the dither pattern's threshold at
   // that cell, so the border is crisp pixel art. Behind it all, a drop shadow: the
@@ -687,6 +693,9 @@ ${body}
 
     const W = canvas.width;
     const H = canvas.height;
+    // The default camera, which 2D layers are always drawn through.
+    const FLAT_CAM = { x: 0, y: 0, z: S.DIST, yaw: 0, pitch: 0, roll: 0, fov: S.FOV };
+    const flatCam = S.camera(FLAT_CAM, W / H);
     // Float buffers keep slow decays smooth; 8-bit ones leave faint trails that never fade.
     const float = !!gl.getExtension('EXT_color_buffer_float');
 
@@ -1006,9 +1015,12 @@ ${body}
     // The frame pass for an object (f: its frame settings), or its chain's picture
     // as it is when it has neither frame nor shadow. Sets o.tex, o.premul, o.pad
     // (pixels added on each side) and o.border (the frame's width in pixels).
-    // perPx: the object's buffer pixels per picture pixel where it stands, so the
-    // frame's grid is the same size on the screen as the mix Dither's pixels
-    // (Pixel size counts picture pixels), whatever the object's depth and scale.
+    // perPx: the object's buffer pixels per picture pixel at scale 1, z = 0 and
+    // the default camera. The frame is part of the object: its width, pixel grid and
+    // shadow offset are in the object's own pixels, so it grows and shrinks with
+    // distance and scale and foreshortens when turned, exactly as the clip inside it;
+    // at the default framing its pixels are the mix Dither's size on screen. The
+    // framed texture is sampled nearest, so the cells stay crisp.
     function framePass(o, f, patKey, perPx) {
       const shadow = f.shadow > 0.004;
       if (!(f.on || shadow)) {
@@ -1027,6 +1039,9 @@ ${body}
       if (!o.framed || o.framed.w !== w || o.framed.h !== h) {
         dropTarget(o.framed);
         o.framed = makeTarget(false, gl.CLAMP_TO_EDGE, w, h);
+        gl.bindTexture(gl.TEXTURE_2D, o.framed.tex);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
       }
       const k = keep(patKey);
       const pat = k.pat || (k.pat = makePattern());
@@ -1052,6 +1067,43 @@ ${body}
       o.premul = true;
       o.pad = P;
       o.border = B;
+    }
+
+    // The draw order (docs/SCENE.md, "Layers"): the layer stack, bottom first
+    // (order: ids; any not in it go on top), then each run of consecutive 3D
+    // layers sorted back to front by the depth of its centres through the camera
+    // (ties keep the stack's order). A 2D layer is drawn through the default
+    // camera at z = 0 facing it, whatever the camera does, so it looks exactly
+    // as a 3D layer there would with the camera untouched. Sets each item's
+    // t (what its quad is drawn with), c (its camera) and d (its depth).
+    function stack(list, order, cam) {
+      const rank = new Map((order || []).map((id, i) => [id, i]));
+      const r = (it) => (rank.has(it.s.id) ? rank.get(it.s.id) : 1e6);
+      list.forEach((it, i) => { it.i = i; });
+      list.sort((a, b) => r(a) - r(b) || a.i - b.i);
+      const out = [];
+      let run = [];
+      const flush = () => { run.sort((a, b) => b.d - a.d); out.push(...run); run = []; };
+      for (const it of list) {
+        const s = it.s;
+        if (s.d3) {
+          it.t = s;
+          it.c = cam;
+          it.d = S.depth(cam, [s.x, s.y, s.z]);
+          run.push(it);
+          continue;
+        }
+        flush();
+        const f = it.o.flat || (it.o.flat = {});
+        f.x = s.x; f.y = s.y; f.z = 0; f.rx = 0; f.ry = 0; f.rz = s.rz;
+        f.scale = s.scale; f.alpha = s.alpha; f.mode = s.mode;
+        it.t = f;
+        it.c = flatCam;
+        it.d = S.DIST;
+        out.push(it);
+      }
+      flush();
+      for (let i = 0; i < out.length; i++) list[i] = out[i];
     }
 
     // Draw one object's quad into the mix: normal blend straight in, the other
@@ -1196,6 +1248,8 @@ ${body}
       //     fade: how far a crossfade inside it is, 0..1 (1 or missing: none)
       //     a chain is [{ key, type, on, p }]: p holds that instance's settings by
       //     slider id (Feedback: zoom, rotate (degrees), hue, decay, displace, edge, mix)
+      //     d3: a 3D layer (else 2D: x, y, rz, scale only, the default camera's view)
+      //   state.order:   the layer stack, object ids bottom first (layers.js)
       //   state.camera:  { x, y, z, yaw, pitch, roll, fov } (degrees)
       //   state.chain:   the mix's chain
       //   state.beat, bps: the beat clock and beats a second (Strobe's sync)
@@ -1244,10 +1298,8 @@ ${body}
         }
         const mixChain = state.chain || [];
         wake(mixChain, true, MIX_SIZE);
-        const cam = S.camera(state.camera || { x: 0, y: 0, z: S.DIST, yaw: 0, pitch: 0, roll: 0, fov: S.FOV }, W / H);
-        // Back to front by the depth of each object's centre.
-        for (const it of list) it.d = S.depth(cam, [it.s.x, it.s.y, it.s.z]);
-        list.sort((a, b) => b.d - a.d);
+        const cam = S.camera(state.camera || FLAT_CAM, W / H);
+        stack(list, state.order, cam);
         drawnIds = list.map((it) => it.s.id);
 
         // With no feedback pass due (a display faster than 60 Hz), the chains still
@@ -1267,12 +1319,11 @@ ${body}
           gl.uniform1f(u.uTime, t);
           gl.uniform1f(u.uAspect, W / H);
           pass(mix);
-          for (const { o, s, d } of list) {
-            const perPx = (o.size.h * Math.max(0.05, d) * cam.tan) / (Math.max(0.01, s.scale) * H);
-            framePass(o, s.frame || {}, s.id + ':frame', perPx);
+          for (const { o, s, t, c } of list) {
+            framePass(o, s.frame || {}, s.id + ':frame', o.size.h / H);
             const ax = o.size.w / o.size.h;
             o.ext = { hw: ax + (2 * o.border) / o.size.h, hh: 1 + (2 * o.border) / o.size.h, aspect: ax };
-            if (s.alpha > 0.001 && s.scale > 0) drawQuad(o, s, cam.viewProj);
+            if (s.alpha > 0.001 && s.scale > 0) drawQuad(o, t, c.viewProj);
           }
           shown = runChain(mixChain, mix.tex, mixScratch, t, hold, (ran.mix = []), beat, MIX_SIZE);
         }

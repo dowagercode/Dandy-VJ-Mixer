@@ -615,6 +615,114 @@ CHECKS = [
       return [Math.round(a * 100) / 100, Math.round(MV.params.values[id] * 100) / 100]; })()""", [0.5, 0.5]),
 ]
 
+# Layers (layers.js): the stack order and each object's 3D switch. Red is o1, blue o2.
+# lrows() is the Layers list's object ids, top (front) first; lrow(id) a row's element.
+LAYER_CHECKS = [
+    ("the Layers list: the objects showing, front on top, each with its controls", FRAMES % """(() => { hideAll(); MV.mixer.tick(); for (const id of ['o1', 'o2']) MV.clips.resetTransform(id);
+        MV.params.setOpt('o1.blend', 0); MV.params.setOpt('o2.blend', 0); MV.clips.show('o1'); MV.clips.show('o2'); MV.clips.selectObject('o2'); MV.mixer.tick();
+        window.lrows = () => Array.from(document.querySelectorAll('#layers .lrow')).map(r => r.dataset.obj);
+        window.lrow = (id) => document.querySelector('#layers .lrow[data-obj="' + id + '"]');
+        const r = lrow('o2');
+        return [lrows(), MV.layers.order(), !!r.querySelector('select.lblend'), !!r.querySelector('input.lop[data-map="o2.opacity"]'), !!r.querySelector('.learn[data-learn="o2.opacity"]'),
+          r.querySelector('.l3d').classList.contains('on'), r.querySelector('.leye').classList.contains('on'), r.querySelector('.lname').textContent, r.classList.contains('picked'),
+          Array.from(document.querySelectorAll('#layers .panehead .btn')).map(b => b.textContent)]; })()""",
+     [["o2", "o1"], ["o1", "o2"], True, True, True, False, True, "2 · blue.mp4", True, ["All 2D", "All 3D"]]),
+    ("2D layers: the front one covers the back one whatever their depth", FRAMES % """(() => { MV.mixer.setValue('o2.z', -5); MV.mixer.setValue('o1.z', 2); MV.mixer.tick();
+        return [rgb(), rgbAt(3, 3), MV.mixer.fx.drawn()]; })()""", [[0, 0, 255], [0, 0, 255], ["o1", "o2"]]),
+    ("▲ on red's row brings it forward: red covers blue", FRAMES % """(lrow('o1').querySelector('.lmv').click(), MV.mixer.tick(), [lrows(), MV.layers.order(), rgb(), MV.mixer.fx.drawn(),
+        lrow('o1').querySelectorAll('.lmv')[0].disabled])""", [["o1", "o2"], ["o2", "o1"], [255, 0, 0], ["o2", "o1"], True]),
+    ("dragging blue's grip above red restacks it", FRAMES % """(() => { const g = lrow('o2').querySelector('.lgrip'); const top = lrow('o1').getBoundingClientRect();
+        const ev = (t, y) => g.dispatchEvent(new PointerEvent(t, {clientX: top.left + 5, clientY: y, pointerId: 7, bubbles: true}));
+        ev('pointerdown', top.bottom + 8); ev('pointermove', top.top + 4); const mark = lrow('o1').classList.contains('dropabove'); ev('pointerup', top.top + 4); MV.mixer.tick();
+        return [mark, lrows(), MV.layers.order(), rgb()]; })()""", [True, ["o2", "o1"], ["o1", "o2"], [0, 0, 255]]),
+    ("the blend menu in the list changes the picture: add, multiply", FRAMES % """(() => { const b = lrow('o2').querySelector('select.lblend'); b.value = 1; b.dispatchEvent(new Event('change')); MV.mixer.tick();
+        const a = [MV.params.opt('o2.blend'), rgb(), document.getElementById('blend-o2').value];
+        b.value = 3; b.dispatchEvent(new Event('change')); MV.mixer.tick(); a.push(rgb()); MV.params.setOpt('o2.blend', 0); MV.mixer.tick(); return a.concat([b.value]); })()""",
+     [1, [255, 0, 255], "1", [0, 0, 0], "0"]),
+    ("the list's opacity slider is the object's opacity", FRAMES % """(() => { const o = lrow('o2').querySelector('input.lop'); o.value = 0.5; o.dispatchEvent(new Event('input')); MV.mixer.tick();
+        const c = rgb(); const r = [Math.round(MV.mixer.values['o2.opacity'] * 100), c[0] > 100 && c[0] < 160 && c[2] > 100 && c[2] < 160];
+        MV.params.reset('o2.opacity'); MV.mixer.tick(); return r.concat(o.value); })()""", [50, True, "1"]),
+    ("picking: the topmost 2D layer under the pointer wins, whatever the depth", """(() => { MV.mixer.setValue('o2.scale', 0.5); MV.mixer.setValue('o2.z', -5); MV.mixer.setValue('o1.z', 2); MV.mixer.tick();
+        const a = [MV.scene.pick(0, 0), MV.scene.pick(0.8, 0.8)]; MV.layers.toFront('o1'); MV.mixer.tick(); a.push(MV.scene.pick(0, 0));
+        MV.layers.toFront('o2'); return a; })()""", ["o2", "o1", "o1"]),
+    ("  ...a click on it selects it, and so does a click on its row", """(() => { MV.mixer.tick(); const c = MV.scene.screenOf('o2'); MV.clips.selectObject(null); sev('pointerdown', c.x, c.y); sev('pointerup', c.x, c.y);
+        const a = MV.clips.selectedObject; lrow('o1').querySelector('.lname').click(); const b = MV.clips.selectedObject; MV.clips.selectObject('o2'); return [a, b]; })()""", ["o2", "o1"]),
+    ("a 2D layer: drag moves X / Y only, Alt-drag turns it (Rotate Z), the wheel leaves its depth, Shift-wheel scales it, Shift+arrows never touch Z", FRAMES % """(() => {
+        MV.mixer.tick(); const v = MV.mixer.values; const c = MV.scene.screenOf('o2'); const z0 = v['o2.z'];
+        sev('pointerdown', c.x, c.y); sev('pointermove', c.x + 20, c.y); sev('pointermove', c.x + 40, c.y - 20); sev('pointerup', c.x + 40, c.y - 20);
+        const n = MV.scene.screenOf('o2'); const moved = [Math.abs(n.x - c.x - 40) < 1.5, Math.abs(n.y - c.y + 20) < 1.5, v['o2.z'] === z0];
+        sev('pointerdown', n.x + 50, n.y, {altKey: true}); sev('pointermove', n.x, n.y - 50, {altKey: true}); sev('pointerup', n.x, n.y - 50, {altKey: true});
+        const rz = Math.round(v['o2.rz']); const s0 = v['o2.scale'];
+        sev('wheel', n.x, n.y, {deltaY: 100}); const afterWheel = [v['o2.z'] === z0, v['o2.scale'] === s0];
+        sev('wheel', n.x, n.y, {deltaY: -100, shiftKey: true}); const grew = v['o2.scale'] > s0;
+        document.activeElement.blur(); const y0 = v['o2.y']; key('ArrowUp', {shiftKey: true});
+        return moved.concat([rz, afterWheel, grew, v['o2.z'] === z0, Math.round((v['o2.y'] - y0) * 100) / 100, [v['o2.rx'], v['o2.ry']]]); })()""",
+     [True, True, True, 90, [True, True], True, True, 0.5, [0, 0]]),
+    ("  ...its outline and handles are the flat quad", FRAMES % """(() => { for (const k of ['rz', 'x', 'y', 'scale']) MV.params.reset('o2.' + k); MV.mixer.setValue('o2.scale', 0.5); MV.mixer.tick();
+        const p = MV.scene.corners('o2'); const r = document.getElementById('out').getBoundingClientRect(); const k = r.width / 1280;
+        return p.map(q => [Math.round(q[0] / k), Math.round(q[1] / k)]); })()""", [[320, 180], [960, 180], [960, 540], [320, 540]]),
+    ("a 2D layer ignores the camera: orbiting leaves the picture as it was", FRAMES % """(() => { MV.mixer.setValue('o1.z', 0); MV.mixer.setValue('o2.z', 0); MV.mixer.setValue('o2.x', 0.4);
+        MV.mixer.setValue('o2.rz', 15); MV.mixer.tick(); const a = MV.mixer.fx.pixels();
+        MV.mixer.setValue('cam.yaw', 35); MV.mixer.setValue('cam.x', 1.2); MV.mixer.setValue('cam.fov', 70); MV.mixer.tick(); const b = MV.mixer.fx.pixels();
+        let d = 0; for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) d++; MV.scene.resetCamera(); MV.mixer.tick(); return d; })()""", 0),
+    ("switching 3D on with the default camera does not move anything (pixels)", FRAMES % """(() => { MV.mixer.setValue('o1.scale', 0.6); MV.mixer.setValue('o1.x', -0.5); MV.mixer.setValue('o1.rz', -20);
+        MV.params.setOpt('o2.blend', 1); MV.mixer.setValue('o2.frame.on', 1); MV.mixer.tick(); const a = MV.mixer.fx.pixels();
+        lrow('o2').querySelector('.l3d').click(); MV.layers.set3d('o1', true); MV.mixer.tick(); const b = MV.mixer.fx.pixels();
+        let d = 0; for (let i = 0; i < a.length; i += 4) if (Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]) > 6) d++;
+        return [MV.layers.is3d('o1'), MV.layers.is3d('o2'), lrow('o2').querySelector('.l3d').classList.contains('on'), d]; })()""", [True, True, True, 0]),
+    ("  ...and orbiting then moves the 3D layers", FRAMES % """(() => { MV.mixer.tick(); const a = MV.mixer.fx.probe(); MV.mixer.setValue('cam.yaw', 40); MV.mixer.tick(); const b = MV.mixer.fx.probe();
+        MV.scene.resetCamera(); MV.params.setOpt('o2.blend', 0); MV.mixer.setValue('o2.frame.on', 0); return Math.abs(a - b) > 0.005; })()""", True),
+    ("mixed stack: 3D layers next to each other sort by depth; a 2D layer sits at its place", FRAMES % """(() => { for (const id of ['o1', 'o2']) MV.clips.resetTransform(id);
+        MV.mixer.setValue('o1.z', 0.5); MV.mixer.tick(); const both3d = [MV.layers.order(), MV.mixer.fx.drawn(), rgb(), MV.scene.pick(0, 0)];
+        MV.layers.set3d('o2', false); MV.mixer.tick(); const top2d = [MV.mixer.fx.drawn(), rgb(), MV.scene.pick(0, 0)];
+        MV.layers.toBack('o2'); MV.mixer.tick(); const under = [MV.mixer.fx.drawn(), rgb(), MV.scene.pick(0, 0)];
+        return [both3d, top2d, under]; })()""",
+     [[["o1", "o2"], ["o2", "o1"], [255, 0, 0], "o1"], [["o1", "o2"], [0, 0, 255], "o2"], [["o2", "o1"], [255, 0, 0], "o1"]]),
+    ("the Object tab: Blend and Opacity on top, the 3D switch on Transform, Z / Rotate X / Y greyed for a 2D layer", FRAMES % """(() => { MV.layers.toFront('o2'); MV.clips.selectObject('o2'); MV.mixer.openCard('o2', 'transform'); MV.mixer.tick();
+        const g = document.querySelector('#groups .group[data-target=o2]'); const top = g.firstElementChild; const xf = g.querySelector('.fxcard[data-uid=transform]');
+        const a = [top.classList.contains('otop'), !!top.querySelector('#blend-o2'), !!top.querySelector('[id="p-o2.opacity"]'), !!xf.querySelector('[id="p-o2.opacity"]'),
+          !!g.querySelector('.fxcard[data-uid=look] select'), xf.classList.contains('flat'), getComputedStyle(xf.querySelector('.d3row .hint')).display !== 'none',
+          getComputedStyle(P_row('o2.z')).pointerEvents, getComputedStyle(P_row('o2.x')).pointerEvents];
+        xf.querySelector('.d3row .btn').click(); MV.mixer.tick();
+        return a.concat([MV.layers.is3d('o2'), xf.classList.contains('flat'), getComputedStyle(P_row('o2.z')).pointerEvents]); })()""",
+     [True, True, True, False, False, True, True, "none", "auto", True, False, "auto"]),
+    ("  ...the Camera card says it moves 3D layers only", "/3D layers only/.test(document.querySelector('[data-target=cam] .camnote').textContent)", True),
+    ("All 2D / All 3D, and the palette's layer actions on the selected object", """(() => { const b = Array.from(document.querySelectorAll('#layers .panehead .btn'));
+        b[1].click(); const all3 = [MV.layers.is3d('o1'), MV.layers.is3d('o2')]; b[0].click(); const all2 = [MV.layers.is3d('o1'), MV.layers.is3d('o2')];
+        MV.clips.selectObject('o2'); P_fire('layer.back'); const back = MV.layers.order(); P_fire('layer.front'); const front = MV.layers.order();
+        P_fire('layer.backward'); const bw = MV.layers.order(); P_fire('layer.forward'); const fw = MV.layers.order(); P_fire('layer.3d'); const on = MV.layers.is3d('o2'); P_fire('o2.3d');
+        return [all3, all2, back, front, bw, fw, on, MV.layers.is3d('o2')]; })()""",
+     [[True, True], [False, False], ["o2", "o1"], ["o1", "o2"], ["o2", "o1"], ["o1", "o2"], True, False]),
+    ("a newly shown object goes on top, even after restacking", FRAMES % """(() => { MV.layers.toFront('o1'); MV.clips.hide('o2'); MV.clips.selectObject('o1'); MV.mixer.tick();
+        const list = lrows(); MV.clips.show('o2'); MV.mixer.tick(); return [list, MV.layers.order(), lrows(), rgb()]; })()""",
+     [["o1"], ["o1", "o2"], ["o2", "o1"], [0, 0, 255]]),
+    ("migration: a saved object moved in depth or turned becomes 3D, else 2D (its old default depth back to 0)", """(() => { const P = MV.params;
+        const mig = (z, ry) => { P.dropOpt('o2.3d'); P.apply('o2.z', z); P.apply('o2.ry', ry); MV.layers.changed({added: 'o2'}); return [P.opt('o2.3d'), Math.round(MV.mixer.values['o2.z'] * 100) / 100]; };
+        const r = [mig(0.04, 0), mig(0.02, 0), mig(-1, 0), mig(0, 30), mig(0.07, 0)];
+        P.setOpt('o2.3d', 0); MV.clips.resetTransform('o2'); return r; })()""",
+     [[0, 0], [0, 0], [1, -1], [1, 0], [1, 0.07]]),
+    ("  ...and a save without a stack order starts from depth, nearest on top", """(() => { const P = MV.params; const keep = MV.layers.order();
+        P.dropOpt('scene.order'); P.apply('o1.z', 1); P.apply('o2.z', -1); const a = MV.layers.order();
+        P.dropOpt('scene.order'); P.apply('o1.z', -1); P.apply('o2.z', 1); const b = MV.layers.order();
+        P.setOpt('scene.order', keep); MV.clips.resetTransform('o1'); MV.clips.resetTransform('o2'); return [a, b, MV.layers.order()]; })()""",
+     [["o2", "o1"], ["o1", "o2"], ["o1", "o2"]]),
+    ("a frame is part of the object: twice as far, its border is half as thick on screen; turned, it stays on the edge", FRAMES % """(() => {
+        MV.clips.hide('o2'); MV.clips.resetTransform('o1'); MV.layers.set3d('o1', true); MV.mixer.setValue('o1.scale', 0.5);
+        ['frame.on', 'frame.style', 'frame.width', 'frame.px'].forEach((k, i) => MV.mixer.setValue('o1.' + k, [1, 0, 4, 4][i])); MV.mixer.tick();
+        // Along the middle row from the left: black, then the frame, then red.
+        const scan = () => { const px = MV.mixer.fx.pixels(); const row = 360 * 1280 * 4; let x = 0; const at = (x) => px.subarray(row + x * 4, row + x * 4 + 3);
+          const black = (c) => c[0] + c[1] + c[2] < 30, red = (c) => c[0] > 200 && c[1] < 40 && c[2] < 40;
+          while (x < 640 && black(at(x))) x++; const x0 = x; while (x < 640 && !red(at(x)) && !black(at(x))) x++; return [x - x0, red(at(x))]; };
+        const near = scan(); MV.mixer.setValue('o1.z', -MV.space.DIST); MV.mixer.tick(); const far = scan();
+        MV.mixer.setValue('o1.z', 0); MV.mixer.setValue('o1.ry', 40); MV.mixer.tick(); const turned = scan();
+        ['frame.on', 'frame.style', 'frame.width', 'frame.px'].forEach(k => MV.params.reset('o1.' + k)); MV.clips.resetTransform('o1'); MV.layers.set3d('o1', false); MV.clips.show('o2'); MV.mixer.tick();
+        return [near, Math.abs(far[0] * 2 - near[0]) <= 2, far[1], turned[0] > 0, turned[1]]; })()""", [[8, True], True, True, True, True]),
+    ("the 3D switch is a learnable button, lit when on, and an arrangement lane", """(() => { const t = MV.params.target('o2.3d');
+        return [t && t.type, MV.arr.label('o2.3d'), !!document.querySelector('.learn[data-learn="o2.3d"]'),
+          Array.from(document.querySelectorAll('#arrange select option')).some(o => o.textContent === 'Object 2 3D')]; })()""",
+     ["button", "Object 2 3D", True, True]),
+]
+
 # Clip checks: two 2-second test videos (one red, one blue) loaded as if dropped on the page:
 # pads 1 and 2, objects o1 and o2 in the 3D scene.
 CLIP_CHECKS = [
@@ -640,16 +748,16 @@ CLIP_CHECKS = [
         return [shownNow(0), o.video.currentTime < 0.5]; })()""", [True, True]),
     ("clicking a pad's number selects it without showing or hiding", """(pad(1).querySelector('.pnum').dispatchEvent(new PointerEvent('pointerdown', {bubbles: true})),
         [MV.clips.selectedPad, shownNow(1), shownNow(0)])""", [1, False, True]),
-    # the picture, with Feedback off everywhere: red is object 1 at z = 0, blue object 2 a little in front (z = 0.02)
+    # the picture, with Feedback off everywhere: red is object 1, blue object 2, both 2D layers at z = 0 (blue shown later, so on top)
     ("one object at z = 0 fills the picture, as a clip did before", FRAMES % "(MV.params.setOpt('fx.master', false), MV.mixer.tick(), [rgb(), rgbAt(3, 3), rgbAt(1276, 716)])",
      [[255, 0, 0], [255, 0, 0], [255, 0, 0]]),
-    ("a nearer object covers a farther one: blue in front", FRAMES % "(MV.clips.show('o2'), MV.mixer.tick(), [MV.mixer.values['o2.z'], rgb(), MV.mixer.fx.drawn()])",
-     [0.02, [0, 0, 255], ["o1", "o2"]]),
-    ("  ...push blue behind red and red covers it, drawn back to front", FRAMES % "(MV.mixer.setValue('o2.z', -0.5), MV.mixer.tick(), [rgb(), MV.mixer.fx.drawn()])",
+    ("a newly shown object goes on top: blue in front", FRAMES % "(MV.clips.show('o2'), MV.mixer.tick(), [MV.mixer.values['o2.z'], rgb(), MV.mixer.fx.drawn(), MV.layers.is3d('o2')])",
+     [0, [0, 0, 255], ["o1", "o2"], False]),
+    ("  ...as 3D layers, push blue behind red and red covers it, drawn back to front", FRAMES % "(MV.layers.set3d('o1', true), MV.layers.set3d('o2', true), MV.mixer.setValue('o2.z', -0.5), MV.mixer.tick(), [rgb(), MV.mixer.fx.drawn()])",
      [[255, 0, 0], ["o2", "o1"]]),
     ("  ...nearer but small, blue covers only its own part", FRAMES % """(MV.mixer.setValue('o2.z', 0.5), MV.mixer.setValue('o2.scale', 0.3), MV.mixer.tick(),
         [rgb(), rgbAt(40, 40)])""", [[0, 0, 255], [255, 0, 0]]),
-    ("  ...tidy", "(MV.params.reset('o2.z'), MV.params.reset('o2.scale'), [MV.mixer.values['o2.z'], MV.mixer.values['o2.scale']])", [0.02, 1]),
+    ("  ...tidy", "(MV.params.reset('o2.z'), MV.params.reset('o2.scale'), MV.layers.set3d('o1', false), MV.layers.set3d('o2', false), [MV.mixer.values['o2.z'], MV.mixer.values['o2.scale']])", [0, 1]),
     ("add blend gives magenta", FRAMES % """(document.getElementById('blend-o2').value = 1, document.getElementById('blend-o2').dispatchEvent(new Event('change')),
         MV.mixer.tick(), [MV.params.opt('o2.blend'), rgb()])""", [1, [255, 0, 255]]),
     ("  ...multiply gives black, lighten magenta again", FRAMES % """(MV.params.setOpt('o2.blend', 3), MV.mixer.tick(), (a => (MV.params.setOpt('o2.blend', 5), MV.mixer.tick(), [a, rgb()]))(rgb()))""",
@@ -893,26 +1001,30 @@ CLIP_CHECKS = [
         MV.clips.restorePads(_padsBefore), MV.clips.launchScene(0),
         [MV.clips.shownIds(), MV.clips.pads.length, JSON.stringify(MV.clips.pads.slice(0, 2)) === JSON.stringify(_padsBefore)])""",
      [["o1", "o2"], 16, True]),
-    # frames: pixel art from the dither patterns, outside the clip. Red alone at half scale fills 320..960 x 180..540.
-    ("a frame draws a border outside the clip, its pixel size in picture pixels", FRAMES % """(() => { MV.clips.hide('o2'); MV.mixer.setValue('o1.scale', 0.5);
+    # frames: pixel art from the dither patterns, outside the clip. Red alone at half scale fills 320..960 x 180..540;
+    # the frame is part of the object, so at half scale its 4 x 4 px border is 8 picture pixels wide.
+    ("a frame draws a border outside the clip, its pixel size in the object's pixels", FRAMES % """(() => { MV.clips.hide('o2'); MV.mixer.setValue('o1.scale', 0.5);
         ['frame.on', 'frame.style', 'frame.width', 'frame.px', 'frame.light'].forEach((k, i) => MV.mixer.setValue('o1.' + k, [1, 0, 4, 4, 0.5][i])); MV.mixer.tick();
-        const f = rgbAt(640, 720 - 548), out = rgbAt(640, 720 - 566), inside = rgbAt(640, 720 - 536);
+        const f = rgbAt(640, 720 - 545), out = rgbAt(640, 720 - 556), inside = rgbAt(640, 720 - 536);
         return [inside, f.some(v => v > 0) && f.join() !== '255,0,0', out, MV.mixer.fx.extent('o1').hh > 1]; })()""", [[255, 0, 0], True, [0, 0, 0], True]),
-    ("  ...bevel: lit along the top, shadowed along the bottom", FRAMES % """(MV.mixer.setValue('o1.frame.style', 1), MV.mixer.tick(),
-        (top => (bot => [top > bot + 60, bot > 0])(rgbAt(640, 720 - 548).reduce((a, b) => a + b)))(rgbAt(640, 720 - 172).reduce((a, b) => a + b)))""", [True, True]),
+    ("  ...bevel: lit along the top, shadowed along the bottom", FRAMES % """(() => { MV.mixer.setValue('o1.frame.style', 1); MV.mixer.tick();
+        // the average brightness of a band of picture rows (from the top), x 560..720
+        const px = MV.mixer.fx.pixels(); const band = (r0, r1) => { let s = 0, n = 0; for (let r = r0; r < r1; r++) for (let x = 560; x < 720; x++) {
+          const i = ((719 - r) * 1280 + x) * 4; s += px[i] + px[i + 1] + px[i + 2]; n++; } return s / n; };
+        const top = band(172, 180), bot = band(540, 548); return [top > bot + 60, bot > 0]; })()""", [True, True]),
     ("  ...dither edge: frame cells and empty cells across the band, on a crisp grid", FRAMES % """(() => { MV.mixer.setValue('o1.frame.style', 2); MV.mixer.setValue('o1.frame.width', 8); MV.mixer.tick();
         const px = MV.mixer.fx.pixels(); let lit = 0, dark = 0;
         for (let y = 720 - 572; y < 720 - 542; y++) for (let x = 400; x < 880; x++) { const i = (y * 1280 + x) * 4; if (px[i] + px[i + 1] + px[i + 2] > 30) lit++; else dark++; }
         return [lit > 200, dark > 200]; })()""", [True, True]),
     ("  ...a dithered shadow down and to the right of it", FRAMES % """(() => { MV.mixer.setValue('o1.frame.style', 0); MV.mixer.setValue('o1.frame.width', 4); MV.mixer.setValue('o1.frame.shadow', 0.5);
-        MV.clips.show('o2'); MV.mixer.setValue('o2.z', -1); MV.mixer.setValue('o2.scale', 2); MV.mixer.tick();
+        MV.clips.show('o2'); MV.layers.set3d('o1', true); MV.layers.set3d('o2', true); MV.mixer.setValue('o2.z', -1); MV.mixer.setValue('o2.scale', 2); MV.mixer.tick();
         const px = MV.mixer.fx.pixels(); let blue = 0, black = 0;
-        for (let y = 300; y < 340; y++) for (let x = 978; x < 987; x++) { const i = (y * 1280 + x) * 4; if (px[i + 2] > 200) blue++; else if (px[i + 2] < 30) black++; }
+        for (let y = 300; y < 340; y++) for (let x = 969; x < 974; x++) { const i = (y * 1280 + x) * 4; if (px[i + 2] > 200) blue++; else if (px[i + 2] < 30) black++; }
         return [blue > 20, black > 20, rgbAt(1100, 360)]; })()""", [True, True, [0, 0, 255]]),
     ("  ...the frame is saved and has its own pattern", "(MV.params.setOpt('o1.frame.pat', 'bayer8'), MV.mixer.fillPatterns(), [MV.mixer.values['o1.frame.on'], document.querySelector('[data-target=o1] .patrow select').value])",
      [1, "bayer8"]),
     ("  ...tidy", """(['frame.on', 'frame.style', 'frame.width', 'frame.px', 'frame.light', 'frame.shadow', 'scale'].forEach(k => MV.params.reset('o1.' + k)),
-        MV.params.reset('o2.z'), MV.params.reset('o2.scale'), MV.mixer.tick(), [MV.mixer.values['o1.frame.on'], MV.mixer.fx.extent('o1').hh])""", [0, 1]),
+        MV.params.reset('o2.z'), MV.params.reset('o2.scale'), MV.layers.set3d('o1', false), MV.layers.set3d('o2', false), MV.mixer.tick(), [MV.mixer.values['o1.frame.on'], MV.mixer.fx.extent('o1').hh])""", [0, 1]),
     # moving objects on the picture: two small objects, red on the left, blue on the right
     ("a click on an object's projected centre selects it", FRAMES % """(() => { MV.mixer.setMode('perform');
         MV.mixer.setValue('o1.x', -1); MV.mixer.setValue('o1.scale', 0.4); MV.mixer.setValue('o2.x', 1); MV.mixer.setValue('o2.scale', 0.4); MV.clips.selectObject(null); MV.mixer.tick();
@@ -934,7 +1046,7 @@ CLIP_CHECKS = [
      [True, True, True, True, True]),
     ("  ...⌘ while dragging snaps to 0.25", """(() => { const c = MV.scene.screenOf('o2'); sev('pointerdown', c.x, c.y); sev('pointermove', c.x + 13, c.y + 7, {metaKey: true});
         sev('pointerup', c.x + 13, c.y + 7, {metaKey: true}); return ['x', 'y'].map(k => Math.abs(MV.mixer.values['o2.' + k] * 4 - Math.round(MV.mixer.values['o2.' + k] * 4)) < 1e-6); })()""", [True, True]),
-    ("the wheel over it pushes it away along the view", """(() => { const c = MV.scene.screenOf('o2'); const z0 = MV.mixer.values['o2.z'], x0 = MV.mixer.values['o2.x'];
+    ("a 3D layer: the wheel over it pushes it away along the view", """(() => { MV.layers.set3d('o2', true); const c = MV.scene.screenOf('o2'); const z0 = MV.mixer.values['o2.z'], x0 = MV.mixer.values['o2.x'];
         sev('wheel', c.x, c.y, {deltaY: 100}); const a = MV.mixer.values['o2.z']; sev('wheel', c.x, c.y, {deltaY: -100});
         return [a < z0 - 0.1, Math.abs(MV.mixer.values['o2.x'] - x0) < 1e-6, Math.abs(MV.mixer.values['o2.z'] - z0) < 1e-4]; })()""", [True, True, True]),
     ("  ...Shift-drag up does depth too, Alt-drag turns it, Alt-wheel rolls it", """(() => { const c = MV.scene.screenOf('o2'); const z0 = MV.mixer.values['o2.z'];
@@ -950,13 +1062,13 @@ CLIP_CHECKS = [
         return Math.round(MV.mixer.values['o2.scale'] / s0 * 100) / 100; })()""", 1.5),
     ("double-clicking it puts its transform back", """(() => { const c = MV.scene.screenOf('o2');
         document.getElementById('stage').dispatchEvent(new MouseEvent('dblclick', {clientX: c.x, clientY: c.y, bubbles: true}));
-        return ['x', 'y', 'z', 'rx', 'ry', 'rz', 'scale'].map(k => MV.mixer.values['o2.' + k]); })()""", [0, 0, 0.02, 0, 0, 0, 1]),
+        return ['x', 'y', 'z', 'rx', 'ry', 'rz', 'scale'].map(k => MV.mixer.values['o2.' + k]); })()""", [0, 0, 0, 0, 0, 0, 1]),
     ("arrow keys nudge it, Shift+arrows in depth, [ ] roll; Tab goes through the objects showing", """(() => { document.activeElement.blur(); MV.clips.selectObject('o2');
         key('ArrowRight'); key('ArrowUp'); key('ArrowUp', {shiftKey: true}); key(']');
         const r = ['x', 'y', 'z', 'rz'].map(k => Math.round(MV.mixer.values['o2.' + k] * 1000) / 1000);
         key('Tab'); const a = MV.clips.selectedObject; key('Tab'); const b = MV.clips.selectedObject; MV.clips.resetTransform('o2');
-        return r.concat(a, b); })()""", [0.05, 0.05, -0.03, -5, "o1", "o2"]),
-    ("dragging empty space orbits the camera and changes the picture", FRAMES % """(() => { MV.clips.resetTransform('o1'); MV.mixer.setValue('o1.scale', 0.5); MV.clips.hide('o2'); MV.mixer.tick();
+        return r.concat(a, b); })()""", [0.05, 0.05, -0.05, -5, "o1", "o2"]),
+    ("dragging empty space orbits the camera and changes the picture (of a 3D layer)", FRAMES % """(() => { MV.layers.set3d('o1', true); MV.clips.resetTransform('o1'); MV.mixer.setValue('o1.scale', 0.5); MV.clips.hide('o2'); MV.mixer.tick();
         const a = rgbAt(900, 400); const r = document.getElementById('out').getBoundingClientRect(); const y = r.top + r.height * 0.05;
         sev('pointerdown', r.left + 20, y); sev('pointermove', r.left + 60, y); sev('pointermove', r.left + 160, y); sev('pointerup', r.left + 160, y); MV.mixer.tick();
         const v = MV.mixer.values; return [Math.round(v['cam.yaw']), Math.round(Math.hypot(v['cam.x'], v['cam.z']) * 1000) / 1000, a, rgbAt(900, 400)]; })()""",
@@ -972,11 +1084,15 @@ CLIP_CHECKS = [
         sev('wheel', x, y, {deltaY: -100}); const z = MV.mixer.values['cam.z']; MV.scene.resetCamera(); return [px < -0.1, z < 2.6, MV.mixer.values['cam.z'].toFixed(3)]; })()""",
      [True, True, "2.747"]),
     ("the map in the Transform card: drag the object's line to move it in X and Z", FRAMES % """(() => { MV.clips.show('o2'); MV.clips.selectObject('o2'); MV.mixer.openCard('o2', 'transform'); MV.mixer.tick(); MV.mixer.tick();
-        const c = document.querySelector('[data-target=o2] .map canvas'); const p = MV.scene.mapAt('o2', 0, 0.02);
+        const c = document.querySelector('[data-target=o2] .map canvas'); const p = MV.scene.mapAt('o2', 0, 0);
         const ev = (type, x, y) => { try { c.dispatchEvent(new PointerEvent(type, {clientX: x, clientY: y, pointerId: 3, bubbles: true})); } catch (e) {} };
         ev('pointerdown', p.x, p.y); ev('pointermove', p.x + 10, p.y - 10); ev('pointermove', p.x + 20, p.y - 20); ev('pointerup', p.x + 20, p.y - 20);
         const r = [MV.mixer.values['o2.x'] > 0.1, MV.mixer.values['o2.z'] < -0.1, Math.abs(MV.mixer.values['o2.y']) < 1e-6, c.width > 0]; MV.clips.resetTransform('o2'); return r; })()""",
      [True, True, True, True]),
+    ("  ...the map shows 3D layers only, 2D ones listed as flat", FRAMES % """(() => { MV.layers.set3d('o1', false); MV.mixer.tick(); MV.mixer.tick();
+        const t = document.querySelector('[data-target=o2] .mapflat').textContent; MV.layers.set3d('o2', false); MV.mixer.tick(); MV.mixer.tick();
+        return [t, document.querySelector('[data-target=o2] .mapflat').textContent]; })()""", ["Flat (2D, not on the map): 1", "Flat (2D, not on the map): 1, this one"]),
+] + LAYER_CHECKS + [
     ("every move is a slider: mappable, automatable, named", "[MV.params.target('o2.x').type, MV.arr.label('o2.ry'), MV.arr.label('o2.frame.width'), MV.arr.label('cam.fov'), !!document.querySelector('[data-learn=\"o2.z\"]')]",
      ["slider", "Object 2 Rotate Y", "Object 2 Frame Width", "Camera Field of view", True]),
     ("at most twelve objects show at once: the one shown longest ago hides, with a note", FRAMES % """(() => { const before = JSON.parse(JSON.stringify(MV.clips.pads.slice(0, 2)));
@@ -1055,6 +1171,10 @@ ARR_CHECKS = [
         MV.arr.load({blocks: [], lanes: {}}); const ok = MV.arr.openText(text, 'x.json');
         return [d.version, d.song, n > 0, ok, MV.arr.data.blocks.length === n, Object.keys(MV.arr.data.lanes).sort().join(), MV.arr.openText('nope', 'y')]; })()""",
      [1, "song.wav", True, True, True, "mix,o1.opacity,o2.frame.on", False]),
+    ("a layer breaks out into 3D at a point in the song: the 3D switch as a toggle lane", """(() => { MV.layers.set3d('o2', false);
+        MV.arr.load({blocks: [], lanes: {'o2.3d': [[0, 0], [5, 1]]}}); MV.audio.seek(2); MV.mixer.tick(); const a = MV.layers.is3d('o2');
+        MV.audio.seek(7); MV.mixer.tick(); const b = MV.layers.is3d('o2'); MV.audio.seek(1); MV.mixer.tick(); const c = MV.layers.is3d('o2');
+        return [a, b, c, MV.arr.value('o2.3d', 6)]; })()""", [False, True, False, 1]),
     # moving a block takes its object's automation with it; other lanes stay put
     ("a moved block takes its automation along", """(() => { MV.arr.load({blocks: [{obj: 'o1', start: 10, end: 14, clip: 'red.mp4', offset: 0, rate: 1, loop: true, in: 0, out: 2}],
         lanes: {'o1.opacity': [[0, 1], [10, 0.2], [12, 0.8], [13.9, 0.2], [14, 1]], 'o2.opacity': [[11, 0.4], [12, 0.6]], zoom: [[11, 1], [12, 1.05]]}});
@@ -1204,6 +1324,8 @@ window.btn = (label) => Array.from(document.querySelectorAll('.padcard button'))
 window.oid = (i) => MV.clips.pads[i] ? MV.clips.pads[i].obj : null;
 window.obj = (i) => MV.clips.objectAt(i);
 window.shownNow = (i) => MV.clips.shownIds().includes(oid(i));
+window.P_row = (id) => MV.params.rowParts(id).row;
+window.P_fire = (id) => MV.params.target(id).fire();
 window.hideAll = () => { for (const id of MV.clips.objectIds()) MV.clips.hide(id); };
 window.sev = (type, x, y, o, target) => { const t = target || document.getElementById('out'); o = Object.assign({clientX: x, clientY: y, bubbles: true, cancelable: true}, o);
   const e = type === 'wheel' ? new WheelEvent('wheel', o) : new PointerEvent(type, Object.assign({pointerId: 1, button: 0}, o)); try { t.dispatchEvent(e); } catch (err) {} };

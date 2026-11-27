@@ -691,7 +691,35 @@
     makeGroup(t, MV.colours.keyOf(id));
     const ids = (list) => list.map((k) => id + '.' + k);
 
-    const xf = plainCard(t, 'transform', 'Transform', ids(XFORM), ids(XFORM));
+    // Always on top, never folded: Blend and Opacity (docs/SCENE.md, "Layers").
+    const top = (t.topEl = el('div', 'otop'));
+    const brow = el('div', 'prow');
+    const bl = el('label', '', 'Blend');
+    const blend = (t.blendEl = el('select'));
+    blend.id = 'blend-' + id;
+    bl.htmlFor = blend.id;
+    blend.title = 'How this object is laid over what is under it';
+    MV.clips.blends.forEach((name, k) => blend.add(new Option(name, k)));
+    blend.value = P.opt(id + '.blend', 0);
+    blend.addEventListener('change', () => P.setOpt(id + '.blend', parseInt(blend.value, 10)));
+    brow.append(bl, blend);
+    top.append(brow, P.row(id + '.opacity'));
+    t.group.append(top);
+
+    const XF = XFORM.filter((k) => k !== 'opacity');
+    const xf = plainCard(t, 'transform', 'Transform', ids(XF), ids(XF));
+    // The 3D switch: off, the layer is flat on the picture and Z, Rotate X and
+    // Rotate Y wait (kept, not used).
+    const d3row = el('div', 'd3row');
+    const d3 = (t.d3El = el('button', 'btn sm', '3D'));
+    d3.title = 'Off: a 2D layer, flat on the picture, stacked by the Layers list, never moved by the camera. On: a 3D layer in the space, seen through the camera.';
+    d3.dataset.map = id + '.3d';
+    d3.addEventListener('click', () => P.target(id + '.3d').fire());
+    t.d3Note = el('span', 'hint', '2D layer: turn on 3D to use Z, Rotate X and Rotate Y');
+    d3row.append(d3, P.learnDot(id + '.3d', '3D on or off for ' + where(id)), t.d3Note);
+    xf.insertBefore(d3row, xf.children[1]);
+    for (const k of ['z', 'rx', 'ry']) { const r = P.rowParts(id + '.' + k); if (r) r.row.classList.add('d3only'); }
+    t.xfCard = xf;
     const tools = el('div', 'xtools');
     const reset = el('button', 'btn sm', 'Reset');
     reset.title = 'Put this object back in the middle, facing the camera, at scale 1 (double-click it on the picture does the same)';
@@ -702,7 +730,7 @@
     show.addEventListener('click', () => P.target(id + '.show').fire());
     t.showEl = show;
     tools.append(show, P.learnDot(id + '.show', 'show or hide ' + where(id)));
-    xf.insertBefore(tools, xf.children[1]);
+    xf.insertBefore(tools, xf.children[2]);
     xf.append(MV.scene.mapFor(id));
 
     const fr = plainCard(t, 'frame', 'Frame', ids(FRAME_ROWS), ids(FRAME_MAIN));
@@ -720,17 +748,6 @@
     fr.insertBefore(prow, fr.children[1]);
 
     const look = plainCard(t, 'look', 'Look', ids(LOOK_ROWS), ids(LOOK_MAIN));
-    const brow = el('div', 'prow');
-    const bl = el('label', '', 'Blend');
-    const blend = (t.blendEl = el('select'));
-    blend.id = 'blend-' + id;
-    bl.htmlFor = blend.id;
-    blend.title = 'How this object is laid over what is behind it';
-    MV.clips.blends.forEach((name, k) => blend.add(new Option(name, k)));
-    blend.value = P.opt(id + '.blend', 0);
-    blend.addEventListener('change', () => P.setOpt(id + '.blend', parseInt(blend.value, 10)));
-    brow.append(bl, blend);
-    look.insertBefore(brow, look.children[1]);
 
     t.group.append(xf, fr, look);
     addMenu(t);
@@ -798,6 +815,7 @@
     makeGroup(camT, 'mix');
     const cc = plainCard(camT, 'camera', 'Camera', MV.scene.camIds, MV.scene.camIds);
     cc.insertBefore(MV.scene.viewButtons(), cc.children[1]);
+    cc.insertBefore(el('p', 'hint camnote', 'The camera moves 3D layers only: 2D layers stay flat on the picture. Turn 3D on for a layer in the Layers list or its Transform card.'), cc.children[2]);
     camT.group.append(cc);
     unfold('cam', 'camera');
 
@@ -845,7 +863,7 @@
   function placeCard(id) {
     const t = id && targetOf(id);
     const card = MV.clips.card();
-    if (t) t.group.prepend(card);
+    if (t) t.group.insertBefore(card, t.topEl ? t.topEl.nextSibling : t.group.firstChild);
     else targetOf('obj').group.append(card);
   }
 
@@ -894,6 +912,9 @@
         if (t.showEl.textContent !== (shown ? 'Hide' : 'Show')) t.showEl.textContent = shown ? 'Hide' : 'Show';
         const b = String(P.opt(t.key + '.blend', 0));
         if (t.blendEl.value !== b) t.blendEl.value = b;
+        const on3 = MV.layers.is3d(t.key);
+        t.d3El.classList.toggle('on', on3);
+        t.xfCard.classList.toggle('flat', !on3);
       }
     }
     for (const k in tabEls) tabEls[k].classList.toggle('lit', lit[k]);
@@ -1021,6 +1042,7 @@
     if (id === 'scene.auto') return !!P.opt(id, false);
     if (/^o\d+\.show$/.test(id)) return MV.clips.visible(id.slice(0, -5));
     if (/^o\d+\.frame\.on$/.test(id)) return P.values[id] >= 0.5;
+    if (/^o\d+\.3d$/.test(id)) return MV.layers.is3d(id.slice(0, -3));
     if (id === 'arr.rec') return MV.arr.armed;
     if (id === 'rec.out') return MV.recorder.active;
     if (id === 'arr.follow') return MV.arr.following;
@@ -1267,6 +1289,13 @@
     { label: 'Follow arrangement', id: 'arr.follow' },
     { label: 'Autopilot', id: 'scene.auto' },
     { label: 'MIDI map mode', id: 'ui.map', keys: 'M' },
+    { label: 'Layer: bring to front', id: 'layer.front' },
+    { label: 'Layer: bring forward', id: 'layer.forward' },
+    { label: 'Layer: send backward', id: 'layer.backward' },
+    { label: 'Layer: send to back', id: 'layer.back' },
+    { label: 'Layer: 3D on / off', id: 'layer.3d' },
+    { label: 'Layers: all 2D', id: 'layer.all2d' },
+    { label: 'Layers: all 3D', id: 'layer.all3d' },
   ];
   function paletteItems() {
     const out = [];
@@ -1422,6 +1451,7 @@
       for (const s of state.objects) s.chain = chains[s.id] || [];
       state.chain = chains.mix;
       state.camera = MV.scene.camera();
+      state.order = MV.layers.order();
       state.beat = MV.tempo.beat();
       state.bps = MV.tempo.bpm / 60;
       // Effects that move by themselves (Wave, Strobe, VHS) run on song time while
@@ -1434,6 +1464,7 @@
       pictures++;
     }
     MV.scene.paint(); // the selection outline and handles over the picture (never in it)
+    MV.layers.paint();
 
     for (const b of BANDS) {
       const w = Math.round(lv[b.band] * 100) + '%';
@@ -1465,6 +1496,7 @@
     MV.clips.init({ fx, pads: $('pads'), preview: $('preview'), note: $('clipsNote'), running });
     MV.clips.onGrid = () => midiHost.onMaps(); // new rows' learn dots
     MV.scene.init({ fx, stage: $('stage'), canvas: $('out'), fullscreen });
+    MV.layers.init({ box: $('layers'), onBuilt: () => midiHost.onMaps() });
     // A pad (or a click on an object in the picture) opens the Object tab with the
     // pad's card on top; a click on empty space goes back to the Mix.
     MV.clips.onSelect = (pad, id) => {
@@ -1474,6 +1506,7 @@
     };
     // Objects come and go with their pads: their groups follow.
     MV.clips.onObjects = (what) => {
+      MV.layers.changed(what);
       if (what.added) addObjectTarget(what.added);
       if (what.removed) removeObjectTarget(what.removed);
       for (const t of TARGETS) if (t.obj) t.group.style.setProperty('--c', MV.colours.css(MV.colours.keyOf(t.obj)));
