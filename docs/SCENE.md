@@ -1,0 +1,122 @@
+# Scene model: clips as objects in 3D space
+
+Agreed with Dandy 2026-11-26. Replaces the four fixed channels.
+
+## What the user asked for
+
+- No channels: every clip plays in one video space.
+- **Slots**: each pad owns exactly one object. Pressing a hidden slot shows it, playing from its region start. Pressing a showing slot hides it. Shift-press restarts it without hiding.
+- **True 3D**: a perspective camera, objects as textured planes with position X/Y/Z, rotation X/Y/Z and scale. Depth decides what covers what.
+- **Frames**: pixel-art borders around objects, *generated* from the dither styles: the same patterns and pixel size as the Dither effect, so they look native.
+- **Record direct video out**: record the live output as you perform, separate from the arrangement export.
+- **An intuitive way to move objects in the space.**
+
+## Object (one per pad that has a clip)
+
+- **Stable id:** `o<k>`, allocated once (a monotonic counter saved with the pads) and stored on the pad as `p.obj`. It travels with the pad's contents on Sort A–Z.
+- **Param ids:** `o<k>.` + `x y z rx ry rz scale opacity` (sliders, MIDI-mappable, automatable).
+- **Look:**
+  - blend (choice)
+  - `fade` (show/hide transition time, 0–4 s)
+  - bright / contrast / sat / hue (the old clip-card controls)
+  - `speed`
+- **Frame:**
+  - `o<k>.frame.on`
+  - `frame.style` (choice: Solid, Bevel, Dither edge, Glow edge, Double)
+  - `frame.width` (in frame pixels)
+  - `frame.px` (pixel size; default = the mix Dither's pixel size)
+  - `frame.pat` (a dither pattern: built-in or loaded, as in Dither)
+  - `frame.hue` / `frame.light` (colour)
+  - `frame.shadow` (dithered drop shadow amount)
+- **Effect chain:** each object has its own chain, effects target key `o<k>` (generalise effects.js's `c\d` target regex to `c\d|o\d+`). New objects start with an empty chain, unlike the old channels' Feedback + Dither, so a fresh clip looks clean. "+ Add effect" works as now.
+- **Defaults:** the clip's aspect is kept. A new object appears at the centre, z = 0, scale 1, filling the frame height exactly with the default camera, so one clip alone looks like it does today. Each new object shown gets a small z offset (−0.02·n) so new ones land in front and nothing z-fights.
+- **Saving:** pads already save region, mode, after, loops and note. The object's sliders live in params (saved). Clearing a pad forgets its object's params, chain and lanes (with undo for lanes).
+
+## Rendering (fx.js)
+
+- **Per visible object:** video → adjust → object chain → **frame pass** → object texture (RGBA, premultiplied).
+  - The object buffer is sized to the clip's aspect, capped at about 960 px on the long side, to keep the GPU cost in check with many objects.
+  - Cap how many objects render at once, for example 12; the oldest beyond that are hidden with a status note.
+- **Frame pass:** extends the texture outward by `width` frame-pixels on a pixel grid of size `px`. Inside the border band it computes a style value (bevel: lit top-left / shadowed bottom-right; Dither edge: a gradient from the frame colour to transparent across the band; Glow edge: brightness falling off). It then quantises that value with the chosen dither pattern's threshold matrix (reuse dither.js's pattern textures), so the border is crisp pixel art with no smoothing. A shadow is a dithered dark copy offset down-right on the back.
+- **Composite:**
+  - Sort objects back to front by view-space depth (centre point).
+  - Draw each as a quad (two triangles, or a subdivided grid only if needed) with an MVP matrix into the mix buffer.
+  - Normal blend uses GL premultiplied alpha blending. The other blend modes (add, screen, multiply, difference, lighten, darken) use a ping-pong: copy the current composite, then draw the quad with a shader that reads the destination at gl_FragCoord. That costs one copy per non-normal object only.
+  - The background is black (later: a pattern or the old three-dots idle picture when nothing is shown).
+  - The mix chain then runs over the composite as now (Feedback on the mix gives 3D trails).
+- **Camera:** params `cam.x cam.y cam.z cam.yaw cam.pitch cam.roll cam.fov` (all mappable and automatable), plus orbit-around-target state. The default looks straight down −Z, positioned so a z = 0 plane of height 2 units exactly fills the frame at the default FOV (40°). Near/far planes are generous (0.05–100).
+- **Fades:** show and hide use the object's fade time as an opacity ramp (it can be a scale or "drop-in" later). Clip replacement on the same slot (Load…) cross-dissolves inside the object as the old fade code did.
+- **Picking:** CPU-side ray versus quad for every visible object, from the camera matrices, for clicks on the picture. The result is the nearest hit plus UV.
+
+## Moving objects (the "intuitive" part)
+
+On the picture (Perform and Arrange modes):
+
+- **Select:**
+  - Click an object to select it. It gets a thin outline in a selection colour, drawn as an overlay, never into the output, the Output window or recordings.
+  - Click empty space to deselect.
+  - Tab / Shift-Tab cycles through visible objects.
+- **Drag** moves the object in the plane facing the camera (screen X/Y), staying at its depth. It's the most natural.
+- **Depth:**
+  - Scroll wheel over the selected object pushes it away or pulls it closer (z along the camera's view axis).
+  - Shift-drag up/down also does depth.
+- **Rotate:**
+  - Alt-drag rotates like a trackball (horizontal → yaw / ry, vertical → pitch / rx).
+  - Alt-scroll does roll (rz).
+- **Scale:** corner handles on the selected object's outline (drawn in screen space at the projected corners); drag to scale uniformly.
+- **Snapping and keys:**
+  - Hold ⌘/Ctrl while dragging to snap to a grid of 0.25 units and 15°.
+  - Double-click an object to reset its transform.
+  - Arrow keys nudge X/Y, Shift+arrows nudge Z, [ ] roll.
+- **Camera:**
+  - Drag on empty space orbits the camera around the scene centre.
+  - Right-drag or two-finger-drag pans.
+  - Wheel on empty space dollies.
+  - A "Camera" reset button.
+  - A small view cube or "Front / Top / Side / Reset" buttons in a corner overlay.
+- **Overview map:** in the inspector's Object card, a small top-down **map** (X across, Z up the card) shows every visible object as a coloured line (its width = scale, angle = ry) and the camera as a wedge. Drag a line to move it in X/Z, drag its end to rotate. That makes depth easy without fighting perspective.
+- **Push 2:** with an object selected, the encoders over the screen are X, Y, Z, RX, RY, RZ, Scale, Opacity, and the Push screen shows those eight. The current encoder layout moves to a "Scene" page: upper buttons 7/8 switch pages. Pads are slots (Session layout, as now). Lights: a showing slot is bright in its object's colour; a hidden one with a clip is dim.
+- **All moves are param changes**, so MIDI-map, automation recording and pickup work for free. Arrangement recording writes them while armed.
+
+## Pads, scenes, inspector
+
+- **Pad modes, reinterpreted for slots:**
+  - Loop: shows and loops; another press hides.
+  - One-shot: shows, plays once, then hides (or holds the last frame; a pad option "End: hide / hold").
+  - Gate: shows while held, hides on release.
+  - Follow actions stay ("after N loops: show next pad (and hide this)…").
+- **Scene ▶** shows every slot in the row and hides slots showing from other rows (Live-like); a modifier adds without hiding.
+- **Stop all** hides everything.
+- **Gone:** the 4 channel strips, the crossfader, Bypass and Solo. Layer order is gone too, since depth replaces it.
+- **The inspector's tabs** become **Mix · Object · Camera**:
+  - Mix: the mix chain and Output.
+  - Object: the selected object, holding the Pad card (region handles etc.), a Transform card (X Y Z RX RY RZ Scale Opacity plus the map), a Frame card, a Look card (blend, fade, colour, speed) and then its effect chain.
+  - Camera: the camera sliders and view buttons.
+- **The breadcrumb** reads "Object 3 · clipname.mp4 › Frame".
+- **Colours:** each object gets a colour from colours.js by slot (cycled), used on its pad, its outline, its map line and its arrangement track.
+
+## Arrangement
+
+- **Tracks:** one per object that has blocks, or is visible, or was ever recorded, in pad order, named "<pad number> · clip name" with the object colour.
+- **Blocks** (they keep `{ ch→obj, start, end, clip, offset, rate, loop, in, out }`, with `obj` replacing `ch`) = when the object is shown and what its clip does. Gaps are hidden.
+- **Lanes:** `o<k>.*` and `cam.*` are lanes as now. A dragged block takes its object's lanes along, as it takes channel lanes now.
+- **Drag to timeline** (built earlier): dropping a pad on a track or on empty space below the tracks puts its block on that pad's object track (creating the track).
+- **Migration:** arrangements and saved state from the channel version load best-effort. Old `ch` blocks go to the object of the first pad holding that clip; old `cN.*` lanes are dropped with a status note. Saved pads get objects allocated.
+
+## Record output
+
+- A **● Rec out** button in the top bar (and key Shift-R, palette "Record output", MIDI-learnable) records the main canvas live via MediaRecorder at 60 fps (reuse export.js's type list and download code), until pressed again.
+- **Audio:** a Setup choice:
+  - Song file (as export does), the default when a song is loaded.
+  - An audio input device (getUserMedia with a deviceId list), for recording Live's output through BlackHole / an interface loopback.
+  - None.
+- **While recording:** a red blinking light with the elapsed time. The selection outline and handles are never in the canvas (they're DOM/SVG overlays or a separate canvas), so recordings are clean.
+- **Output:** files named `<song or "mixer">_live_<yyyy-mm-dd_hh-mm>.mp4`.
+
+## Order of work
+
+1. Record output (small, independent).
+2. Object model + 3D compositor + frames, replacing channels (fx.js, clips.js, effects.js targets, params).
+3. Moving objects: picture interaction, overlay, Object/Camera inspector, map.
+4. Arrangement on objects + migration; Push/MIDI pages.
+5. README and tests throughout: smoke tests must pass with no page errors at every step.

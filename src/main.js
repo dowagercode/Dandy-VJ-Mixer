@@ -1,5 +1,5 @@
 // Mixer page: layout modes, the inspector, transport, audio reactivity and MIDI,
-// wired to the render graph, the clip players and the arrangement.
+// wired to the render graph, the clip slots, the scene and the arrangement.
 (function () {
   const MV = window.MV;
   const P = MV.params;
@@ -15,7 +15,12 @@
   const FX = MV.effects;
   const TYPES = FX.TYPES;
   const FB = TYPES.feedback.params;
-  const CLIP_ROWS = ['speed', 'bright', 'contrast', 'sat', 'hue'];
+  // An object's cards (clips.js defines the sliders): Transform, Frame, Look.
+  const XFORM = MV.clips.xform;
+  const FRAME_ROWS = MV.clips.frameIds;
+  const FRAME_MAIN = ['frame.style', 'frame.width', 'frame.hue', 'frame.shadow'];
+  const LOOK_ROWS = MV.clips.look;
+  const LOOK_MAIN = ['fade', 'bright', 'contrast'];
   // How many pictures a second reach the screen. 60 is smooth; lower is a choppy,
   // stop-motion look and less work for the computer.
   const FPS = { id: 'out.fps', label: 'Frame rate', min: 1, max: 60, def: 60, fmt: (v) => Math.round(v) + ' fps' };
@@ -46,10 +51,11 @@
     return !!TYPES[a.type] && TYPES[a.type].params.some((p) => p.id === a.param);
   }
 
-  // What the inspector can show: the whole mix, or one clip. Each has its own
-  // chain of effects (src/effects.js), each effect a card.
-  const TARGETS = [{ key: 'mix', tab: 'Mix' }];
-  for (let n = 1; n <= MV.clips.count; n++) TARGETS.push({ key: 'c' + n, tab: String(n), clip: n - 1 });
+  // What the inspector can show: the whole mix, the camera, or one object (a
+  // group of its own per object, all under the Object tab; 'obj' is that tab with
+  // no object selected). The mix and each object have their own chain of effects
+  // (src/effects.js), each effect a card.
+  const TARGETS = [{ key: 'mix' }, { key: 'cam' }, { key: 'obj' }];
   const targetOf = (key) => TARGETS.find((t) => t.key === key);
 
   const STEP = 1 / 60;
@@ -302,9 +308,7 @@
   // behind 'more'. The others fold to a line with their name, On and a few values.
   // Saved per tab as opt 'ui.open.<tab>': an effect's uid, 'clip' or 'output'.
   const openCard = {};
-  const CLIP_MAIN = ['speed', 'bright', 'contrast'];
-
-  function where(target) { return target === 'mix' ? 'the whole mix' : 'layer ' + target.slice(1); }
+  function where(target) { return target === 'mix' ? 'the whole mix' : target === 'cam' ? 'the camera' : 'object ' + target.slice(1); }
 
   function selectCard(target, uid) {
     selCard = target && uid ? { target, uid } : null;
@@ -383,16 +387,9 @@
     on.title = inst.name + ' on ' + where(t.key);
     inst.sumEl = el('span', 'fxsum');
     head.append(grip, name, on);
-    const legacyClipFeedback = t.clip != null && inst.ids.on === t.key + '.fx';
     if (inst.ids.on === 'fx.master') on.id = 'fxMaster';
-    if (legacyClipFeedback) {
-      // The channel strip owns this switch's learn dot; this is the same switch.
-      on.addEventListener('click', () => { const x = P.target(inst.ids.on); if (x) x.fire(); });
-      on.dataset.map = inst.ids.on;
-    } else {
-      on.addEventListener('click', () => FX.toggle(inst));
-      head.append(P.learnDot(inst.ids.on, inst.name.toLowerCase() + ' on ' + where(t.key)));
-    }
+    on.addEventListener('click', () => FX.toggle(inst));
+    head.append(P.learnDot(inst.ids.on, inst.name.toLowerCase() + ' on ' + where(t.key)));
     head.append(inst.sumEl);
     const move = (d) => {
       const c = FX.chain(t.key);
@@ -506,13 +503,13 @@
 
   // A chain changed (src/effects.js): cards, patterns, lanes and dots follow.
   function chainChanged(key, what) {
-    const t = targetOf(key);
-    if (!t || !t.group) return;
     if (what.removed) {
       if (what.removed.card) what.removed.card.remove();
       fx.forget(what.removed.key);
       if (selCard && selCard.target === key && selCard.uid === what.removed.uid) selectCard(null);
     }
+    const t = targetOf(key);
+    if (!t || !t.group) return;
     placeCards(t);
     if (what.added && TYPES[what.added.type].pattern) {
       fillPatternMenu(what.added);
@@ -559,6 +556,7 @@
       fillPatternMenu(inst);
       setPattern(inst, P.opt(inst.ids.pat, MV.dither.fallback));
     }
+    for (const t of TARGETS) if (t.obj) fillFramePattern(t);
     listPatterns();
   }
 
@@ -594,7 +592,7 @@
   }
 
   // Audio bands. Setup has each band's setting menu and level meter; Perform has
-  // the amounts under the channel strips, each with a small meter and its aim.
+  // the amounts under the pad grid, each with a small meter and its aim.
   function buildBands() {
     for (const b of BANDS) {
       const strip = el('div', 'band');
@@ -646,61 +644,182 @@
     }
   }
 
+  // The tab buttons: Mix, Object (the selected object's group), Camera.
+  const TABS = [
+    { key: 'mix', label: 'Mix', title: 'Effects on the whole picture, and Output' },
+    { key: 'obj', label: 'Object', title: 'The selected object: its pad, where it is in the space, its frame, its look and its effects. Click an object in the picture or a pad to select it.' },
+    { key: 'cam', label: 'Camera', title: 'The camera that looks at the scene, and the view buttons' },
+  ];
+  const tabEls = {};
+
+  function tabOf(key) { return key === 'mix' || key === 'cam' ? key : 'obj'; }
+
+  // A group (the cards under the tabs) for a target, with its chain's Add effect menu.
+  function makeGroup(t, colourKey) {
+    const group = (t.group = el('div', 'group'));
+    group.hidden = true;
+    group.dataset.target = t.key;
+    group.style.setProperty('--c', MV.colours.css(colourKey)); // the selected card's edge
+    $('groups').append(group);
+    return group;
+  }
+
+  function addMenu(t) {
+    const add = (t.addEl = el('div', 'addfx'));
+    const menu = el('select');
+    menu.setAttribute('aria-label', 'Add an effect to ' + where(t.key));
+    menu.title = 'Add an effect at the end of the chain. The same effect can be added more than once.';
+    menu.add(new Option('+ Add effect', ''));
+    for (const type of FX.MENU) menu.add(new Option(TYPES[type].name, type));
+    menu.addEventListener('change', () => {
+      const type = menu.value;
+      menu.value = '';
+      if (type) addEffect(t.key, type);
+    });
+    add.append(menu);
+    t.group.append(add);
+    wireDrop(t);
+  }
+
+  // An object's cards: Transform (with the top-down map), Frame, Look, then its
+  // effect chain. The pad card goes on top while its pad is selected.
+  function addObjectTarget(id) {
+    if (targetOf(id)) return;
+    const t = { key: id, obj: id };
+    TARGETS.push(t);
+    makeGroup(t, MV.colours.keyOf(id));
+    const ids = (list) => list.map((k) => id + '.' + k);
+
+    const xf = plainCard(t, 'transform', 'Transform', ids(XFORM), ids(XFORM));
+    const tools = el('div', 'xtools');
+    const reset = el('button', 'btn sm', 'Reset');
+    reset.title = 'Put this object back in the middle, facing the camera, at scale 1 (double-click it on the picture does the same)';
+    reset.addEventListener('click', () => P.target(id + '.reset').fire());
+    tools.append(reset, P.learnDot(id + '.reset', 'reset ' + where(id)));
+    const show = el('button', 'btn sm', 'Show');
+    show.title = 'Show or hide this object (as its pad does)';
+    show.addEventListener('click', () => P.target(id + '.show').fire());
+    t.showEl = show;
+    tools.append(show, P.learnDot(id + '.show', 'show or hide ' + where(id)));
+    xf.insertBefore(tools, xf.children[1]);
+    xf.append(MV.scene.mapFor(id));
+
+    const fr = plainCard(t, 'frame', 'Frame', ids(FRAME_ROWS), ids(FRAME_MAIN));
+    const on = (t.frameOn = el('button', 'btn sm', 'On'));
+    on.title = 'Switch this object\'s frame on or off';
+    on.addEventListener('click', () => P.set(id + '.frame.on', P.values[id + '.frame.on'] >= 0.5 ? 0 : 1));
+    on.dataset.map = id + '.frame.on';
+    fr.querySelector('.fxhead').insertBefore(on, fr.querySelector('.fxhead .fxsum'));
+    const prow = el('div', 'patrow');
+    const pick = (t.patEl = el('select'));
+    pick.setAttribute('aria-label', 'Frame pattern for ' + where(id));
+    pick.title = 'The dither pattern the frame\'s pixels are drawn with';
+    pick.addEventListener('change', () => setFramePattern(t, pick.value));
+    prow.append(pick);
+    fr.insertBefore(prow, fr.children[1]);
+
+    const look = plainCard(t, 'look', 'Look', ids(LOOK_ROWS), ids(LOOK_MAIN));
+    const brow = el('div', 'prow');
+    const bl = el('label', '', 'Blend');
+    const blend = (t.blendEl = el('select'));
+    blend.id = 'blend-' + id;
+    bl.htmlFor = blend.id;
+    blend.title = 'How this object is laid over what is behind it';
+    MV.clips.blends.forEach((name, k) => blend.add(new Option(name, k)));
+    blend.value = P.opt(id + '.blend', 0);
+    blend.addEventListener('change', () => P.setOpt(id + '.blend', parseInt(blend.value, 10)));
+    brow.append(bl, blend);
+    look.insertBefore(brow, look.children[1]);
+
+    t.group.append(xf, fr, look);
+    addMenu(t);
+    placeCards(t);
+    fillFramePattern(t);
+    unfold(t.key, P.opt('ui.open.' + t.key, 'transform'));
+    markDriven();
+  }
+
+  function removeObjectTarget(id) {
+    const t = targetOf(id);
+    if (!t) return;
+    if (MV.clips.card().parentElement === t.group) $('groups').append(MV.clips.card());
+    t.group.remove();
+    TARGETS.splice(TARGETS.indexOf(t), 1);
+    P.dropOpt('ui.open.' + id);
+    if (selected === id) select('obj');
+  }
+
+  function fillFramePattern(t) {
+    const pick = t.patEl;
+    pick.textContent = '';
+    const all = MV.dither.list();
+    for (const [title, user] of [['Built in', false], ['Loaded', true]]) {
+      const items = all.filter((p) => p.user === user);
+      if (!items.length) continue;
+      const g = document.createElement('optgroup');
+      g.label = title;
+      for (const p of items) g.append(new Option(p.label, p.name));
+      pick.append(g);
+    }
+    setFramePattern(t, P.opt(t.key + '.frame.pat', P.opt('dither.pat', MV.dither.fallback)));
+  }
+
+  function setFramePattern(t, name) {
+    const pat = MV.dither.get(name) || MV.dither.get(MV.dither.fallback);
+    P.setOpt(t.key + '.frame.pat', pat.name);
+    t.patEl.value = pat.name;
+    fx.setPattern(t.key + ':frame', pat);
+  }
+
   function buildInspector() {
     for (const b of BANDS) P.define(b.spec);
     P.define(FPS);
 
-    for (const t of TARGETS) {
-      const tab = el('button', 'btn sm', t.tab);
-      tab.style.setProperty('--c', MV.colours.css(MV.colours.keyOf(t.key))); // its colour chip (colours.js)
-      tab.title = t.key === 'mix' ? 'Effects on the whole mix' : 'Layer ' + t.tab + ': its clip\'s speed and colour, and its effects';
-      tab.addEventListener('click', () => select(t.key));
+    for (const tb of TABS) {
+      const tab = el('button', 'btn sm', tb.label);
+      tab.dataset.tab = tb.key;
+      tab.style.setProperty('--c', MV.colours.css('mix'));
+      tab.title = tb.title;
+      tab.addEventListener('click', () => select(tb.key === 'obj' ? (MV.clips.selectedObject || 'obj') : tb.key));
       $('targets').append(tab);
-      t.tabEl = tab;
-
-      const group = (t.group = el('div', 'group'));
-      group.hidden = true;
-      group.style.setProperty('--c', tab.style.getPropertyValue('--c')); // the selected card's edge
-
-      // A clip's tab: its pad card (placed later), then the clip's own controls,
-      // then its effects. The mix tab starts with its effects and ends with Output.
-      if (t.clip != null) {
-        group.append(plainCard(t, 'clip', 'Clip', CLIP_ROWS.map((k) => t.key + '.' + k), CLIP_MAIN.map((k) => t.key + '.' + k)));
-      }
-
-      // The chain's cards go before the Add effect menu.
-      const add = (t.addEl = el('div', 'addfx'));
-      const menu = el('select');
-      menu.setAttribute('aria-label', 'Add an effect to ' + where(t.key));
-      menu.title = 'Add an effect at the end of the chain. The same effect can be added more than once.';
-      menu.add(new Option('+ Add effect', ''));
-      for (const type of FX.MENU) menu.add(new Option(TYPES[type].name, type));
-      menu.addEventListener('change', () => {
-        const type = menu.value;
-        menu.value = '';
-        if (type) addEffect(t.key, type);
-      });
-      add.append(menu);
-      group.append(add);
-      wireDrop(t);
-
-      if (t.key === 'mix') group.append(plainCard(t, 'output', 'Output', [FPS.id], [FPS.id]));
-      $('groups').append(group);
-      placeCards(t);
-      unfold(t.key, P.opt('ui.open.' + t.key, null));
+      tabEls[tb.key] = tab;
     }
+
+    // The mix: its effects, then Output. The camera: its sliders and the view buttons.
+    const mixT = targetOf('mix');
+    makeGroup(mixT, 'mix');
+    addMenu(mixT);
+    mixT.group.append(plainCard(mixT, 'output', 'Output', [FPS.id], [FPS.id]));
+    placeCards(mixT);
+    unfold('mix', P.opt('ui.open.mix', null));
+
+    const camT = targetOf('cam');
+    makeGroup(camT, 'mix');
+    const cc = plainCard(camT, 'camera', 'Camera', MV.scene.camIds, MV.scene.camIds);
+    cc.insertBefore(MV.scene.viewButtons(), cc.children[1]);
+    camT.group.append(cc);
+    unfold('cam', 'camera');
+
+    // With no object selected the Object tab says how to get one.
+    const noneT = targetOf('obj');
+    makeGroup(noneT, 'mix');
+    noneT.group.append(el('p', 'hint', 'No object selected. Click an object in the picture, or a pad, to see its settings here.'));
+
+    for (const id of MV.clips.objectIds()) addObjectTarget(id);
     FX.onChange(chainChanged);
 
     fillPatterns();
-    placeCard(MV.clips.padChannel(MV.clips.selectedPad));
+    placeCard(MV.clips.selectedObject);
     buildBands();
     markDriven();
 
     $('reset').addEventListener('click', () => {
       const t = targetOf(selected);
+      if (!t) return;
       for (const inst of FX.chain(t.key)) FX.reset(t.key, inst.uid);
-      if (t.clip != null) for (const k of CLIP_ROWS) P.reset(t.key + '.' + k);
-      else P.reset(FPS.id);
+      if (t.obj) for (const k of XFORM.concat(LOOK_ROWS, FRAME_ROWS)) { if (P.specs[t.key + '.' + k]) P.reset(t.key + '.' + k); }
+      else if (t.key === 'cam') MV.scene.resetCamera();
+      else if (t.key === 'mix') P.reset(FPS.id);
     });
 
     // A click anywhere but on an effect card lets the selected card go (it stays open).
@@ -709,7 +828,7 @@
     }, true);
 
     const was = P.opt('ui.selected', 'mix');
-    select(targetOf(was) ? was : 'mix');
+    select(targetOf(was) ? was : tabOf(was) === 'obj' ? (MV.clips.selectedObject || 'obj') : 'mix');
   }
 
   // Add an effect at the end of a tab's chain, open and select it.
@@ -721,56 +840,67 @@
     return inst;
   }
 
-  // The selected pad's card sits at the top of its channel's tab.
-  function placeCard(ch) {
-    TARGETS[ch + 1].group.prepend(MV.clips.card());
+  // The selected pad's card sits at the top of its object's group.
+  function placeCard(id) {
+    const t = id && targetOf(id);
+    const card = MV.clips.card();
+    if (t) t.group.prepend(card);
+    else targetOf('obj').group.append(card);
   }
 
   function select(key) {
+    if (!targetOf(key)) key = tabOf(key) === 'obj' ? 'obj' : 'mix';
     if (key !== selected && selCard) selectCard(null);
     selected = key;
     P.setOpt('ui.selected', key);
-    for (const t of TARGETS) {
-      t.group.hidden = t.key !== key;
-      t.tabEl.classList.toggle('on', t.key === key);
-      if (t.clip != null) MV.clips.channel(t.clip).ui.strip.classList.toggle('selected', t.key === key);
-    }
+    for (const t of TARGETS) t.group.hidden = t.key !== key;
+    for (const k in tabEls) tabEls[k].classList.toggle('on', tabOf(key) === k);
+    const t = targetOf(key);
+    tabEls.obj.style.setProperty('--c', MV.colours.css(t.obj ? MV.colours.keyOf(t.obj) : 'mix'));
     paintCrumb();
   }
 
-  // The breadcrumb over the cards: the tab (with its colour chip) › the open card,
-  // and the clip's file name.
+  // The breadcrumb over the cards: the tab (with its colour chip, "Object 3 ·
+  // clip.mp4" for an object) › the open card.
   function paintCrumb() {
     const t = targetOf(selected);
     if (!t || !t.group) return;
-    $('crumb').style.setProperty('--c', MV.colours.css(MV.colours.keyOf(t.key)));
-    const name = t.clip == null ? 'Mix' : 'Layer ' + t.tab;
-    if ($('targetName').textContent !== name) $('targetName').textContent = name;
+    $('crumb').style.setProperty('--c', MV.colours.css(t.obj ? MV.colours.keyOf(t.obj) : 'mix'));
+    const name = t.obj ? MV.clips.objectName(t.obj) : t.key === 'cam' ? 'Camera' : t.key === 'obj' ? 'Object' : 'Mix';
+    if ($('targetName').textContent !== name) { $('targetName').textContent = name; $('targetName').title = name; }
     const c = t.group.querySelector(':scope > .fxcard.open .fxhead b');
     const card = c ? c.textContent : '';
     if ($('crumbCard').textContent !== card) $('crumbCard').textContent = card;
-    const clip = t.clip == null ? '' : MV.clips.channel(t.clip).name || 'empty';
-    if ($('crumbClip').textContent !== clip) { $('crumbClip').textContent = clip; $('crumbClip').title = clip; }
+    if ($('crumbClip').textContent !== '') $('crumbClip').textContent = '';
   }
 
-  // The parts of the inspector that follow things changed elsewhere (a channel
-  // strip's Feedback button, a MIDI pad, automation). Cheap enough to do every
-  // frame; the folded cards' values only a few times a second.
+  // The parts of the inspector that follow things changed elsewhere (a MIDI pad,
+  // automation, the picture's handles). Cheap enough to do every frame; the folded
+  // cards' values only a few times a second.
   let sumAt = 0;
   function paintInspector(now) {
+    const lit = { mix: false, obj: false, cam: false };
     for (const t of TARGETS) {
-      let lit = false;
       for (const inst of FX.chain(t.key)) {
         const on = FX.isOn(inst);
         inst.onEl.classList.toggle('on', on);
-        lit = lit || on;
+        if (on && (t.key === 'mix' || t.key === selected)) lit[tabOf(t.key)] = true;
       }
-      t.tabEl.classList.toggle('lit', lit);
+      if (t.obj && t.key === selected) {
+        t.frameOn.classList.toggle('on', P.values[t.key + '.frame.on'] >= 0.5);
+        const shown = MV.clips.visible(t.key);
+        t.showEl.classList.toggle('on', shown);
+        if (t.showEl.textContent !== (shown ? 'Hide' : 'Show')) t.showEl.textContent = shown ? 'Hide' : 'Show';
+        const b = String(P.opt(t.key + '.blend', 0));
+        if (t.blendEl.value !== b) t.blendEl.value = b;
+      }
     }
+    for (const k in tabEls) tabEls[k].classList.toggle('lit', lit[k]);
     paintCrumb();
     if (now - sumAt < 200) return;
     sumAt = now;
     const t = targetOf(selected);
+    if (!t) return;
     const put = (e, text) => { if (e.textContent !== text) e.textContent = text; };
     for (const inst of FX.chain(t.key)) if (!inst.card.classList.contains('open')) put(inst.sumEl, summary(inst.mainIds));
     for (const x of t.plain || []) if (!x.card.classList.contains('open')) put(x.sum, summary(x.ids));
@@ -887,9 +1017,9 @@
   function switchState(id) {
     const def = FX.switchDefault(id); // an effect's On switch, in a chain right now
     if (def != null) return !!P.opt(id, def);
-    if (/^c\d\.(bypass|solo)$/.test(id)) return !!P.opt(id, false);
     if (id === 'scene.auto') return !!P.opt(id, false);
-    if (/^c\d\.loop$/.test(id)) return !!P.opt(id, true);
+    if (/^o\d+\.show$/.test(id)) return MV.clips.visible(id.slice(0, -5));
+    if (/^o\d+\.frame\.on$/.test(id)) return P.values[id] >= 0.5;
     if (id === 'arr.rec') return MV.arr.armed;
     if (id === 'arr.follow') return MV.arr.following;
     if (id === 'play') return playing();
@@ -1154,9 +1284,14 @@
     [['stage', 'Stage', '1'], ['perform', 'Perform', '2'], ['arrange', 'Arrange', '3'], ['setup', 'Setup', '4']]
       .forEach(([m, name, k]) => push({ label: 'Mode: ' + name, kind: 'action', keys: k, run: () => setMode(m) }));
     const tab = targetOf(selected);
-    for (const type of FX.MENU) {
-      push({ label: 'Add effect: ' + TYPES[type].name + ' to ' + (tab.clip == null ? 'Mix' : 'Layer ' + tab.tab), kind: 'action',
-        run: () => { if (mode === 'setup' || mode === 'stage') setMode('perform'); if (!panes().inspector) togglePane('inspector', true); addEffect(selected, type); } });
+    if (tab && (tab.key === 'mix' || tab.obj)) {
+      for (const type of FX.MENU) {
+        push({ label: 'Add effect: ' + TYPES[type].name + ' to ' + (tab.obj ? 'Object ' + tab.obj.slice(1) : 'Mix'), kind: 'action',
+          run: () => { if (mode === 'setup' || mode === 'stage') setMode('perform'); if (!panes().inspector) togglePane('inspector', true); addEffect(selected, type); } });
+      }
+    }
+    for (const [v, name] of [['front', 'Front'], ['top', 'Top'], ['side', 'Side'], ['reset', 'Reset']]) {
+      push({ label: 'Camera: ' + name + ' view', kind: 'action', run: () => MV.scene.view(v) });
     }
     for (const id of Object.keys(P.specs)) if (P.rowParts(id)) push({ label: MV.arr.label(id), id, kind: 'slider' });
     for (const dot of document.querySelectorAll('.learn')) {
@@ -1196,7 +1331,7 @@
   let due = 0;       // time since the last picture was made
   let pictures = 0;  // pictures made so far
   const MAX_PASSES = 6;
-  const state = { channels: null, chain: [], order: null };
+  const state = { objects: null, chain: [], camera: null };
 
   // The chain of a target as fx.frame() wants it: [{ key, type, on, p }], with
   // each instance's settings as the sliders have them plus whatever the audio
@@ -1262,7 +1397,8 @@
     MV.clips.tick();
 
     const lv = MV.audio.bands(dt);
-    const chains = TARGETS.map((t) => liveChain(t.key, lv));
+    const chains = {};
+    for (const t of TARGETS) chains[t.key] = liveChain(t.key, lv);
 
     // Frame rate: below 60 a new picture is made only when one is due; in between
     // the last one stays on screen. Feedback passes that came due meanwhile are run
@@ -1278,10 +1414,10 @@
         n++;
       }
       if (n === MAX_PASSES) acc = 0; // fell behind (slow rate or hidden tab); don't try to catch up
-      state.channels = MV.clips.state();
-      for (let i = 0; i < state.channels.length; i++) state.channels[i].chain = chains[i + 1];
-      state.chain = chains[0];
-      state.order = MV.clips.order();
+      state.objects = MV.clips.state();
+      for (const s of state.objects) s.chain = chains[s.id] || [];
+      state.chain = chains.mix;
+      state.camera = MV.scene.camera();
       state.beat = MV.tempo.beat();
       state.bps = MV.tempo.bpm / 60;
       // Effects that move by themselves (Wave, Strobe, VHS) run on song time while
@@ -1293,6 +1429,7 @@
       MV.push2.grab(outCanvas); // the Push screen's copy, only while it wants one
       pictures++;
     }
+    MV.scene.paint(); // the selection outline and handles over the picture (never in it)
 
     for (const b of BANDS) {
       const w = Math.round(lv[b.band] * 100) + '%';
@@ -1321,13 +1458,22 @@
     FX.init(); // the effect chains and their sliders, before anything shows them
     MV.tempo.init({ box: $('tempo'), setup: $('tempoSetup') });
     MV.link.init({ light: $('liveLight'), box: $('linkSetup') });
-    MV.clips.init({ fx, pads: $('pads'), chans: $('chans'), preview: $('preview'), xfade: $('xfade'), running });
+    MV.clips.init({ fx, pads: $('pads'), preview: $('preview'), note: $('clipsNote'), running });
     MV.clips.onGrid = () => midiHost.onMaps(); // new rows' learn dots
-    // A pad opens its channel's tab with the pad's card on top; a channel strip just the tab.
-    MV.clips.onSelect = (ch, pad) => {
-      if (pad != null) placeCard(ch);
-      select('c' + (ch + 1));
+    MV.scene.init({ fx, stage: $('stage'), canvas: $('out'), fullscreen });
+    // A pad (or a click on an object in the picture) opens the Object tab with the
+    // pad's card on top; a click on empty space goes back to the Mix.
+    MV.clips.onSelect = (pad, id) => {
+      placeCard(id);
+      select(id || 'mix');
       midiHost.onMaps();
+    };
+    // Objects come and go with their pads: their groups follow.
+    MV.clips.onObjects = (what) => {
+      if (what.added) addObjectTarget(what.added);
+      if (what.removed) removeObjectTarget(what.removed);
+      for (const t of TARGETS) if (t.obj) t.group.style.setProperty('--c', MV.colours.css(MV.colours.keyOf(t.obj)));
+      if (what.added || what.removed) { midiHost.onMaps(); MV.arr.refresh(); }
     };
     buildInspector();
     MV.arr.init({ root: $('arrange'), repaint: () => MV.clips.repaint() });
@@ -1347,27 +1493,24 @@
     $('patFile').addEventListener('change', (e) => { loadPatterns(Array.from(e.target.files)); e.target.value = ''; });
 
     const stage = $('stage');
-    // Files dropped on the page. Effect cards and channel strips being dragged to a
+    // Files dropped on the page. Effect cards being dragged to a
     // new place are not files and are left to their own handlers.
-    const ours = (e) => dragging || MV.clips.dragging || !(e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files'));
+    const ours = (e) => dragging || !(e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files'));
+
     window.addEventListener('dragover', (e) => { e.preventDefault(); if (!ours(e)) stage.classList.add('over'); });
     window.addEventListener('dragleave', () => stage.classList.remove('over'));
     window.addEventListener('drop', (e) => {
       e.preventDefault();
       if (ours(e)) { stage.classList.remove('over'); return; }
       stage.classList.remove('over');
-      // Dropped on a pad: that pad gets the (first) video. On a layer's header or
-      // strip: the empty pads down that layer's column.
+      // Dropped on a pad: that pad gets the (first) video.
       const pad = e.target.closest && e.target.closest('.pad');
-      const chan = e.target.closest && e.target.closest('.chan, .lhead');
-      const at = pad ? { pad: parseInt(pad.dataset.pad, 10) } : chan ? { ch: parseInt(chan.dataset.ch, 10) } : null;
+      const at = pad ? { pad: parseInt(pad.dataset.pad, 10) } : null;
       takeFiles(Array.from(e.dataTransfer.files), at);
     });
 
     $('clear').addEventListener('click', () => fx.clear());
     $('full').addEventListener('click', fullscreen);
-    stage.addEventListener('dblclick', fullscreen);
-    stage.addEventListener('click', () => select('mix'));
 
     // Delete or Backspace with an effect card selected resets that effect's
     // sliders. This listens first (capture), so the arrangement does not also
