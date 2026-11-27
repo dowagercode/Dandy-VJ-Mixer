@@ -425,6 +425,7 @@
     if (!o.shown) setVis(o, true, opts && opts.cut);
     capShown(o);
     touch(o);
+    if (MV.mod) MV.mod.trigger('pad', o.id); // LFOs set to restart on a pad
   }
 
   function hideObj(o, cut) {
@@ -606,6 +607,7 @@
     if (!add) for (const o of objects.values()) if (o.shown && !mine.has(o.id)) hideObj(o);
     launched = r;
     paintScenes();
+    if (MV.mod) MV.mod.trigger('scene', r);
   }
 
   // The next row with anything on it after row `from`, going round to the top.

@@ -11,6 +11,14 @@
 //   target(id)                                 what MIDI drives: slider or button
 //   firedAt(id)                                when a button last fired through target(), for its light
 //   buttonIds()                                every declared button (the command palette lists them)
+//
+// Base and effective values. base[id] is the slider's own value: what a hand, MIDI,
+// automation and recording move, what is saved. values[id] is what the picture,
+// the Push screen and the readouts use: the base plus whatever modulation (LFOs,
+// macros, the audio bands; src/mod.js) adds this frame. With nothing modulating an
+// id the two are the same. mod.js writes values[] once a frame through modulate();
+// it never writes base. A slider owned by a macro is locked: set() leaves it alone
+// and it follows its macro.
 (function () {
   const MV = (window.MV = window.MV || {});
   const LS = 'mv.mixer.v1';
@@ -23,6 +31,9 @@
 
   const specs = {};
   const values = {};
+  const base = {};
+  const modded = {};  // id -> true while modulation moves values[id] away from base
+  let version = 0;    // goes up as sliders are defined and forgotten (mod.js caches by it)
   const rows = {};
   const buttons = {};
   const fired = {};
@@ -33,7 +44,7 @@
   function saveSoon() {
     clearTimeout(saveTimer);
     saveTimer = setTimeout(() => {
-      try { localStorage.setItem(LS, JSON.stringify({ values, opts })); } catch (e) { /* private window */ }
+      try { localStorage.setItem(LS, JSON.stringify({ values: base, opts })); } catch (e) { /* private window */ }
     }, 300);
   }
 
@@ -64,18 +75,42 @@
   // controller) moving it, which the arrangement may want to record.
   function apply(id, v) {
     const p = specs[id];
-    values[id] = clamp(v, p.min, p.max);
-    const row = rows[id];
-    if (row) {
-      row.range.value = norm(id, values[id]);
-      row.out.textContent = p.fmt(values[id]);
-    }
+    base[id] = clamp(v, p.min, p.max);
+    // A modulated slider's value follows at once, with this frame's modulation on top.
+    if (!modded[id]) values[id] = base[id];
+    else if (MV.mod) MV.mod.refresh(id);
+    paint(id);
     saveSoon();
   }
 
+  // The row shows the slider where its base is (or where its macro puts it), the
+  // readout and the marker the effective value.
+  function paint(id) {
+    const row = rows[id];
+    if (!row) return;
+    const p = specs[id];
+    const own = MV.mod && MV.mod.heldAt ? MV.mod.heldAt(id) : null;
+    const n = own != null ? own : norm(id, base[id]);
+    if (row.shown !== n) { row.shown = n; row.range.value = n; }
+    const text = p.fmt(values[id]);
+    if (row.text !== text) { row.text = text; row.out.textContent = text; }
+  }
+
   function set(id, v) {
+    if (MV.mod && MV.mod.ownerOf && MV.mod.ownerOf(id)) return; // locked: its macro moves it
     apply(id, v);
-    if (MV.params.onSet) MV.params.onSet(id, values[id]);
+    if (MV.params.onSet) MV.params.onSet(id, base[id]);
+  }
+
+  // mod.js, once a frame: the effective value of a modulated id (v), or null when
+  // nothing modulates it any more (back to its base). marker: slider travel of the
+  // effective value for the row's marker, or null to hide it.
+  function modulate(id, v) {
+    const p = specs[id];
+    if (!p) return;
+    if (v == null) { delete modded[id]; values[id] = base[id]; }
+    else { modded[id] = true; values[id] = clamp(v, p.min, p.max); }
+    paint(id);
   }
 
   // A typed value is in the units the slider shows: "50" on a slider that shows
@@ -106,7 +141,7 @@
     box.inputMode = 'decimal';
     box.setAttribute('aria-label', p.label + ' value');
     const scale = displayScale(p);
-    box.value = first != null ? first : String(+(values[id] * scale).toPrecision(6));
+    box.value = first != null ? first : String(+(base[id] * scale).toPrecision(6));
     r.editing = box;
     r.out.hidden = true;
     r.out.after(box);
@@ -148,11 +183,15 @@
   MV.params = {
     specs,
     values,
+    base,
     clamp,
     norm,
     denorm,
     set,
     apply,
+    modulate,
+    paint,
+    get version() { return version; },
     onSet: null,   // (id, value) after a person or controller changed a slider
     onOpt: null,   // (key, value) after a person or controller changed a switch or choice
     learnDot,
@@ -160,7 +199,9 @@
     define(spec) {
       specs[spec.id] = spec;
       const v = savedValues[spec.id];
-      values[spec.id] = typeof v === 'number' && isFinite(v) ? clamp(v, spec.min, spec.max) : spec.def;
+      base[spec.id] = values[spec.id] = typeof v === 'number' && isFinite(v) ? clamp(v, spec.min, spec.max) : spec.def;
+      delete modded[spec.id];
+      version++;
       return spec;
     },
 
@@ -170,6 +211,9 @@
     undefine(id) {
       delete specs[id];
       delete values[id];
+      delete base[id];
+      delete modded[id];
+      version++;
       delete rows[id];
       delete savedValues[id];
       saveSoon();
@@ -227,9 +271,9 @@
       out.addEventListener('click', () => { if (!document.body.classList.contains('mapping')) editValue(id, null); });
 
       row.append(label, out, learnDot(id, p.label), range, mod);
-      rows[id] = { row, range, out, dot };
-      // Only paints the row: building one (an effect just added) is not a move to record.
-      apply(id, values[id]);
+      rows[id] = { row, range, out, dot, label };
+      paint(id);
+      if (MV.mod && MV.mod.rowMade) MV.mod.rowMade(id);
       return row;
     },
 
@@ -257,7 +301,7 @@
     },
 
     target(id) {
-      if (specs[id]) return { type: 'slider', get: () => norm(id, values[id]), set: (n) => set(id, denorm(id, n)) };
+      if (specs[id]) return { type: 'slider', get: () => norm(id, base[id]), set: (n) => set(id, denorm(id, n)) };
       if (buttons[id]) return { type: 'button', fire: () => { fired[id] = performance.now(); buttons[id](); } };
       return null;
     },

@@ -400,7 +400,7 @@ CHECKS = [
     # 16 pads + 4 scene buttons, all dark while empty, + 9 default buttons by the screen (push2.js)
     ("Push lights: every default light is sent once", """(() => { window._fo = MV.midi.fakeOutput('Ableton Push 2 User Port'); MV.mixer.tick(); const s = _fo.sent;
         return [s.length, s.filter(m => m[0] === 0x90 || (m[1] >= 36 && m[1] <= 43)).every(m => m[2] === 0), s.some(m => m[0] === 0x90 && m[1] === 92), s.some(m => m[0] === 0xb0 && m[1] === 43)]; })()""",
-     [29, True, True, True]),
+     [30, True, True, True]),  # 30 with the MACROS button (lower 3)
     ("  ...then only changes", "(_fo.sent.length = 0, MV.mixer.tick(), MV.mixer.tick(), _fo.sent.length)", 0),
     ("a learned Push button lights its switch", """(() => { const P2 = 'Ableton Push 2 User Port'; MV.midi.toggleLearn('dither.on');
         MV.midi.inject(P2, [0xb0, 20, 127]); MV.midi.inject(P2, [0xb0, 20, 0]); MV.mixer.tick(); const dim = _fo.sent.filter(m => m[1] === 20 && m[0] === 0xb0);
@@ -1901,6 +1901,129 @@ OV_CHECKS = [
     ("  ...tidy", "(MV.params.setOpt('arr.punch', false), MV.params.setOpt('arr.add', false), MV.params.setOpt('arr.touch', false), MV.arr.setRange(null), MV.arr.load({blocks: [], lanes: {}}), hideAll(), true)", True),
 ]
 
+# Modulation (src/mod.js): LFOs and macros. The LFO clock is stopped (MV.mod.manual)
+# and moved by MV.mod.step(dt), so each shape's values are known exactly; tempo-synced
+# LFOs read MV.tempo.beat() on a frozen clock (MV.tempo.fakeNow).
+MOD_HELPERS = """
+window.mset = (n, o) => { for (const k in o) MV.params.set('lfo' + n + '.' + k, o[k]); };
+window.mreset = (n) => { for (const p of MV.mod.LFO_PARAMS) MV.params.set(MV.mod.lid(n, p.id), p.def); MV.mod.setRetrig(n, 'free'); MV.mod.reset(n); };
+window.mclear = () => { for (let n = 1; n <= 8; n++) while (MV.mod.config.lfos[n - 1].targets.length) MV.mod.removeTarget(n, 0);
+  for (let n = 1; n <= 16; n++) for (const x of MV.mod.config.macros[n - 1].maps) MV.mod.unmapMacro(n, x.id); MV.mod.step(0); };
+window.mnear = (a, b, e) => Math.abs(a - b) < (e || 1e-6);
+window.mN = (id) => MV.params.norm(id, MV.params.values[id]);
+window.mdown = (e, type, x, o) => { const r = e.getBoundingClientRect(); e.dispatchEvent(new PointerEvent(type, Object.assign({ bubbles: true, cancelable: true, pointerId: 1, button: 0, clientX: x != null ? x : r.left + r.width / 2, clientY: r.top + r.height / 2 }, o))); };
+true
+"""
+MOD_CHECKS = [
+    ("mod: helpers, the LFO clock stopped", "(eval(" + json.dumps(MOD_HELPERS) + "), MV.mod.manual = true, MV.audio.pause(), hideAll(), mclear(), true)", True),
+    ("mod: 8 LFOs and 16 macros are sliders (mappable, automatable), not built until a pane opens",
+     "[!!MV.params.specs['lfo1.rate'] && !!MV.params.specs['lfo8.amount'], !!MV.params.specs['macro16'], MV.params.target('lfo3.phase').type, MV.arr.label('lfo2.rate'), MV.arr.label('macro4')]",
+     [True, True, "slider", "LFO 2 Rate", "Macro 4"]),
+    ("mod: sine, triangle, saw up, saw down, square at 0, 1/4, 1/2, 3/4 of a cycle", """(() => { const out = []; for (let s = 0; s < 5; s++) { mreset(1); mset(1, {shape: s}); MV.mod.reset(1); const r = [];
+        for (let k = 0; k < 4; k++) { MV.mod.step(k ? 0.25 : 0); r.push(+MV.mod.out(1).raw.toFixed(3) + 0); } out.push(MV.mod.SHAPES[s] + ' ' + r.join(' ')); } return out; })()""",
+     ["Sine 0 1 0 -1", "Triangle 0 1 0 -1", "Saw up -1 -0.5 0 0.5", "Saw down 1 0.5 0 -0.5", "Square 1 1 -1 -1"]),
+    ("  ...pulse width, phase, fade-in and smooth", """(() => { mreset(1); mset(1, {shape: 4, width: 0.3}); MV.mod.reset(1); MV.mod.step(0.25); const a = MV.mod.out(1).raw; MV.mod.step(0.1); const b = MV.mod.out(1).raw;
+        mreset(1); mset(1, {phase: 0.25}); MV.mod.reset(1); MV.mod.step(0); const c = MV.mod.out(1).raw;
+        mreset(1); mset(1, {fade: 1}); MV.mod.reset(1); MV.mod.step(0.5); const d = MV.mod.out(1).amp; MV.mod.step(0.6); const e = MV.mod.out(1).amp;
+        mreset(1); mset(1, {shape: 4, smooth: 1}); MV.mod.reset(1); MV.mod.step(0); const f = MV.mod.out(1).out; MV.mod.step(0.6); const g = MV.mod.out(1).out;
+        return [a, b, mnear(c, 1), mnear(d, 0.5), e, f, g > -0.9 && g < 0.9, MV.mod.out(1).raw]; })()""", [1, -1, True, True, 1, 1, True, -1]),
+    ("  ...sample & hold holds a cycle; smooth random glides between the same values", """(() => { mreset(1); mset(1, {shape: 5}); MV.mod.reset(1);
+        const a = (MV.mod.step(0.1), MV.mod.out(1).raw), b = (MV.mod.step(0.7), MV.mod.out(1).raw), c = (MV.mod.step(0.5), MV.mod.out(1).raw);
+        mset(1, {shape: 6}); MV.mod.reset(1); const d = (MV.mod.step(1), MV.mod.out(1).raw), e = (MV.mod.step(0.5), MV.mod.out(1).raw);
+        return [a === b, a !== c, [a, c, e].every(x => x >= -1 && x <= 1), mnear(d, c), mnear(e, (c + MV.mod.wave(5, 2, 0.5, 0)) / 2)]; })()""", [True, True, True, True, True]),
+    ("  ...tempo-synced: the cycle is MV.tempo's beat over the length (1/4, 1 bar, 16 bars)", """(() => { mreset(1); mset(1, {sync: 1, div: 3}); MV.tempo.fakeNow(5e6);
+        MV.mod.step(0); const b = MV.tempo.beat(), o = MV.mod.out(1); mset(1, {div: 5}); MV.mod.step(0); const o2 = MV.mod.out(1); mset(1, {div: 9}); MV.mod.step(0); const o3 = MV.mod.out(1);
+        MV.tempo.fakeNow(null); return [mnear(o.x, b, 1e-3), mnear(o2.x, b / MV.tempo.bar, 1e-3), mnear(o3.x, b / (16 * MV.tempo.bar), 1e-3), mnear(o.raw, Math.sin(2 * Math.PI * o.x), 1e-9),
+          MV.mod.DIVS.map(d => d[0]).join(' ')]; })()""", [True, True, True, True, "1/32 1/16 1/8 1/4 1/2 1 bar 2 bars 4 bars 8 bars 16 bars"]),
+    ("  ...restarts on a pad press, on a scene launch and on the bar; free ones run on", """(() => { mreset(1); mreset(2); MV.mod.setRetrig(1, 'pad'); MV.mod.step(0.3); MV.mod.step(0.3);
+        const a = MV.mod.out(1).x; MV.clips.showPad(0); MV.mod.step(0.1); const b = MV.mod.out(1).x, f = MV.mod.out(2).x;
+        MV.mod.setRetrig(1, 'scene'); MV.mod.step(0.2); MV.clips.launchScene(0); MV.mod.step(0.1); const c = MV.mod.out(1).x;
+        MV.mod.setRetrig(1, 'bar'); MV.tempo.fakeNow(7e6); MV.mod.step(0.3); const d = MV.mod.out(1).x;
+        MV.tempo.fakeNow(7e6 + MV.tempo.bar * 60000 / MV.tempo.bpm * 1.01); MV.mod.step(0.1); const e = MV.mod.out(1).x; MV.tempo.fakeNow(null); hideAll(); mreset(1);
+        return [mnear(a, 0.6, 1e-9), mnear(b, 0.1, 1e-9), mnear(f, 0.7, 1e-9), mnear(c, 0.1, 1e-9), MV.tempo.following || mnear(e, 0.1, 1e-9), d > 0.3]; })()""", [True, True, True, True, True, True]),
+    ("mod: depth and polarity (centred, one-sided, negative); the base never moves", """(() => { mreset(1); mset(1, {shape: 4}); MV.params.set('mix', 0.5); MV.mod.addTarget(1, {k: 'id', v: 'mix', depth: 0.2});
+        MV.mod.reset(1); MV.mod.step(0.25); const a = MV.params.values.mix; MV.mod.step(0.5); const b = MV.params.values.mix;
+        MV.mod.setTarget(1, 0, {pol: 'u'}); MV.mod.step(0); const c = MV.params.values.mix; MV.mod.reset(1); MV.mod.step(0.25); const d = MV.params.values.mix;
+        MV.mod.setTarget(1, 0, {depth: -0.2}); MV.mod.step(0); const e = MV.params.values.mix;
+        return [a, b, c, d, e].map(x => x.toFixed(2)).concat([MV.params.base.mix]); })()""", ["0.70", "0.30", "0.50", "0.70", "0.30", 0.5]),
+    ("  ...the slider sits at its base with a live marker at the effective value", """(() => { const r = MV.params.rowParts('mix'); MV.mod.setTarget(1, 0, {depth: 0.2, pol: 'c'}); MV.mod.reset(1); MV.mod.step(0.25);
+        return [r.range.value, r.row.classList.contains('modded'), r.dot.style.left, r.out.textContent]; })()""", ["0.5", True, "70%", "0.70"]),
+    ("  ...the page saves the base, not the modulated value", WAIT % "(JSON.parse(localStorage.getItem('mv.mixer.v1')).values || {}).mix === 0.5", True),
+    ("  ...recording writes the hand's move, not the modulation", WAIT.replace("8000", "15000") % """(window._mr || (window._mr = (MV.audio.seek(1), MV.audio.play(), MV.arr.toggleRecord(), 1)), MV.arr.recording && MV.audio.time > 1.5 &&
+        (window._mr1 || (window._mr1 = (MV.mixer.setValue('mix', 0.4), MV.audio.time))) && MV.audio.time > _mr1 + 0.5)""", True),
+    ("  ...the lane holds 0.40 while the picture gets 0.60", "(MV.arr.toggleRecord(), MV.audio.pause(), [MV.arr.value('mix', _mr1 + 0.3).toFixed(2), MV.params.base.mix.toFixed(2), MV.params.values.mix.toFixed(2)])", ["0.40", "0.40", "0.60"]),
+    ("  ...automation plays back into the base and the LFO still rides on it", "(MV.arr.undo(), MV.params.set('mix', 0.5), MV.mod.step(0), [MV.params.base.mix, MV.params.values.mix.toFixed(2)])", [0.5, "0.70"]),
+    ("mod: group targets: every object's opacity, everything on an object, a card, every Feedback zoom", """(() => { mclear(); const ids = MV.clips.objectIds();
+        const t = MV.mod.addTarget(1, {k: 'each', v: 'o|opacity', depth: 0.1}); MV.mod.step(0); const r = MV.mod.resolve(t);
+        const o0 = ids[0] + '.', pre = MV.mod.resolve({k: 'pre', v: o0}), want = Object.keys(MV.params.specs).filter(id => id.startsWith(o0));
+        const card = MV.mod.resolve({k: 'card', v: 'mix:feedback1'}), ty = MV.mod.resolve({k: 'type', v: 'feedback.zoom'});
+        return [ids.length >= 2 && r.length === ids.length, r.every(id => /^o\\d+\\.opacity$/.test(id) && MV.mod.modded(id)), pre.length === want.length && pre.length > 10,
+          card.length, card.includes('zoom') && card.includes('decay'), ty.includes('zoom'), MV.mod.describe(t)]; })()""", [True, True, True, 7, True, True, "Every object's opacity"]),
+    ("  ...groups by id pattern: g<k>.* and every group's <param>", """(() => { const P = MV.params; for (const id of ['g1.x', 'g2.x', 'g1.y']) P.define({id, label: 'X', min: 0, max: 1, def: 0.5, fmt: String});
+        const a = MV.mod.resolve({k: 'each', v: 'g|x'}).sort(), b = MV.mod.resolve({k: 'pre', v: 'g1.'}).sort(); for (const id of ['g1.x', 'g2.x', 'g1.y']) P.undefine(id);
+        return [a, b, MV.mod.resolve({k: 'each', v: 'g|x'}).length]; })()""", [["g1.x", "g2.x"], ["g1.x", "g1.y"], 0]),
+    ("mod: a macro drives several sliders, each with its own min / max (min > max inverts)", """(() => { mclear(); const P = MV.params; P.set('macro1', 0);
+        MV.mod.mapMacro(1, 'mix', 0.2, 0.8); MV.mod.mapMacro(1, 'zoom', 1, 0); MV.mod.mapMacro(1, 'decay'); const r = [];
+        for (const m of [0, 1, 0.5]) { P.set('macro1', m); MV.mod.step(0); r.push([P.values.mix, mN('zoom'), mN('decay')].map(x => x.toFixed(2)).join(' ')); } return r; })()""",
+     ["0.20 1.00 0.00", "0.80 0.00 1.00", "0.50 0.50 0.50"]),
+    ("  ...a slider it owns is locked: hands and MIDI leave it, it shows its owner", """(() => { const P = MV.params; P.set('mix', 0.9); P.target('mix').set(1); MV.mod.step(0); const r = P.rowParts('mix');
+        return [P.base.mix, P.values.mix.toFixed(2), r.row.classList.contains('locked'), r.range.disabled, r.label.dataset.owner, MV.mod.ownerOf('mix')]; })()""", [0.5, "0.50", True, True, "M1", 1]),
+    ("  ...given to another macro it moves there", "(MV.mod.mapMacro(2, 'mix'), MV.mod.step(0), [MV.mod.ownerOf('mix'), MV.mod.config.macros[0].maps.map(x => x.id).join(), MV.params.rowParts('mix').label.dataset.owner])", [2, "zoom,decay", "M2"]),
+    ("  ...a macro modulated by an LFO: the macro's base stays, its sliders follow the sum", """(() => { const P = MV.params; P.set('macro1', 0.5); mreset(2); mset(2, {shape: 4});
+        MV.mod.addTarget(2, {k: 'id', v: 'macro1', depth: 0.25}); MV.mod.reset(2); MV.mod.step(0.25);
+        return [P.base.macro1, P.values.macro1.toFixed(2), mN('zoom').toFixed(2), mN('decay').toFixed(2)]; })()""", [0.5, "0.75", "0.25", "0.75"]),
+    ("  ...unmapped, a slider goes back to its own value and unlocks", "(mclear(), [MV.params.values.mix, MV.params.rowParts('mix').row.classList.contains('locked'), MV.mod.ownerOf('mix'), MV.params.values.zoom === MV.params.base.zoom])", [0.5, False, 0, True]),
+    ("mod: an LFO moves another LFO; loops are refused (LFO to LFO, to itself, through a macro)", """(() => { mclear(); mreset(1); mreset(2); mset(1, {shape: 4});
+        const a = !!MV.mod.addTarget(1, {k: 'id', v: 'lfo2.rate', depth: 0.25}); const b = MV.mod.addTarget(2, {k: 'id', v: 'lfo1.rate'}); const note = MV.mod.note;
+        const c = MV.mod.addTarget(1, {k: 'id', v: 'lfo1.phase'}); const d = MV.mod.mapMacro(1, 'lfo3.rate'); const e = MV.mod.addTarget(3, {k: 'id', v: 'macro1'});
+        const f = MV.mod.mapMacro(1, 'macro1'); MV.mod.reset(1); MV.mod.step(0.1);
+        return [a, b, /loop/.test(note), c, d, e, f, MV.params.values['lfo2.rate'] > MV.params.base['lfo2.rate'], MV.mod.resolve({k: 'pre', v: 'lfo'}).length]; })()""",
+     [True, None, True, None, True, None, False, True, 0]),
+    ("mod: saved with the page and in arrangement files", """(() => { mclear(); MV.mod.addTarget(4, {k: 'each', v: 'o|opacity', depth: -0.3, pol: 'u'}); MV.mod.mapMacro(5, 'decay', 0.9, 0.1); MV.mod.rename(5, 'Trails');
+        MV.params.set('lfo4.rate', 3); const text = MV.arr.fileText(), f = JSON.parse(text);
+        mclear(); MV.mod.rename(5, ''); MV.params.set('lfo4.rate', 1); const gone = MV.mod.config.lfos[3].targets.length; MV.arr.openText(text, 'test.json'); MV.arr.undo();
+        const c = MV.mod.config; return [!!f.mod && f.mod.values['lfo4.rate'], gone, JSON.stringify(c.lfos[3].targets), JSON.stringify(c.macros[4]), MV.params.base['lfo4.rate'], MV.params.rowParts('macro5') ? MV.params.rowParts('macro5').label.textContent : 'Trails']; })()""",
+     [3, 0, '[{"k":"each","v":"o|opacity","depth":-0.3,"pol":"u"}]', '{"name":"Trails","maps":[{"id":"decay","min":0.9,"max":0.1}]}', 3, "Trails"]),
+    ("  ...and in the page's own save", WAIT % "((JSON.parse(localStorage.getItem('mv.mixer.v1')).opts || {}).mod || {macros: []}).macros.some(m => m.name === 'Trails')", True),
+    ("mod: Push 2's Macro page shows the eight names and turns them; the other pages still work", """(() => { mclear(); MV.mod.rename(5, ''); MV.mod.rename(3, 'Wobble'); MV.mod.setPage(0); MV.params.set('macro1', 0.5);
+        MV.push2.target('push.macros').fire(); const t = MV.push2.texts(); MV.push2.render(); MV.push2.target('push.enc.1').turn(10); const b1 = MV.params.base.macro1;
+        MV.push2.target('push.pageNext').fire(); const t2 = MV.push2.texts(); MV.push2.target('push.tab.mix').fire(); const t3 = MV.push2.texts(); MV.mod.setPage(0);
+        return [t.macros.map(x => x[0]).join(), mnear(b1, 0.55, 1e-6), t2.macros[0][0] + ' ' + t2.macroPage, t3.macros, t3.sliders.length, MV.push2.cc(22, 'Ableton Push 2 User Port'), MV.push2.light('push.macros')]; })()""",
+     ["Macro 1,Macro 2,Wobble,Macro 4,Macro 5,Macro 6,Macro 7,Macro 8", True, "Macro 9 2/2", None, 4, "push.macros", "dim.mix"]),
+    ("mod: the LFO and Macros panes open from the pane buttons", """(() => { MV.mixer.setMode('perform'); document.querySelector('#panes [data-pane="lfo"]').click(); document.querySelector('#panes [data-pane="macros"]').click();
+        const vis = (s) => { const e = document.querySelector(s); return !!e && e.offsetParent !== null; };
+        return [vis('#lfopane'), vis('#macropane'), document.querySelectorAll('#lfopane .lfotabs .btn').length, document.querySelectorAll('#lfopane .lfo').length, vis('#p-lfo1\\\\.rate'), !vis('#p-lfo1\\\\.div'),
+          document.querySelectorAll('#macropane .macro').length, Array.from(document.querySelectorAll('#macropane .macro')).filter(e => !e.hidden).length, document.querySelector('#panes [data-pane="lfo"]').classList.contains('on')]; })()""",
+     [True, True, 8, 8, True, True, 16, 8, True]),
+    ("  ...Sync shows the length instead of the rate", WAIT % "(window._ms || (window._ms = (MV.params.set('lfo1.sync', 1), 1))) && document.querySelector('#p-lfo1\\\\.div').offsetParent !== null && document.querySelector('#p-lfo1\\\\.rate').offsetParent === null", True),
+    ("mod: Modulate mode: a click on a slider adds it to the chosen LFO, again takes it off", """(() => { MV.params.set('lfo1.sync', 0); mclear(); MV.mod.selectLfo(1); MV.mixer.reveal('decay'); MV.mod.setModulate(true);
+        const range = MV.params.rowParts('decay').range; const before = MV.params.base.decay; mdown(range, 'pointerdown'); mdown(range, 'pointerup'); const a = MV.mod.findTarget(2, {k: 'id', v: 'decay'});
+        mdown(range, 'pointerdown'); mdown(range, 'pointerup'); const b = MV.mod.findTarget(2, {k: 'id', v: 'decay'});
+        return [document.body.classList.contains('modulating'), a, b, MV.params.base.decay === before]; })()""", [True, 0, -1, True]),
+    ("  ...dragging on a slider sets the depth", """(() => { const range = MV.params.rowParts('decay').range, r = range.getBoundingClientRect(); const at = MV.params.norm('decay', MV.params.base.decay);
+        mdown(range, 'pointerdown', r.left + at * r.width); mdown(range, 'pointermove', r.left + r.width); mdown(range, 'pointerup', r.left + r.width);
+        const t = MV.mod.config.lfos[1].targets[0]; return [t && t.v, t && mnear(t.depth, 1 - at, 0.02)]; })()""", ["decay", True]),
+    ("  ...a pad adds its whole object; Esc leaves", """(() => { mdown(pad(0), 'pointerdown'); const t = MV.mod.config.lfos[1].targets[1];
+        window.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true})); return [t && t.k, t && t.v === oid(0) + '.', MV.mod.modulating, document.body.classList.contains('modulating')]; })()""", ["pre", True, False, False]),
+    ("mod: right-click a slider: Modulate with LFO n, Map to macro n", """(() => { mclear(); const row = MV.params.rowParts('rotate').row; row.dispatchEvent(new MouseEvent('contextmenu', {bubbles: true, cancelable: true, clientX: 300, clientY: 300}));
+        const m = document.getElementById('modmenu'); const shown = !m.hidden; const nl = m.querySelectorAll('[data-lfo]').length, nm = m.querySelectorAll('[data-macro]').length;
+        m.querySelector('[data-lfo="3"]').click(); const a = MV.mod.findTarget(3, {k: 'id', v: 'rotate'});
+        row.dispatchEvent(new MouseEvent('contextmenu', {bubbles: true, cancelable: true, clientX: 300, clientY: 300})); m.querySelector('[data-macro="12"]').click();
+        return [shown, nl, nm, a, MV.mod.ownerOf('rotate'), m.hidden, MV.mod.page]; })()""", [True, 8, 16, 0, 12, True, 1]),
+    ("mod: Macro map mode: pick a macro, click sliders to give them to it", """(() => { mclear(); MV.mod.setPage(0); MV.mod.setMacroMap(true); mdown(document.querySelector('#macropane .macro[data-macro="2"]'), 'pointerdown');
+        const armed = MV.mod.armed; mdown(MV.params.rowParts('decay').range, 'pointerdown'); mdown(MV.params.rowParts('zoom').range, 'pointerdown');
+        const maps = document.querySelectorAll('#macropane .macro[data-macro="2"] .mmap').length; mdown(MV.params.rowParts('zoom').range, 'pointerdown');
+        window.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}));
+        return [armed, MV.mod.ownerOf('decay'), MV.mod.ownerOf('zoom'), maps, MV.mod.macroMapping]; })()""", [2, 2, 0, 2, False]),
+    ("  ...the macro's range sliders set min and max", """(() => { const c = document.querySelector('#macropane .macro[data-macro="2"]'); const lo = c.querySelector('.mlo'), hi = c.querySelector('.mhi');
+        lo.value = 0.8; lo.dispatchEvent(new Event('input')); hi.value = 0.2; hi.dispatchEvent(new Event('input')); MV.params.set('macro2', 0); MV.mod.step(0);
+        return [mN('decay').toFixed(2), JSON.stringify(MV.mod.config.macros[1].maps[0])]; })()""", ["0.80", '{"id":"decay","min":0.8,"max":0.2}']),
+    ("mod: the audio bands are sources too: their settings show the marker", WAIT % "(window._mb || (window._mb = (mclear(), MV.mod.manual = false, 1))) && MV.params.rowParts('zoom').row.classList.contains('modded') && MV.mod.modded('zoom')", True),
+    ("mod: clean up (one harmless target and a name left, for the reload check)", """(() => { mclear(); for (let n = 1; n <= 8; n++) mreset(n); for (let n = 1; n <= 16; n++) { MV.mod.rename(n, ''); MV.params.set('macro' + n, 0); }
+        MV.params.reset('mix'); MV.params.reset('decay'); MV.params.reset('zoom'); MV.params.reset('rotate'); MV.mod.addTarget(8, {k: 'id', v: 'lfo7.phase', depth: 0.1}); MV.mod.rename(16, 'Keep');
+        MV.mixer.togglePane('lfo', false); MV.mixer.togglePane('macros', false); MV.mod.manual = false; return [MV.mod.modulating, MV.mod.macroMapping, document.getElementById('modpane').hidden]; })()""", [False, False, True]),
+]
+
 # Without a song file: the page is reloaded (so no song is loaded) and everything runs
 # on the silent clock. RELOAD[0] is set once the browser is connected.
 RELOAD = [None]
@@ -1931,6 +2054,7 @@ NOSONG_CHECKS = [
     ("a song with no arrangement of its own takes it over", WAIT % "(window._na || (window._na = (MV.mixer.takeFiles([new File([song()], 'other.wav', {type: 'audio/wav'})]), 1)), MV.audio.hasSong && MV.audio.duration > 7)", True),
     ("  ...kept, saved under the song, and the no-song one starts empty", WAIT % "MV.arr.data.blocks.some(b => b.clip === 'red.mp4') && (localStorage.getItem('mv.arr.other.wav') || '').includes('red.mp4') && localStorage.getItem('mv.arr.(no song)') === null", True),
     ("  ...a song with its own arrangement keeps that one", "(window._nl = JSON.stringify(MV.arr.data), MV.mixer.takeFiles([song()]), [JSON.stringify(MV.arr.data) !== _nl, (localStorage.getItem('mv.arr.other.wav') || '').includes('red.mp4')])", [True, True]),
+    ("the LFOs and macros came back after the reload", "[MV.mod.config.lfos[7].targets.map(t => t.v).join(), MV.mod.config.macros[15].name]", ["lfo7.phase", "Keep"]),
     ("groups come back after a reload: one with a turn, the 3D switch and an effect", FRAMES % """(() => { const ids = MV.clips.objectIds(); MV.layers.select(ids); window.gr = MV.layers.group();
         MV.mixer.setValue(gr + '.rz', 12); MV.effects.add(gr, 'mirror'); MV.layers.set3d(gr, true); return [!!gr, MV.layers.members(gr).length === ids.length, ids.length > 0]; })()""", [True, True, True]),
     ("  ...reload", lambda: RELOAD[0](), True),
@@ -2095,7 +2219,7 @@ try:
         call("Runtime.evaluate", {"expression": "window._vids = " + json.dumps(vids) + ";" + HELPERS})
         return ready and (after == before or "localStorage differs: " + str(before)[:200] + " -> " + str(after)[:200])
     RELOAD[0] = reload
-    checks = CHECKS + (CLIP_CHECKS + BLEND_CHECKS + ARR_CHECKS + PP_CHECKS + OV_CHECKS + NOSONG_CHECKS if vids else [])
+    checks = CHECKS + (CLIP_CHECKS + BLEND_CHECKS + ARR_CHECKS + PP_CHECKS + OV_CHECKS + MOD_CHECKS + NOSONG_CHECKS if vids else [])
     if os.environ.get("CHECKS_FILE"):  # debugging aid: run a JSON list of [name, js, want] instead
         checks = [tuple(c) for c in json.load(open(os.environ["CHECKS_FILE"]))]
     for name, js, want in checks:

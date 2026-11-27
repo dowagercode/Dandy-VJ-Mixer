@@ -123,7 +123,7 @@
     if (id === 'out.fps') return 'Frame rate';
 
     if (id === 'scene.autoEvery') return 'Autopilot every';
-    return P.specs[id] ? P.specs[id].label : id;
+    return P.specs[id] ? P.specs[id].long || P.specs[id].label : id;
   }
 
   function allIds() {
@@ -146,14 +146,14 @@
   }
   function current(id) {
     const k = kind(id);
-    if (k === 'slider') return P.values[id];
+    if (k === 'slider') return P.base[id]; // the hand's value, never the modulation
     if (k === 'toggle') return P.opt(id, !!MV.effects.switchDefault(id)) ? 1 : 0;
     return P.opt(id, 0);
   }
   function applyValue(id, v) {
     const k = kind(id);
     if (k === 'slider') {
-      if (Math.abs(P.values[id] - v) < 1e-9) return;
+      if (Math.abs(P.base[id] - v) < 1e-9) return;
       P.apply(id, v);
       MV.midi.touched(id); // a mapped knob has to pick the slider up again
     } else if (current(id) !== v) {
@@ -1725,7 +1725,7 @@
   const FILE_TYPES = [{ description: 'Arrangement', accept: { 'application/json': ['.json'] } }];
 
   function fileText() {
-    return JSON.stringify({ version: 1, song: songFile(), blocks: arr.blocks, lanes: arr.lanes }, null, 1);
+    return JSON.stringify({ version: 1, song: songFile(), blocks: arr.blocks, lanes: arr.lanes, mod: MV.mod ? MV.mod.save() : undefined }, null, 1);
   }
 
   function suggestedName() {
@@ -1778,6 +1778,7 @@
     if (!data || !Array.isArray(data.blocks) || !data.lanes) { say('That file is not an arrangement.'); return false; }
     snapshot();
     adopt(data);
+    if (data.mod && MV.mod) MV.mod.load(data.mod); // the LFOs and macros it was made with
     save();
     say('Opened ' + name + (data.song && data.song !== songFile() ? ' (made for ' + data.song + ')' : ''));
     return true;

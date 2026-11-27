@@ -74,10 +74,10 @@
   // set once per session (controllers, Push screen, output window, tempo,
   // patterns, audio routing), so the playing modes only show what is played.
   const MODES = {
-    stage: { clips: false, arrange: false, inspector: false },
-    perform: { clips: true, arrange: false, inspector: true },
-    arrange: { clips: false, arrange: true, inspector: true },
-    setup: { clips: false, arrange: false, inspector: false },
+    stage: { clips: false, arrange: false, inspector: false, lfo: false, macros: false },
+    perform: { clips: true, arrange: false, inspector: true, lfo: false, macros: false },
+    arrange: { clips: false, arrange: true, inspector: true, lfo: false, macros: false },
+    setup: { clips: false, arrange: false, inspector: false, lfo: false, macros: false },
   };
   let mode = 'perform';
 
@@ -92,11 +92,17 @@
     $('clips').hidden = !open.clips;
     $('arrange').hidden = !open.arrange;
     $('console').hidden = !open.inspector;
+    // The LFO and Macros panes share a column (src/mod.js builds them the first time one opens).
+    $('lfopane').hidden = !open.lfo;
+    $('macropane').hidden = !open.macros;
+    $('modpane').hidden = !(open.lfo || open.macros);
+    if (open.lfo || open.macros) MV.mod.build();
     $('setup').hidden = !setup;
     $('view').hidden = setup;
     // style.css lays the panes out by mode and by which are open.
     for (const m in MODES) document.body.classList.toggle('mode-' + m, m === mode);
     for (const k of ['clips', 'arrange', 'inspector']) document.body.classList.toggle('no-' + k, !open[k]);
+    document.body.classList.toggle('no-mod', !(open.lfo || open.macros));
     MV.clips.setShowing(open.clips);
     for (const b of $('modes').children) b.classList.toggle('on', b.dataset.mode === mode);
     for (const b of $('panes').children) {
@@ -138,6 +144,7 @@
   // (so they follow panes being opened and closed, and the modes):
   //   clips      the Clips pane's right edge: its width, --clips-w (420 to 1000 px)
   //   inspector  the inspector's right edge: --inspector-w (220 to 560 px)
+  //   mod        the LFO / Macros column's right edge: --mod-w (240 to 560 px)
   //   split      the arrangement's top edge: in Perform the arrangement's height
   //              (--arr-h), in Arrange the picture's height (--stage-h); each side
   //              keeps at least 120 px.
@@ -165,6 +172,8 @@
     if (wr.height && s.split != null) s.split = Math.min(s.split, Math.max(DIV_MIN, wr.height - DIV_MIN - (mode === 'arrange' ? 60 : 0)));
     setVar('--clips-w', s.clips);
     setVar('--inspector-w', s.inspector);
+    if (wr.width && s.mod != null) s.mod = Math.min(s.mod, Math.max(240, wr.width - 240));
+    setVar('--mod-w', s.mod);
     const split = s.split != null && (mode === 'perform' || mode === 'arrange') ? s.split : null;
     setVar('--arr-h', mode === 'perform' ? split : null);
     setVar('--stage-h', mode === 'arrange' ? split : null);
@@ -197,17 +206,18 @@
     };
     put(dividers.clips, on && open.clips, $('clips').getBoundingClientRect(), true);
     put(dividers.inspector, on && open.inspector, $('console').getBoundingClientRect(), true);
+    put(dividers.mod, on && (open.lfo || open.macros), $('modpane').getBoundingClientRect(), true);
     put(dividers.split, on && open.arrange, $('arrange').getBoundingClientRect(), false);
   }
 
   function buildDividers() {
     const work = $('work');
-    for (const key of ['clips', 'inspector', 'split']) {
+    for (const key of ['clips', 'inspector', 'mod', 'split']) {
       const d = document.createElement('div');
       d.className = 'divider ' + (key === 'split' ? 'h' : 'v');
       d.dataset.edge = key;
       d.hidden = true;
-      d.title = (key === 'split' ? 'Drag to resize the picture and the arrangement' : key === 'clips' ? 'Drag to resize the clips pane' : 'Drag to resize the inspector')
+      d.title = (key === 'split' ? 'Drag to resize the picture and the arrangement' : key === 'clips' ? 'Drag to resize the clips pane' : key === 'mod' ? 'Drag to resize the LFO and Macros pane' : 'Drag to resize the inspector')
         + '. Double-click to reset.';
       work.append(d);
       dividers[key] = d;
@@ -220,6 +230,7 @@
         drag = { x: e.clientX, y: e.clientY, work: r('work') };
         if (key === 'clips') drag.w = r('clips').width;
         if (key === 'inspector') drag.w = r('console').width;
+        if (key === 'mod') drag.w = r('modpane').width;
         if (key === 'split') { drag.arr = r('arrange').height; drag.stage = r('stage').height; }
         d.classList.add('active');
         document.body.classList.add('resizing', key === 'split' ? 'resizing-h' : 'resizing-v');
@@ -227,7 +238,7 @@
       d.addEventListener('pointermove', (e) => {
         if (!drag) return;
         drag.px = sizeFor(key, drag, e.clientX - drag.x, e.clientY - drag.y);
-        setVar(key === 'clips' ? '--clips-w' : key === 'inspector' ? '--inspector-w' : mode === 'perform' ? '--arr-h' : '--stage-h', drag.px);
+        setVar(key === 'clips' ? '--clips-w' : key === 'inspector' ? '--inspector-w' : key === 'mod' ? '--mod-w' : mode === 'perform' ? '--arr-h' : '--stage-h', drag.px);
         if (key === 'split' && mode === 'perform') document.body.classList.add('sized-arr');
         placeDividers();
         MV.arr.redraw();
@@ -245,7 +256,7 @@
       d.addEventListener('dblclick', () => { saveSize(key, null); applySizes(); MV.arr.redraw(); });
     }
     const ro = new ResizeObserver(placeDividersSoon);
-    for (const id of ['work', 'clips', 'console', 'view', 'arrange']) ro.observe($(id));
+    for (const id of ['work', 'clips', 'console', 'modpane', 'view', 'arrange']) ro.observe($(id));
     let resizing = 0;
     window.addEventListener('resize', () => { clearTimeout(resizing); resizing = setTimeout(applySizes, 100); });
   }
@@ -257,6 +268,7 @@
     const other = (id) => (panes()[id] ? $(id === 'inspector' ? 'console' : id).getBoundingClientRect().width : 0);
     if (key === 'clips') return P.clamp(drag.w + dx, 420, Math.max(420, Math.min(1000, W - other('inspector') - 240)));
     if (key === 'inspector') return P.clamp(drag.w + dx, 220, Math.max(220, Math.min(560, W - other('clips') - 240)));
+    if (key === 'mod') return P.clamp(drag.w + dx, 240, Math.max(240, Math.min(560, W - other('clips') - other('inspector') - 240)));
     if (mode === 'perform') return P.clamp(drag.arr - dy, DIV_MIN, Math.max(DIV_MIN, H - DIV_MIN));
     return P.clamp(drag.stage + dy, DIV_MIN, Math.max(DIV_MIN, drag.stage + drag.arr - DIV_MIN));
   }
@@ -1487,6 +1499,7 @@
     mapping = on == null ? !mapping : !!on;
     document.body.classList.toggle('mapping', mapping);
     $('mapBtn').classList.toggle('on', mapping);
+    if (mapping) { MV.mod.setModulate(false); MV.mod.setMacroMap(false); }
     if (!mapping) {
       mapSel = null;
       MV.midi.cancelLearn();
@@ -1570,9 +1583,9 @@
     }
     if (!e) return null;
     if (e.closest('#setup')) setMode('setup');
-    else if (e.closest('#console, #clips, #arrange, #view')) {
+    else if (e.closest('#console, #clips, #arrange, #view, #modpane')) {
       if (mode === 'setup' || mode === 'stage') setMode(e.closest('#arrange') ? 'arrange' : 'perform');
-      const pane = e.closest('#console') ? 'inspector' : e.closest('#clips') ? 'clips' : e.closest('#arrange') ? 'arrange' : null;
+      const pane = e.closest('#console') ? 'inspector' : e.closest('#clips') ? 'clips' : e.closest('#arrange') ? 'arrange' : e.closest('#lfopane') ? 'lfo' : e.closest('#macropane') ? 'macros' : null;
       if (pane && !panes()[pane]) togglePane(pane, true);
     }
     const group = e.closest('#groups .group');
@@ -1617,6 +1630,8 @@
     { label: 'Arrangement: Add pads (overdub)', id: 'arr.add' },
     { label: 'Autopilot', id: 'scene.auto' },
     { label: 'MIDI map mode', id: 'ui.map', keys: 'M' },
+    { label: 'Modulate mode (LFO)', id: 'ui.modulate', keys: '⇧L' },
+    { label: 'Macro map mode', id: 'ui.macromap', keys: '⇧K' },
     { label: 'Layer: bring to front', id: 'layer.front' },
     { label: 'Layer: bring forward', id: 'layer.forward' },
     { label: 'Layer: send backward', id: 'layer.backward' },
@@ -1639,6 +1654,8 @@
     push({ label: 'Follow Live tempo', kind: 'action', value: () => (P.opt('link.follow', true) ? 'on' : 'off'),
       run: () => { P.setOpt('link.follow', !P.opt('link.follow', true)); MV.link.syncSetup(); } });
     push({ label: 'Fullscreen', kind: 'action', keys: 'F', run: fullscreen });
+    push({ label: 'LFO pane', kind: 'action', run: () => { if (mode === 'setup') setMode('perform'); togglePane('lfo'); } });
+    push({ label: 'Macros pane', kind: 'action', run: () => { if (mode === 'setup') setMode('perform'); togglePane('macros'); } });
     push({ label: 'MIDI monitor', kind: 'action', keys: '⇧M', run: () => MV.midiDebug.toggle() });
     push({ label: 'Load song…', kind: 'action', run: () => $('songFile').click() });
     push({ label: 'Save arrangement', kind: 'action', run: () => MV.arr.saveFile() });
@@ -1696,31 +1713,28 @@
   const MAX_PASSES = 6;
   const state = { objects: null, chain: [], camera: null };
 
+  // The audio bands are modulation sources (src/mod.js): each pushes its setting on
+  // every effect of that kind by its level times its amount, in slider travel, so
+  // it follows a curved slider's feel. Bands aimed at the same setting add up, and
+  // add to the LFOs and macros.
+  function pushBands(lv) {
+    for (const b of BANDS) {
+      const a = aim(b.to);
+      const k = lv[b.band] * values[b.amt];
+      for (const t of TARGETS) for (const inst of FX.chain(t.key)) if (inst.type === a.type) MV.mod.push(inst.ids.param(a.param), k);
+    }
+  }
+
   // The chain of a target as fx.frame() wants it: [{ key, type, on, p }], with
-  // each instance's settings as the sliders have them plus whatever the audio
-  // bands push. The entries are kept on the instances and refilled every frame.
-  function liveChain(target, lv) {
+  // each instance's settings as they are this frame (the sliders plus whatever
+  // modulates them). The entries are kept on the instances and refilled every frame.
+  function liveChain(target) {
     const out = [];
     for (const inst of FX.chain(target)) {
       const T = TYPES[inst.type];
       const e = inst.entry || (inst.entry = { key: inst.key, type: inst.type, on: false, p: inst.live });
       e.on = FX.isOn(inst);
       for (const p of T.params) inst.live[p.id] = values[inst.ids.param(p.id)];
-      // Pushes are in slider travel, so they follow a curved slider's feel. Bands
-      // aimed at the same setting add up.
-      let push = null;
-      for (const b of BANDS) {
-        const a = aim(b.to);
-        if (a.type !== inst.type) continue;
-        push = push || {};
-        push[a.param] = (push[a.param] || 0) + lv[b.band] * values[b.amt];
-      }
-      for (const id in push) {
-        const key = inst.ids.param(id);
-        inst.live[id] = P.denorm(key, P.norm(key, inst.live[id]) + push[id]);
-        const parts = P.rowParts(key);
-        if (parts) parts.dot.style.left = P.norm(key, inst.live[id]) * 100 + '%';
-      }
       out.push(e);
     }
     return out;
@@ -1761,8 +1775,10 @@
     MV.clips.tick();
 
     const lv = MV.audio.bands(dt);
+    pushBands(lv);
+    MV.mod.tick(dt); // LFOs, macros and the bands: every modulated slider's value for this frame
     const chains = {};
-    for (const t of TARGETS) chains[t.key] = liveChain(t.key, lv);
+    for (const t of TARGETS) chains[t.key] = liveChain(t.key);
 
     // Frame rate: below 60 a new picture is made only when one is due; in between
     // the last one stays on screen. Feedback passes that came due meanwhile are run
@@ -1867,6 +1883,11 @@
       if (what.added || what.removed) { midiHost.onMaps(); MV.arr.refresh(); }
     };
     buildInspector();
+    MV.mod.init({
+      lfo: $('lfopane'), macros: $('macropane'),
+      open: (which) => { if (mode === 'setup') setMode('perform'); if (!panes()[which]) togglePane(which, true); },
+      onBuilt: () => midiHost.onMaps(),
+    });
     MV.arr.init({ root: $('arrange'), repaint: () => MV.clips.repaint() });
     buildLayout();
     buildTopbar();
@@ -1940,6 +1961,8 @@
       else if (e.key === 'f' || e.key === 'F') fullscreen();
       else if (e.key === 'c' || e.key === 'C') fx.clear();
       else if (e.key === 'M' && e.shiftKey) MV.midiDebug.toggle();
+      else if (e.key === 'L' && e.shiftKey) MV.mod.setModulate();
+      else if (e.key === 'K' && e.shiftKey) MV.mod.setMacroMap();
       else if (e.key === 'R' && e.shiftKey) MV.recorder.toggle();
       else if (e.key === 'm' || e.key === 'M') setMapMode();
       else if (e.key === 't' || e.key === 'T') P.target('tempo.tap').fire();
