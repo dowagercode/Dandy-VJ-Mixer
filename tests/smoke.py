@@ -1200,6 +1200,96 @@ CLIP_CHECKS = [
 ]
 
 
+# Blend modes (Resolve's composite modes) and the chroma key. Three more clips on
+# pads 5..7: an orange backdrop (_oD), a light blue layer (_oS) and a green screen
+# with a red box in the middle and a pale green box on the left (_oG). Every mode is
+# checked against the formulas (blendRef) on the colours as the page decodes them.
+BLEND_HELPERS = r"""
+window.rawAt = (x, y) => { const c = document.getElementById('out'); const gl = c.getContext('webgl2');
+  MV.mixer.fx.draw(); const px = new Uint8Array(4); gl.readPixels(Math.round(x), Math.round(y), 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px); return [px[0], px[1], px[2]]; };
+window.raw = () => rawAt(640, 360);
+window.bl = (id, m) => { MV.params.setOpt(id + '.blend', m); MV.mixer.tick(); MV.mixer.tick(); };
+window.lum = (c) => 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+const clipC = (c) => { const l = lum(c), n = Math.min(...c), x = Math.max(...c);
+  if (n < 0) c = c.map(v => l + (v - l) * l / (l - n)); if (x > 1) c = c.map(v => l + (v - l) * (1 - l) / (x - l)); return c; };
+const setLum = (c, l) => { const k = l - lum(c); return clipC(c.map(v => v + k)); };
+const sat = (c) => Math.max(...c) - Math.min(...c);
+const setSat = (c, s) => { const n = Math.min(...c), x = Math.max(...c); return x > n ? c.map(v => (v - n) * s / (x - n)) : [0, 0, 0]; };
+const dodge = (d, s) => d <= 0 ? 0 : Math.min(1, d / Math.max(1 - s, 1e-6));
+const burn = (d, s) => d >= 1 ? 1 : 1 - Math.min(1, (1 - d) / Math.max(s, 1e-6));
+const hard = (d, s) => s < 0.5 ? 2 * d * s : 1 - 2 * (1 - d) * (1 - s);
+const soft = (d, s) => s < 0.5 ? d - (1 - 2 * s) * d * (1 - d) : d + (2 * s - 1) * ((d < 0.25 ? ((16 * d - 12) * d + 4) * d : Math.sqrt(d)) - d);
+const vivid = (d, s) => s < 0.5 ? burn(d, 2 * s) : dodge(d, 2 * s - 1);
+const SEP = {1: (d, s) => d + s, 2: (d, s) => 1 - (1 - d) * (1 - s), 3: (d, s) => d * s, 4: (d, s) => Math.abs(d - s), 5: Math.max, 6: Math.min,
+  8: dodge, 9: (d, s) => d + s, 11: burn, 12: (d, s) => d + s - 1, 13: (d, s) => hard(s, d), 14: soft, 15: hard, 16: vivid,
+  17: (d, s) => d + 2 * s - 1, 18: (d, s) => s < 0.5 ? Math.min(d, 2 * s) : Math.max(d, 2 * s - 1), 19: (d, s) => d + s >= 1 ? 1 : 0,
+  20: (d, s) => d + s - 2 * d * s, 21: (d, s) => d - s, 22: (d, s) => Math.min(1, d / Math.max(s, 1e-6))};
+window.blendRef = (m, D, S, a) => { const d = D.map(v => v / 255), s = S.map(v => v / 255);
+  let b = SEP[m] ? d.map((v, i) => SEP[m](v, s[i])) : m === 7 ? (lum(s) > lum(d) ? s : d) : m === 10 ? (lum(s) < lum(d) ? s : d)
+    : m === 23 ? setLum(setSat(s, sat(d)), lum(d)) : m === 24 ? setLum(setSat(d, sat(s)), lum(d)) : m === 25 ? setLum(s, lum(d)) : m === 26 ? setLum(d, lum(s)) : s;
+  a = a == null ? 1 : a; return b.map((v, i) => Math.round((d[i] + (Math.min(1, Math.max(0, v)) - d[i]) * a) * 255)); };
+window.near = (a, b, t) => a.every((v, i) => Math.abs(v - b[i]) <= (t || 4));
+window.keyset = (o) => { for (const k in o) MV.mixer.setValue(_oG + '.key.' + k, o[k]); MV.mixer.tick(); MV.mixer.tick(); };
+window.optgroups = (sel) => Array.from(sel.querySelectorAll('optgroup')).map(g => g.label + ':' + Array.from(g.children).map(o => o.value).join(','));
+window.stageAt = (x, yTop) => { const r = document.getElementById('out').getBoundingClientRect(); const k = r.width / 1280; return [r.left + x * k, r.top + yTop * k]; };
+"""
+BLEND_CHECKS = [
+    ("blend modes: three more clips on pads 5..7", WAIT % """(window._bl || (window._bl = (eval(window._blendHelpers), hideAll(), MV.params.setOpt('fx.master', false),
+        MV.mixer.takeFiles([vid('cdst')], {pad: 4}), MV.mixer.takeFiles([vid('csrc')], {pad: 5}), MV.mixer.takeFiles([vid('gscreen')], {pad: 6}),
+        window._oD = oid(4), window._oS = oid(5), window._oG = oid(6), hideAll(), 1)),
+        (MV.clips.show(_oD), MV.clips.show(_oS), MV.clips.hide(_oG), MV.mixer.tick(), MV.mixer.fx.drawn().join() === [_oD, _oS].join() && raw()[2] > 200))""", True),
+    ("saved indices 0..6 keep their modes; the new ones are appended", "[MV.clips.blends.slice(0, 7), MV.clips.blends.length, MV.clips.blends[MV.clips.chromaKey]]",
+     [["Normal", "Add", "Screen", "Multiply", "Difference", "Lighten", "Darken"], 33, "Chroma key"]),
+    ("the blend menu is grouped as Resolve's, in the Layers list and the Object tab", FRAMES % """(() => { MV.clips.selectObject(_oS); MV.mixer.tick();
+        const a = lrow(_oS).querySelector('select.lblend'), b = document.getElementById('blend-' + _oS);
+        return [optgroups(a), optgroups(a).join() === optgroups(b).join(), a.options.length, b.options[0].text, b.options[0].parentElement === b]; })()""",
+     [["Lighten:1,5,7,2,8,9", "Darken:6,10,3,11,12", "Contrast:13,14,15,16,17,18,19", "Difference:4,20,21,22", "Colour:23,24,25,26", "Matte:27,28,29,30,31", "Key:32"], True, 33, "Normal", True]),
+    ("every mode matches its formula on known colours (orange under light blue)", FRAMES % """(() => { bl(_oS, 0); const s = raw(); MV.clips.hide(_oS); MV.mixer.tick(); MV.mixer.tick();
+        const d = raw(); MV.clips.show(_oS); const bad = [];
+        for (let m = 1; m <= 26; m++) { bl(_oS, m); const got = raw(), want = blendRef(m, d, s); if (!near(got, want)) bad.push(MV.clips.blends[m] + ' ' + got + ' wanted ' + want); }
+        MV.mixer.setValue(_oS + '.opacity', 0.5); for (const m of [13, 23]) { bl(_oS, m); const got = raw(), want = blendRef(m, d, s, 0.5); if (!near(got, want, 5)) bad.push('half ' + MV.clips.blends[m] + ' ' + got + ' wanted ' + want); }
+        MV.params.reset(_oS + '.opacity'); bl(_oS, 0); window._cd = d; window._cs = s; return [d[0] > 180 && d[2] < 80, s[2] > 200, bad]; })()""", [True, True, []]),
+    ("the green screen clip shows on top", WAIT % "(MV.clips.show(_oG), MV.layers.order().slice(-1)[0] === _oG || MV.layers.toFront(_oG), near(raw(), [255, 0, 0], 12))", True),
+    ("matte: a Foreground layer shows only through the Alpha layer under it; the matte layer itself is not drawn", FRAMES % """(() => {
+        MV.clips.show(_oG); MV.layers.toFront(_oG); MV.mixer.setValue(_oS + '.scale', 0.5); bl(_oS, 28); bl(_oG, 27);
+        const a = [near(raw(), [255, 0, 0], 12), near(rawAt(40, 40), _cd)];
+        bl(_oS, 29); a.push(near(raw(), _cd), rawAt(40, 40)[1] > 200 && rawAt(40, 40)[0] < 40);
+        bl(_oS, 30); const L = lum(_cs) / 255; a.push(near(raw(), _cd.map((v, i) => Math.round(v + ([255, 0, 0][i] - v) * L)), 10), near(rawAt(40, 40), _cd));
+        bl(_oS, 31); a.push(near(raw(), _cd.map((v, i) => Math.round(v + ([255, 0, 0][i] - v) * (1 - L))), 10), rawAt(40, 40)[1] > 200);
+        bl(_oS, 0); a.push(near(raw(), [255, 0, 0], 12), near(rawAt(40, 40), [0, 255, 0], 12));
+        MV.clips.hide(_oS); bl(_oG, 27); a.push(near(rawAt(40, 40), [0, 255, 0], 12));
+        MV.params.reset(_oS + '.scale'); return a; })()""", [True] * 11),
+    ("chroma key: the green goes, the red box and the pale green box stay", FRAMES % """(() => { bl(_oG, 32); keyset({hue: 1 / 3, sat: 1, sim: 0.4, soft: 0.1, spill: 0});
+        return [near(rawAt(1040, 640), _cd), near(raw(), [255, 0, 0], 12), rawAt(184, 360)[1] > 180, near(rawAt(40, 40), _cd)]; })()""", [True, True, True, True]),
+    ("  ...softness: a hard key keeps the pale box whole, a soft one lets the backdrop into it", FRAMES % """(() => { keyset({sim: 0.6, soft: 0, spill: 0}); const hard = rawAt(184, 360);
+        keyset({soft: 0.35}); const sf = rawAt(184, 360); MV.clips.hide(_oG); MV.mixer.tick(); MV.mixer.tick(); const d = rawAt(184, 360); MV.clips.show(_oG); MV.layers.toFront(_oG);
+        keyset({sim: 0.4, soft: 0.1}); const f = (sf[1] - d[1]) / (hard[1] - d[1]); return [hard[1] > 180, f > 0.05 && f < 0.95 ? 'partial' : f]; })()""", [True, "partial"]),
+    ("  ...spill removal takes the green cast out of the pale box", FRAMES % """(() => { keyset({spill: 0}); const a = rawAt(184, 360); keyset({spill: 1}); const b = rawAt(184, 360); keyset({spill: 0.5});
+        return [a[1] > Math.max(a[0], a[2]) + 30, b[1] < a[1] - 12, b[1] <= Math.max(b[0], b[2]) + 8, Math.abs(lum(a) - lum(b)) < 12]; })()""", [True, True, True, True]),
+    ("  ...its controls show only while the blend is Chroma key: the Object tab and the Layers list's Key button", FRAMES % """(() => { MV.clips.selectObject(_oG); MV.mixer.tick();
+        const g = document.querySelector('#groups .group[data-target=' + _oG + ']'); const k = g.querySelector('.otop .okey');
+        const a = [!k.hidden, !lrow(_oG).querySelector('.lkey').hidden, ['hue', 'sat', 'sim', 'soft', 'spill'].every(x => !!k.querySelector('[id="p-' + _oG + '.key.' + x + '"]')),
+          MV.params.target(_oG + '.key.sim').type, / Spill removal$/.test(MV.arr.label(_oG + '.key.spill')), !!k.querySelector('.learn[data-learn="' + _oG + '.key.soft"]')];
+        bl(_oG, 0); MV.layers.paint && MV.layers.paint(); a.push(k.hidden, lrow(_oG).querySelector('.lkey').hidden); bl(_oG, 32);
+        MV.clips.selectObject(_oD); MV.mixer.tick(); lrow(_oG).querySelector('.lkey').click(); MV.mixer.tick(); a.push(MV.clips.selectedObject === _oG, MV.mixer.selected === _oG);
+        return a; })()""", [True, True, True, "slider", True, True, True, True, True, True]),
+    ("  ...the eyedropper on the object takes the key colour from its own picture (before the key)", FRAMES % """(() => { keyset({hue: 0, sat: 1}); const before = rawAt(1040, 640);
+        const g = document.querySelector('#groups .group[data-target=' + _oG + '] .keypick'); g.click(); const armed = g.classList.contains('on');
+        const [x, y] = stageAt(1040, 80); sev('pointerdown', x, y); sev('pointerup', x, y); MV.mixer.tick(); MV.mixer.tick();
+        const v = MV.mixer.values; return [before[1] > 200, armed, Math.round(v[_oG + '.key.hue'] * 360), v[_oG + '.key.sat'] > 0.9, near(rawAt(1040, 640), _cd), g.classList.contains('on'), MV.clips.selectedObject === _oG]; })()""",
+     [True, True, 120, True, True, False, True]),
+    ("  ...and on the picture elsewhere, the colour there", FRAMES % """(() => { MV.mixer.setValue(_oG + '.scale', 0.5); MV.mixer.tick();
+        document.querySelector('#groups .group[data-target=' + _oG + '] .keypick').click(); const [x, y] = stageAt(40, 680); sev('pointerdown', x, y); sev('pointerup', x, y);
+        const h = Math.round(MV.mixer.values[_oG + '.key.hue'] * 360); keyset({hue: 1 / 3, sat: 1}); return h > 10 && h < 30 ? true : h; })()""", True),
+    ("  ...keyed with a frame on, the frame stays on the clip's rectangle", FRAMES % """(() => { keyset({sim: 0.4, soft: 0.1, spill: 0.5}); MV.mixer.tick(); const off = rawAt(317, 360);
+        MV.mixer.setValue(_oG + '.frame.on', 1); MV.mixer.tick(); MV.mixer.tick(); const on = rawAt(317, 360);
+        const r = [near(off, _cd), !near(on, _cd, 10), near(rawAt(360, 500), _cd), near(raw(), [255, 0, 0], 12)];
+        MV.params.reset(_oG + '.frame.on'); MV.params.reset(_oG + '.scale'); return r; })()""", [True, True, True, True]),
+    ("  ...tidy", FRAMES % """(() => { for (const id of [_oD, _oS, _oG]) MV.params.setOpt(id + '.blend', 0); hideAll(); for (const i of [6, 5, 4]) MV.clips.clearPad(i);
+        MV.clips.launchScene(0); MV.mixer.tick(); return [MV.clips.pads[4], MV.clips.shownIds()]; })()""", [None, ["o1", "o2"]]),
+]
+
+
 # Arrangement checks: a 40-second test song, the two clips from above still on pads 1 and 2 (objects o1 and o2).
 ARR_CHECKS = [
     ("clip position maths", """[MV.arr.position({offset: 0.5, start: 10, rate: 1, loop: true, in: 0.5, out: 1.5}, 11.2).toFixed(2),
@@ -1515,11 +1605,17 @@ def make_videos(tmp):
     subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "color=c=black:s=64x36:r=30:d=4,format=yuv420p,geq=lum='60*T':cb=128:cr=128",
                     "-c:v", "libx264", "-pix_fmt", "yuv420p", "-color_range", "pc", "-g", "60", path], check=True)
     out["ramp"] = base64.b64encode(open(path, "rb").read()).decode()
-    for name, colour in (("red", "0xff0000"), ("blue", "0x0000ff")):
+    for name, colour in (("red", "0xff0000"), ("blue", "0x0000ff"), ("cdst", "0xcc6633"), ("csrc", "0x4d99e6")):
         path = os.path.join(tmp, name + ".mp4")
         subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-f", "lavfi", "-i", f"color=c={colour}:s=64x36:r=30:d=2",
                         "-c:v", "libx264", "-pix_fmt", "yuv420p", "-color_range", "pc", "-g", "5", path], check=True)
         out[name] = base64.b64encode(open(path, "rb").read()).decode()
+    # A green screen (160x90) with a red box in the middle and a pale green box on the left.
+    path = os.path.join(tmp, "gscreen.mp4")
+    subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "color=c=0x00ff00:s=160x90:r=30:d=2",
+                    "-vf", "drawbox=x=60:y=25:w=40:h=40:color=0xff0000:t=fill,drawbox=x=8:y=25:w=30:h=40:color=0x99cc80:t=fill",
+                    "-c:v", "libx264", "-pix_fmt", "yuv420p", "-color_range", "pc", "-g", "5", path], check=True)
+    out["gscreen"] = base64.b64encode(open(path, "rb").read()).decode()
     path = os.path.join(tmp, "song.wav")
     subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=110:duration=40", "-ar", "8000", "-ac", "1", path], check=True)
     out["song"] = base64.b64encode(open(path, "rb").read()).decode()
@@ -1599,10 +1695,10 @@ try:
     time.sleep(4)
     vids = make_videos(prof)
     if vids:
-        call("Runtime.evaluate", {"expression": "window._vids = " + json.dumps(vids) + ";" + HELPERS + "window._ppHelpers = " + json.dumps(PP_HELPERS) + ";"})
+        call("Runtime.evaluate", {"expression": "window._vids = " + json.dumps(vids) + ";" + HELPERS + "window._ppHelpers = " + json.dumps(PP_HELPERS) + ";" + "window._blendHelpers = " + json.dumps(BLEND_HELPERS) + ";"})
     else:
         print("skip  clip checks (no ffmpeg)")
-    checks = CHECKS + (CLIP_CHECKS + ARR_CHECKS + PP_CHECKS if vids else [])
+    checks = CHECKS + (CLIP_CHECKS + BLEND_CHECKS + ARR_CHECKS + PP_CHECKS if vids else [])
     if os.environ.get("CHECKS_FILE"):  # debugging aid: run a JSON list of [name, js, want] instead
         checks = [tuple(c) for c in json.load(open(os.environ["CHECKS_FILE"]))]
     for name, js, want in checks:

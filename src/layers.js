@@ -177,8 +177,15 @@
     const blend = el('select', 'lblend');
     blend.setAttribute('aria-label', 'Blend of ' + MV.clips.objectName(id));
     blend.title = 'How this layer is laid over what is under it';
-    MV.clips.blends.forEach((n, k) => blend.add(new Option(n, k)));
+    MV.clips.fillBlends(blend);
     blend.addEventListener('change', () => P.setOpt(id + '.blend', parseInt(blend.value, 10)));
+    // While the blend is Chroma key: a button to its key's controls (Object tab).
+    const keyB = el('button', 'btn sm lkey', 'Key');
+    keyB.title = 'The chroma key\'s colour, eyedropper, similarity, softness and spill (Object tab)';
+    keyB.hidden = true;
+    keyB.addEventListener('click', () => { MV.clips.selectObject(id); if (MV.mixer) MV.mixer.reveal(id + '.key.sim'); });
+    const bwrap = el('span', 'lbwrap');
+    bwrap.append(blend, keyB);
     const op = el('input', 'lop');
     op.type = 'range';
     op.min = 0; op.max = 1; op.step = 0.001;
@@ -198,12 +205,12 @@
     const dnB = el('button', 'btn sm lmv', '▼');
     dnB.title = 'Send backward';
     dnB.addEventListener('click', () => step(id, -1));
-    r.append(grip, chip, name, eye, blend, op, opDot, d3, upB, dnB);
+    r.append(grip, chip, name, eye, bwrap, op, opDot, d3, upB, dnB);
     r.addEventListener('click', (e) => {
       if (e.target.closest('button, select, input, .grip')) return;
       MV.clips.selectObject(id);
     });
-    r._ui = { name, eye, blend, op, d3, upB, dnB };
+    r._ui = { name, eye, blend, keyB, op, d3, upB, dnB };
     return r;
   }
 
@@ -266,6 +273,7 @@
       if (u.name.textContent !== name) { u.name.textContent = name; u.name.title = MV.clips.objectName(id); }
       const b = String(P.opt(id + '.blend', 0));
       if (u.blend.value !== b) u.blend.value = b;
+      u.keyB.hidden = b !== String(MV.clips.chromaKey);
       if (document.activeElement !== u.op) {
         const nv = String(P.norm(id + '.opacity', P.values[id + '.opacity']));
         if (u.op.value !== nv) u.op.value = nv;
