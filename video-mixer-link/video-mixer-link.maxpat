@@ -13,7 +13,7 @@
 			100.0,
 			100.0,
 			1100.0,
-			560.0
+			600.0
 		],
 		"openrect": [
 			0.0,
@@ -39,7 +39,7 @@
 		"enablehscroll": 1,
 		"enablevscroll": 1,
 		"devicewidth": 290.0,
-		"description": "Links Live's tempo, beat and levels to the browser video mixer over a WebSocket on 127.0.0.1.",
+		"description": "Links Live's tempo, beat and levels to the browser video mixer over a WebSocket: on this computer, or with Network on and a pairing code, from another computer of the local network.",
 		"digest": "",
 		"tags": "",
 		"style": "",
@@ -430,20 +430,22 @@
 					"id": "route",
 					"maxclass": "newobj",
 					"numinlets": 1,
-					"numoutlets": 4,
+					"numoutlets": 6,
 					"patching_rect": [
 						120.0,
 						330.0,
-						130.0,
+						170.0,
 						20.0
 					],
 					"outlettype": [
 						"",
 						"",
 						"",
+						"",
+						"",
 						""
 					],
-					"text": "route lom status ready"
+					"text": "route lom status ready info code"
 				}
 			},
 			{
@@ -480,7 +482,7 @@
 					"presentation": 1,
 					"presentation_rect": [
 						8.0,
-						24.0,
+						22.0,
 						196.0,
 						31.0
 					],
@@ -507,7 +509,7 @@
 					"presentation": 1,
 					"presentation_rect": [
 						36.0,
-						66.0,
+						58.0,
 						52.0,
 						15.0
 					],
@@ -526,7 +528,7 @@
 							"parameter_longname": "Port",
 							"parameter_shortname": "Port",
 							"parameter_invisible": 1,
-							"parameter_info": "The port the mixer page connects to (ws://127.0.0.1:port). Set the same port in the mixer's Setup."
+							"parameter_info": "The port the mixer page connects to. Set the same port in the mixer's Setup."
 						}
 					}
 				}
@@ -547,7 +549,7 @@
 					"presentation": 1,
 					"presentation_rect": [
 						6.0,
-						64.0,
+						56.0,
 						30.0,
 						18.0
 					]
@@ -606,8 +608,8 @@
 					],
 					"presentation": 1,
 					"presentation_rect": [
-						8.0,
-						90.0,
+						100.0,
+						58.0,
 						15.0,
 						15.0
 					],
@@ -648,8 +650,8 @@
 					"text": "Send levels",
 					"presentation": 1,
 					"presentation_rect": [
-						26.0,
-						88.0,
+						118.0,
+						56.0,
 						80.0,
 						18.0
 					]
@@ -693,21 +695,304 @@
 			},
 			{
 				"box": {
-					"id": "tready",
+					"id": "net",
+					"maxclass": "live.toggle",
+					"numinlets": 1,
+					"numoutlets": 1,
+					"patching_rect": [
+						720.0,
+						330.0,
+						15.0,
+						15.0
+					],
+					"outlettype": [
+						""
+					],
+					"presentation": 1,
+					"presentation_rect": [
+						8.0,
+						78.0,
+						15.0,
+						15.0
+					],
+					"parameter_enable": 1,
+					"varname": "Network",
+					"saved_attribute_attributes": {
+						"valueof": {
+							"parameter_type": 2,
+							"parameter_enum": [
+								"off",
+								"on"
+							],
+							"parameter_mmax": 1.0,
+							"parameter_initial_enable": 1,
+							"parameter_initial": [
+								0.0
+							],
+							"parameter_longname": "Network",
+							"parameter_shortname": "Network",
+							"parameter_invisible": 1,
+							"parameter_info": "Let mixer pages on other computers of this network connect, with the pairing code shown."
+						}
+					}
+				}
+			},
+			{
+				"box": {
+					"id": "netl",
+					"maxclass": "comment",
+					"numinlets": 1,
+					"numoutlets": 0,
+					"patching_rect": [
+						740.0,
+						328.0,
+						60.0,
+						18.0
+					],
+					"text": "Network",
+					"presentation": 1,
+					"presentation_rect": [
+						26.0,
+						76.0,
+						60.0,
+						18.0
+					]
+				}
+			},
+			{
+				"box": {
+					"id": "inet",
 					"maxclass": "newobj",
+					"numinlets": 2,
+					"numoutlets": 1,
+					"patching_rect": [
+						720.0,
+						360.0,
+						30.0,
+						20.0
+					],
+					"outlettype": [
+						"int"
+					],
+					"text": "i 0"
+				}
+			},
+			{
+				"box": {
+					"id": "pnet",
+					"maxclass": "newobj",
+					"numinlets": 1,
+					"numoutlets": 1,
+					"patching_rect": [
+						720.0,
+						390.0,
+						92.0,
+						20.0
+					],
+					"outlettype": [
+						""
+					],
+					"text": "prepend network"
+				}
+			},
+			{
+				"box": {
+					"id": "code",
+					"maxclass": "live.numbox",
 					"numinlets": 1,
 					"numoutlets": 2,
 					"patching_rect": [
+						520.0,
+						440.0,
+						60.0,
+						15.0
+					],
+					"outlettype": [
+						"",
+						"float"
+					],
+					"parameter_enable": 1,
+					"varname": "Pairing Code",
+					"saved_attribute_attributes": {
+						"valueof": {
+							"parameter_type": 0,
+							"parameter_unitstyle": 0,
+							"parameter_mmin": 0.0,
+							"parameter_mmax": 999999.0,
+							"parameter_initial_enable": 1,
+							"parameter_initial": [
+								0.0
+							],
+							"parameter_longname": "Pairing Code",
+							"parameter_shortname": "Code",
+							"parameter_invisible": 1,
+							"parameter_info": "The code a mixer on another computer must send (0: none made yet)."
+						}
+					}
+				}
+			},
+			{
+				"box": {
+					"id": "icode",
+					"maxclass": "newobj",
+					"numinlets": 2,
+					"numoutlets": 1,
+					"patching_rect": [
+						520.0,
+						470.0,
+						50.0,
+						20.0
+					],
+					"outlettype": [
+						"int"
+					],
+					"text": "i 0"
+				}
+			},
+			{
+				"box": {
+					"id": "pcode",
+					"maxclass": "newobj",
+					"numinlets": 1,
+					"numoutlets": 1,
+					"patching_rect": [
+						520.0,
+						500.0,
+						76.0,
+						20.0
+					],
+					"outlettype": [
+						""
+					],
+					"text": "prepend code"
+				}
+			},
+			{
+				"box": {
+					"id": "renew",
+					"maxclass": "live.text",
+					"numinlets": 1,
+					"numoutlets": 2,
+					"patching_rect": [
+						620.0,
+						440.0,
+						64.0,
+						16.0
+					],
+					"outlettype": [
+						"",
+						""
+					],
+					"text": "New code",
+					"presentation": 1,
+					"presentation_rect": [
+						100.0,
+						77.0,
+						64.0,
+						16.0
+					],
+					"texton": "New code",
+					"mode": 0,
+					"parameter_enable": 0
+				}
+			},
+			{
+				"box": {
+					"id": "trenew",
+					"maxclass": "newobj",
+					"numinlets": 1,
+					"numoutlets": 1,
+					"patching_rect": [
+						620.0,
+						470.0,
+						24.0,
+						20.0
+					],
+					"outlettype": [
+						"bang"
+					],
+					"text": "t b"
+				}
+			},
+			{
+				"box": {
+					"id": "mrenew",
+					"maxclass": "message",
+					"numinlets": 2,
+					"numoutlets": 1,
+					"patching_rect": [
+						620.0,
+						500.0,
+						54.0,
+						20.0
+					],
+					"outlettype": [
+						""
+					],
+					"text": "newcode"
+				}
+			},
+			{
+				"box": {
+					"id": "setinfo",
+					"maxclass": "newobj",
+					"numinlets": 1,
+					"numoutlets": 1,
+					"patching_rect": [
+						340.0,
+						360.0,
+						70.0,
+						20.0
+					],
+					"outlettype": [
+						""
+					],
+					"text": "prepend set"
+				}
+			},
+			{
+				"box": {
+					"id": "info",
+					"maxclass": "comment",
+					"numinlets": 1,
+					"numoutlets": 0,
+					"patching_rect": [
+						340.0,
+						390.0,
+						200.0,
+						56.0
+					],
+					"text": "Network off: pages on this computer only.",
+					"presentation": 1,
+					"presentation_rect": [
+						8.0,
+						96.0,
+						200.0,
+						56.0
+					],
+					"presentation_linecount": 4,
+					"linecount": 4
+				}
+			},
+			{
+				"box": {
+					"id": "tready",
+					"maxclass": "newobj",
+					"numinlets": 1,
+					"numoutlets": 4,
+					"patching_rect": [
 						120.0,
 						360.0,
-						34.0,
+						60.0,
 						20.0
 					],
 					"outlettype": [
 						"bang",
+						"bang",
+						"bang",
 						"bang"
 					],
-					"text": "t b b"
+					"text": "t b b b b"
 				}
 			},
 			{
@@ -986,41 +1271,11 @@
 					"presentation": 1,
 					"presentation_rect": [
 						6.0,
-						4.0,
+						2.0,
 						160.0,
 						20.0
 					],
 					"fontsize": 12.0
-				}
-			},
-			{
-				"box": {
-					"id": "hint",
-					"maxclass": "comment",
-					"numinlets": 1,
-					"numoutlets": 0,
-					"patching_rect": [
-						20.0,
-						490.0,
-						200.0,
-						31.0
-					],
-					"text": "Open the mixer page: it connects by itself.",
-					"presentation": 1,
-					"presentation_rect": [
-						6.0,
-						112.0,
-						200.0,
-						31.0
-					],
-					"presentation_linecount": 2,
-					"linecount": 2,
-					"textcolor": [
-						0.6,
-						0.6,
-						0.6,
-						1.0
-					]
 				}
 			}
 		],
@@ -1364,6 +1619,150 @@
 			{
 				"patchline": {
 					"source": [
+						"net",
+						0
+					],
+					"destination": [
+						"inet",
+						0
+					]
+				}
+			},
+			{
+				"patchline": {
+					"source": [
+						"inet",
+						0
+					],
+					"destination": [
+						"pnet",
+						0
+					]
+				}
+			},
+			{
+				"patchline": {
+					"source": [
+						"pnet",
+						0
+					],
+					"destination": [
+						"node",
+						0
+					]
+				}
+			},
+			{
+				"patchline": {
+					"source": [
+						"route",
+						4
+					],
+					"destination": [
+						"code",
+						0
+					]
+				}
+			},
+			{
+				"patchline": {
+					"source": [
+						"code",
+						0
+					],
+					"destination": [
+						"icode",
+						0
+					]
+				}
+			},
+			{
+				"patchline": {
+					"source": [
+						"icode",
+						0
+					],
+					"destination": [
+						"pcode",
+						0
+					]
+				}
+			},
+			{
+				"patchline": {
+					"source": [
+						"pcode",
+						0
+					],
+					"destination": [
+						"node",
+						0
+					]
+				}
+			},
+			{
+				"patchline": {
+					"source": [
+						"renew",
+						0
+					],
+					"destination": [
+						"trenew",
+						0
+					]
+				}
+			},
+			{
+				"patchline": {
+					"source": [
+						"trenew",
+						0
+					],
+					"destination": [
+						"mrenew",
+						0
+					]
+				}
+			},
+			{
+				"patchline": {
+					"source": [
+						"mrenew",
+						0
+					],
+					"destination": [
+						"node",
+						0
+					]
+				}
+			},
+			{
+				"patchline": {
+					"source": [
+						"route",
+						3
+					],
+					"destination": [
+						"setinfo",
+						0
+					]
+				}
+			},
+			{
+				"patchline": {
+					"source": [
+						"setinfo",
+						0
+					],
+					"destination": [
+						"info",
+						0
+					]
+				}
+			},
+			{
+				"patchline": {
+					"source": [
 						"route",
 						2
 					],
@@ -1392,7 +1791,31 @@
 						1
 					],
 					"destination": [
+						"inet",
+						0
+					]
+				}
+			},
+			{
+				"patchline": {
+					"source": [
+						"tready",
+						2
+					],
+					"destination": [
 						"ilev",
+						0
+					]
+				}
+			},
+			{
+				"patchline": {
+					"source": [
+						"tready",
+						3
+					],
+					"destination": [
+						"icode",
 						0
 					]
 				}

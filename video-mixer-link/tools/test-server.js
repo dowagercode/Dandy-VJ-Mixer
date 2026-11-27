@@ -34,9 +34,9 @@ function clientFrame(opcode, text, fin) {
 }
 
 // A raw connection: handshake, then frames in and out.
-function raw(port, headers) {
+function raw(port, headers, host) {
   return new Promise((resolve) => {
-    const s = net.connect(port, '127.0.0.1');
+    const s = net.connect(port, host || '127.0.0.1');
     const key = crypto.randomBytes(16).toString('base64');
     let buf = Buffer.alloc(0);
     let head = null;
@@ -55,7 +55,7 @@ function raw(port, headers) {
       for (const f of r.frames) frames.push({ op: f.opcode, text: f.payload.toString() , masked: f.masked, raw: f.payload });
     });
     s.on('error', () => {});
-    s.write('GET / HTTP/1.1\r\nHost: 127.0.0.1:' + port + '\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n' +
+    s.write('GET / HTTP/1.1\r\nHost: ' + (host || '127.0.0.1') + ':' + port + '\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n' +
       'Sec-WebSocket-Key: ' + key + '\r\nSec-WebSocket-Version: 13\r\n' + (headers || '') + '\r\n');
   });
 }
@@ -81,7 +81,8 @@ function raw(port, headers) {
   link.start(0);
   await until(() => link.port > 0);
   const port = link.port;
-  check('listens, and says so', outs.slice(-1)[0].join(' '), 'status listening on ' + port + ' · 0 clients');
+  check('listens on 127.0.0.1, and says so', [link.host, outs.filter((o) => o[0] === 'status').slice(-1)[0].join(' ')], ['127.0.0.1', 'status listening on ' + port + ' · 0 clients']);
+  check('  ...the address line says network is off', link.infoText, 'Network off: pages on this computer only.');
 
   const hasWS = typeof WebSocket === 'function';
   if (!hasWS) console.log('skip  Node has no WebSocket client (Node 22+): raw socket checks only');
@@ -91,7 +92,12 @@ function raw(port, headers) {
     ws.onmessage = (e) => got.push(JSON.parse(e.data));
     await until(() => got.length >= 2);
     check('a client gets hello, then the state', got.slice(0, 2).map((m) => m.type), ['hello', 'state']);
-    check('  ...and the status line counts it', outs.slice(-1)[0].slice(-3), ['·', '1', 'client']);
+    check('  ...and the status line counts it', outs.filter((o) => o[0] === 'status').slice(-1)[0].slice(-3), ['·', '1', 'client']);
+    clock = 1500;
+    ws.send(JSON.stringify({ type: 'time', id: 7, t0: 123.5 }));
+    await until(() => got.some((m) => m.type === 'time'));
+    check('a time ping is answered with the device clock', got.find((m) => m.type === 'time'), { type: 'time', id: 7, t0: 123.5, t1: 1500 });
+    got.splice(got.findIndex((m) => m.type === 'time'), 1);
     link.lom('tempo', 128);
     link.lom('is_playing', 1);
     link.lom('signature_numerator', 3);
@@ -182,6 +188,111 @@ function raw(port, headers) {
   other.stop();
   link.stop();
 
+  // ---- Network on: other computers, with the pairing code ----
+  check('private addresses: LAN yes, internet no', ['192.168.1.20', '10.0.0.5', '172.20.1.1', '::ffff:192.168.0.9', '127.0.0.1', '8.8.8.8', '172.32.0.1', '2600:381::1', 'fd12::3'].map(L.privateAddress),
+    [true, true, true, true, true, false, false, false, true]);
+  check('LAN origins: private address or name.local', ['http://192.168.1.5:8000', 'http://studio.local', 'https://example.com', 'http://192.168.1.5.evil.com', 'null'].map(L.lanOrigin), [true, true, false, false, false]);
+  check('addresses shown: IPv4 of real adapters only (Windows names too)', L.lanAddresses({
+    'vEthernet (WSL)': [{ family: 'IPv4', address: '172.20.1.1' }], 'Loopback Pseudo-Interface 1': [{ family: 'IPv4', address: '127.0.0.1', internal: true }],
+    'Wi-Fi': [{ family: 'IPv4', address: '169.254.3.3' }, { family: 4, address: '192.168.0.7' }, { family: 'IPv6', address: 'fe80::1' }],
+    en0: [{ family: 'IPv4', address: '10.0.1.4' }], utun3: [{ family: 'IPv4', address: '10.8.0.2' }] }), ['192.168.0.7', '10.0.1.4']);
+  let remote = false;   // pretend the next connections come from another computer
+  const nouts = [];
+  const nlink = L.createLink({ out: (...w) => nouts.push(w), now: () => clock, isLocal: () => !remote, codeDelay: 0, settle: 0, name: 'studio.local' });
+  nlink.start(0);
+  await until(() => nlink.listening);
+  nlink.setNetwork(1);
+  await until(() => nlink.listening && nlink.code.length === 6);
+  const nport = nlink.port;
+  const code = nlink.code;
+  check('network on: listens on every interface, makes a code and gives it to the patch to keep', [nlink.host, nlink.listening, /^\d{6}$/.test(code), nouts.some((o) => o[0] === 'code' && String(o[1]).padStart(6, '0') === code)],
+    ['0.0.0.0', true, true, true]);
+  check('  ...the address line has the addresses, the name, the port and the code', new RegExp('^Other computers: .*studio\\.local · port ' + nport + ' · code ' + code + '$').test(nlink.infoText) || nlink.infoText, true);
+  check('  ...and the status line says network', nouts.filter((o) => o[0] === 'status').slice(-1)[0].join(' '), 'status listening on ' + nport + ' for the network · 0 clients');
+  const lan = L.lanAddresses()[0];
+  if (lan) {
+    const rl = await raw(nport, 'Origin: null\r\n', lan);
+    check('  ...a connection to this computer\'s network address (' + lan + ') is answered', /^HTTP\/1.1 101/.test(rl.head()), true);
+    rl.s.destroy();
+    await until(() => nlink.clients === 0);
+  } else console.log('skip  no network address to connect to');
+  nlink.setCode(Number(code)); // the patch's echo of the code it was given: no change
+  check('  ...the patch echoing the code back changes nothing', nlink.code, code);
+
+  // A page by WebSocket: what it is told, and how it is closed.
+  function page(first) {
+    return new Promise((resolve) => {
+      const p = { msgs: [], code: null, reason: null };
+      const w = new WebSocket('ws://127.0.0.1:' + nport);
+      p.ws = w;
+      w.onopen = () => { for (const m of first || []) w.send(JSON.stringify(m)); };
+      w.onmessage = (e) => p.msgs.push(JSON.parse(e.data));
+      w.onclose = (e) => { p.code = e.code; p.reason = e.reason; resolve(p); };
+      setTimeout(() => resolve(p), 600);
+    });
+  }
+  if (hasWS) {
+    remote = false;
+    const here = await page([]);
+    check('a page on this computer needs no code', [here.msgs.map((m) => m.type).slice(0, 2), here.code, nlink.clients], [['hello', 'state'], null, 1]);
+    here.ws.close();
+    await until(() => nlink.clients === 0);
+    remote = true;
+    nouts.length = 0;
+    const none = await page([{ type: 'play' }, { type: 'hello' }]);
+    check('another computer without a code is refused, told why, and its commands ignored', [none.msgs, none.code, none.reason, nouts.some((o) => o[0] === 'lom')],
+      [[], 4001, 'pairing code needed: type the code shown on the device', false]);
+    const who = await page([{ type: 'who' }]);
+    check('  ..."who are you" tells only the name and that a code is needed', who.msgs, [{ type: 'who', device: 'video-mixer-link', name: 'studio.local', code: true }]);
+    who.ws.close();
+    const bad = code === '111111' ? '222222' : '111111';
+    const wrong = await page([{ type: 'hello', code: bad }]);
+    check('  ...a wrong code is refused', [wrong.msgs, wrong.code, wrong.reason], [[], 4003, 'wrong pairing code']);
+    const good = await page([{ type: 'hello', code: code.slice(0, 3) + ' ' + code.slice(3) }]);
+    check('  ...the right code (spaces allowed) gets hello and the state', [good.msgs.map((m) => m.type), good.msgs[0].network, good.code, nlink.clients], [['hello', 'state'], true, null, 1]);
+    nouts.length = 0;
+    clock = 9000;
+    good.ws.send(JSON.stringify({ type: 'play' }));
+    good.ws.send(JSON.stringify({ type: 'time', id: 1, t0: 5 }));
+    await until(() => good.msgs.some((m) => m.type === 'time'));
+    check('  ...then its commands count and time pings are answered', [nouts.filter((o) => o[0] === 'lom'), good.msgs.find((m) => m.type === 'time')],
+      [[['lom', 'call', 'start_playing']], { type: 'time', id: 1, t0: 5, t1: 9000 }]);
+    clock = 10000;
+    nlink.lom('current_song_time', 3.25);
+    await until(() => good.msgs.some((m) => m.beat === 3.25));
+    check('  ...and the state, levels and all, as on this computer', ['levels' in good.msgs.slice(-1)[0], good.msgs.slice(-1)[0].t], [true, 10000]);
+    // too many wrong codes: locked for a minute, even with the right one
+    for (let i = 0; i < 5; i++) await page([{ type: 'hello', code: bad }]);
+    const lockedOut = await page([{ type: 'hello', code }]);
+    check('five wrong codes in a minute lock pairing, even with the right code', [lockedOut.code, lockedOut.reason], [4029, 'too many wrong pairing codes: wait a minute']);
+    clock += 61000;
+    const after = await page([{ type: 'hello', code }]);
+    check('  ...a minute later the right code works again', [after.msgs.map((m) => m.type).slice(0, 1), after.code], [['hello'], null]);
+    after.ws.close();
+    // a new code sends away the pages paired with the old one
+    nouts.length = 0;
+    const closed = new Promise((res) => { good.ws.onclose = (e) => res([e.code, e.reason]); });
+    nlink.newCode();
+    check('New code: another code, kept by the patch', [nlink.code !== code, nouts.some((o) => o[0] === 'code')], [true, true]);
+    check('  ...and the pages paired with the old one are sent away', await closed, [4003, 'the pairing code was changed on the device']);
+  }
+  // a page served by a computer of the network: allowed only with Network on, and then with the code even from here
+  remote = false;
+  const lanPage = await raw(nport, 'Origin: http://192.168.1.5:8000\r\n');
+  await wait(100);
+  check('a page served from the network needs the code even on this computer', [/^HTTP\/1.1 101/.test(lanPage.head()), lanPage.frames.length, nlink.pending], [true, 0, 1]);
+  lanPage.s.destroy();
+  const site = await raw(nport, 'Origin: https://example.com\r\n');
+  check('  ...a web site is still refused', /^HTTP\/1.1 403/.test(site.head()), true);
+  site.s.destroy();
+  nlink.setNetwork(0);
+  await until(() => nlink.listening);
+  check('network off: back on 127.0.0.1 only', [nlink.host, nlink.infoText], ['127.0.0.1', 'Network off: pages on this computer only.']);
+  const lanPage2 = await raw(nlink.port, 'Origin: http://192.168.1.5:8000\r\n');
+  check('  ...and a page served from the network is refused again', /^HTTP\/1.1 403/.test(lanPage2.head()), true);
+  lanPage2.s.destroy();
+  nlink.stop();
+
   // Inside Max: the script run as node.script runs it, with a stand-in max-api
   // module that records what goes out and plays the patch's part.
   const fs = require('fs');
@@ -193,7 +304,7 @@ function raw(port, headers) {
     const say = (w) => process.stdout.write(JSON.stringify(w) + '\\n');
     module.exports = {
       addHandlers(o) { Object.assign(h, o); },
-      outlet(...w) { say(w); if (w[0] === 'ready') { h.port(Number(process.env.VML_PORT)); h.levels(0); } return Promise.resolve(); },
+      outlet(...w) { say(w); if (w[0] === 'ready') { h.code(0); h.levels(0); h.network(0); h.port(Number(process.env.VML_PORT)); } return Promise.resolve(); },
       post(t) { say(['post', t]); },
       registerShutdownHook() {},
     };`);

@@ -24,15 +24,24 @@ LINK_PORT = free_port()
 
 class LiveStub:
     """A stand-in for the video-mixer-link device's WebSocket server, to check the
-    page's real WebSocket code: it says hello, sends Live's state (97 BPM, stopped)
-    twenty times a second and keeps what the page sends."""
+    page's real WebSocket code. It acts as a device on another computer: it wants
+    the pairing code CODE in the page's hello (else it closes with the device's
+    refusal), then says hello and sends Live's state (97 BPM, stopped) twenty times
+    a second. It answers "who are you" (Find) and time pings, these on a clock
+    OFFSET ms away from real time and DELAY seconds late each way, as across a
+    network. It keeps what the page sends, the Host each page asked for, and how
+    many pages are connected."""
+    CODE, OFFSET, DELAY = "123456", 1234567.0, 0.015
     def __init__(self, port):
         self.port, self.got, self.done, self.srv = port, [], threading.Event(), None
+        self.t0, self.hosts, self.hellos, self.active, self.lock = time.time(), [], [], 0, threading.Lock()
+    def clock(self):
+        return (time.time() - self.t0) * 1000 + self.OFFSET
     def start(self):
         self.srv = socket.socket()
         self.srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         self.srv.bind(("127.0.0.1", self.port))
-        self.srv.listen(4)
+        self.srv.listen(16)
         self.srv.settimeout(0.2)
         threading.Thread(target=self.run, daemon=True).start()
         return True
@@ -42,6 +51,20 @@ class LiveStub:
             except (socket.timeout, OSError): continue
             threading.Thread(target=self.serve, args=(c,), daemon=True).start()
     def serve(self, c):
+        with self.lock: self.active += 1
+        out = threading.Lock()
+        def send(op, p):
+            n = len(p)
+            head = bytes([0x80 | op, n]) if n < 126 else bytes([0x80 | op, 126, n >> 8, n & 255])
+            with out: c.sendall(head + p)
+        def frame(obj): send(1, json.dumps(obj).encode())
+        def close(code, reason): send(8, bytes([code >> 8, code & 255]) + reason.encode())
+        def answer(m):  # a time ping: late on the way in, the clock read, late on the way out
+            time.sleep(self.DELAY)
+            t1 = round(self.clock(), 3)
+            time.sleep(self.DELAY)
+            try: frame({"type": "time", "id": m.get("id"), "t0": m.get("t0"), "t1": t1})
+            except OSError: pass
         try:
             data = b""
             while b"\r\n\r\n" not in data:
@@ -49,16 +72,15 @@ class LiveStub:
                 if not d: return
                 data += d
             key = re.search(rb"Sec-WebSocket-Key: *(\S+)", data, re.I).group(1)
+            host = re.search(rb"\r\nHost: *(\S+)", data, re.I)
+            self.hosts.append(host.group(1).decode() if host else None)
             accept = base64.b64encode(hashlib.sha1(key + b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11").digest())
             c.sendall(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " + accept + b"\r\n\r\n")
-            def frame(obj):
-                p = json.dumps(obj).encode()
-                c.sendall(bytes([0x81, len(p)]) + p)  # all under 126 bytes
-            frame({"type": "hello", "device": "video-mixer-link", "version": 1, "port": self.port, "levels": False})
             c.settimeout(0.05)
-            buf, t0 = data.split(b"\r\n\r\n", 1)[1], time.time()
+            buf, paired = data.split(b"\r\n\r\n", 1)[1], False
             while not self.done.is_set():
-                frame({"type": "state", "t": round((time.time() - t0) * 1000, 1), "playing": False, "tempo": 97, "num": 4, "den": 4, "beat": 0})
+                if paired:
+                    frame({"type": "state", "t": round(self.clock(), 1), "playing": False, "tempo": 97, "num": 4, "den": 4, "beat": 0})
                 try:
                     d = c.recv(4096)
                     if not d: return
@@ -69,11 +91,27 @@ class LiveStub:
                     n, mask = buf[1] & 0x7F, buf[2:6]
                     op, payload = buf[0] & 0x0F, bytes(b ^ mask[i % 4] for i, b in enumerate(buf[6:6 + n]))
                     buf = buf[6 + n:]
-                    if op == 1: self.got.append(json.loads(payload))
                     if op == 8: return
+                    if op != 1: continue
+                    m = json.loads(payload)
+                    if m.get("type") == "who":
+                        frame({"type": "who", "device": "video-mixer-link", "name": "stub-live", "code": not paired})
+                    elif m.get("type") == "hello":
+                        self.hellos.append(m)
+                        if m.get("code") != self.CODE:
+                            if m.get("code"): close(4003, "wrong pairing code")
+                            else: close(4001, "pairing code needed")
+                            return
+                        paired = True
+                        frame({"type": "hello", "device": "video-mixer-link", "version": 2, "port": self.port, "levels": False, "network": True, "name": "stub-live"})
+                    elif m.get("type") == "time" and paired:
+                        threading.Thread(target=answer, args=(m,), daemon=True).start()
+                    elif paired:
+                        self.got.append(m)
         except OSError:
             pass
         finally:
+            with self.lock: self.active -= 1
             c.close()
     def stop(self):
         self.done.set()
@@ -83,6 +121,10 @@ class LiveStub:
         t0 = time.time()
         while len(self.got) < n and time.time() - t0 < secs: time.sleep(0.05)
         return [m.get("type") for m in self.got]
+    def wait_active(self, n, secs=3):
+        t0 = time.time()
+        while self.active != n and time.time() - t0 < secs: time.sleep(0.05)
+        return self.active
 
 stub = LiveStub(LINK_PORT)
 
@@ -279,21 +321,62 @@ CHECKS = [
     ("  ...losing it: grey again, the page's clock carries on at Live's tempo, tries again after 1, 2, 4, 5 s", """(() => { _lk.delays.length = 0; _lk.fail();
         const tap = Array.from(document.querySelectorAll('#tempo .btn')).find(b => b.textContent === 'Tap');
         const st = [MV.link.state, document.getElementById('liveLight').classList.contains('on'), MV.tempo.following, tap.disabled, MV.tempo.bpm,
-          /^Not connected\\. Looking for the device on port \\d+ every 1 s\\.$/.test(document.querySelector('#linkSetup .linkstatus').textContent)];
+          /^Not connected\\. Looking for the device on 127\\.0\\.0\\.1, port \\d+ every 1 s\\.$/.test(document.querySelector('#linkSetup .linkstatus').textContent)];
         for (let i = 0; i < 5; i++) { _lk.retry(); _lk.fail(); }
         const d = _lk.delays.slice(); _lk.retry(); _lk.open(); _lk.fail(); return st.concat([d, _lk.delays.slice(-1)[0]]); })()""",
      ["off", False, False, False, 120, True, [1000, 2000, 4000, 5000, 5000, 5000], 1000]),
     ("  ...the palette has Connect to Live and Follow Live tempo", """(() => { key('/'); const i = document.getElementById('palInput'); i.value = 'live'; i.dispatchEvent(new Event('input'));
         const l = MV.palette.labels(); i.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}));
         return ['Connect to Live', 'Follow Live tempo'].map(x => l.includes(x)); })()""", [True, True]),
-    # the same through a real WebSocket, to a stand-in device in this script
+    # another computer: the host and the pairing code, refusals, the two clocks
+    ("Live link, Host field: an address, a name.local, ws:// and :port taken off", """[MV.link.parseHost('ws://192.168.1.20:50000/'), MV.link.parseHost(' Studio.local '),
+        MV.link.parseHost('fe80::1'), MV.link.parseHost('not a host!'), MV.link.parseHost('')]""",
+     [{"host": "192.168.1.20", "port": 50000}, {"host": "studio.local", "port": None}, {"host": "[fe80::1]", "port": None}, None, {"host": "127.0.0.1", "port": None}]),
+    ("  ...the Host typed is used, and the code goes in the page's hello", """(() => { window._setLink = (h, c) => { const hf = document.getElementById('linkHost'), cf = document.getElementById('linkCode');
+          hf.value = h; hf.dispatchEvent(new Event('change')); cf.value = c; cf.dispatchEvent(new Event('change')); };
+        _setLink('Studio.local', '123 456'); const s = _lk.sockets.slice(-1)[0], st = MV.link.statusText; _lk.sent.length = 0; _lk.open();
+        return [document.getElementById('linkHost').value, document.getElementById('linkCode').value, s.url === 'ws://studio.local:' + MV.link.port,
+          /^Not connected yet: trying studio\\.local, port \\d+…$/.test(st), _lk.sent[0], MV.link.state]; })()""",
+     ["studio.local", "123456", True, True, {"type": "hello", "client": "video-mixer", "version": 2, "code": "123456"}, "connecting"]),
+    ("  ...a wrong code: refused, says why, stops trying", """(() => { _lk.delays.length = 0; _lk.refuse(4003, 'wrong pairing code');
+        return [MV.link.state, _lk.delays.length, document.querySelector('#linkSetup .linkstatus').textContent, /refused/.test(document.getElementById('liveLight').title)]; })()""",
+     ["off", 0, "Refused by the device on studio.local: wrong pairing code. Type the pairing code shown on the device, then press Connect.", True]),
+    ("  ...time pings: the offset and round trip from the quickest answer place Live's beat", """(() => { MV.link.connect(); _lk.open(); MV.tempo.fakeNow(600000);
+        _lk.feed({type: 'hello', device: 'video-mixer-link', version: 2, port: 49731, levels: true, network: true, name: 'studio.local'});
+        const last = () => _lk.sent.filter(m => m.type === 'time').slice(-1)[0];
+        const p1 = last(); MV.tempo.fakeNow(600040); _lk.feed({type: 'time', id: p1.id, t0: p1.t0, t1: 5020});
+        MV.link.ping(); const p2 = last(); MV.tempo.fakeNow(600050); _lk.feed({type: 'time', id: p2.id, t0: p2.t0, t1: 5047});
+        MV.link.ping(); const p3 = last(); MV.tempo.fakeNow(600130); _lk.feed({type: 'time', id: p3.id, t0: p3.t0, t1: 5100});
+        const s = MV.link.sync; _lk.feed({type: 'state', t: 5100, playing: true, tempo: 120, num: 4, den: 4, beat: 8});
+        return [p1.t0, s.rtt, s.offset, s.samples, Math.round(MV.tempo.beat() * 1000) / 1000,
+          /^Connected to Live on studio\\.local, port \\d+ · 10 ms · 120 BPM/.test(document.querySelector('#linkSetup .linkstatus').textContent),
+          /round trip 10 ms/.test(document.getElementById('liveLight').title)]; })()""",
+     [600000, 10, 594998, 3, 8.064, True, True]),
+    ("  ...tidy", "(_setLink('127.0.0.1', ''), MV.params.setOpt('link.hosts', []), MV.tempo.fakeNow(null), [MV.link.host, document.getElementById('linkCode').value])", ["127.0.0.1", ""]),
+    # the same through a real WebSocket, to a stand-in device in this script (acting as one on another computer)
     ("Live link over a real WebSocket: a stand-in device starts", lambda: stub.start(), True),
-    ("  ...the page finds it and follows its tempo", WAIT % "(window._lc || (window._lc = (MV.tempo.fakeNow(null), MV.link.fake(null), 1)), MV.link.connected && MV.tempo.bpm === 97)", True),
+    ("  ...the page goes to the Host typed; a wrong code is refused and it says why", WAIT % """(window._lc || (window._lc = (MV.link.fake(null), _setLink('localhost', '000000'), 1)),
+        !!MV.link.refused && /^Refused by the device on localhost: wrong pairing code/.test(document.querySelector('#linkSetup .linkstatus').textContent))""", True),
+    ("  ...the stand-in was asked for by that name, with that code", lambda: [stub.hosts[-1], stub.hellos[-1].get("code")], ["localhost:%d" % LINK_PORT, "000000"]),
+    ("  ...the right code: connected, following its tempo", WAIT % "(window._lc2 || (window._lc2 = (_setLink('localhost', '123456'), 1)), MV.link.connected && MV.tempo.bpm === 97)", True),
+    ("  ...the clocks: its offset found through the delay, the round trip shown", (WAIT % "MV.link.sync && MV.link.sync.samples >= 6").replace("r(true)", """r([Math.abs(MV.link.sync.offset - (%r - performance.timeOrigin)) < 4 || MV.link.sync.offset - (%r - performance.timeOrigin),
+        MV.link.sync.rtt >= 30 && MV.link.sync.rtt < 300 || MV.link.sync.rtt,
+        /^Connected to Live on localhost, port \\d+ · \\d+ ms · 97 BPM/.test(document.querySelector('#linkSetup .linkstatus').textContent)])""" % ((stub.t0 * 1000 - stub.OFFSET,) * 2)), [True, True, True]),
     ("  ...Play goes to it", "(MV.params.setOpt('link.transport', true), MV.mixer.togglePlay(), MV.params.setOpt('link.transport', false), true)", True),
     ("  ...and it gets 'play'", lambda: stub.wait_for(1), ["play"]),
+    ("Find: saved hosts and the list asked, 'who are you' answered with the name and that a code is needed", """(MV.params.setOpt('link.hosts', ['127.0.0.1']),
+        MV.link.find({hosts: ['127.0.0.3', '127.0.0.4']}).then(f => [f.map(d => [d.host, d.name, d.code]).sort(), MV.link.finding,
+          document.querySelectorAll('#linkSetup .linkfoundlist button').length, /^Done\\. Found 2/.test(document.querySelector('#linkSetup .linkfind .hint').textContent)]))""",
+     [[["127.0.0.1", "stub-live", True], ["localhost", "stub-live", True]], None, 2, True]),
+    ("  ...every probe is closed afterwards: one page left on the stand-in", lambda: stub.wait_active(1), 1),
+    ("  ...clicking one puts it in the Host field and connects (the code is there)", WAIT % """(window._lc3 || (window._lc3 = (Array.from(document.querySelectorAll('#linkSetup .linkfoundlist button')).find(b => b.dataset.host === '127.0.0.1').click(), 1)),
+        document.getElementById('linkHost').value === '127.0.0.1' && MV.link.connected)""", True),
+    ("  ...Cancel stops at once", """(() => { const all = []; for (let i = 10; i < 200; i++) all.push('127.0.0.' + i); const p = MV.link.find({hosts: all}); const was = !!MV.link.finding;
+        MV.link.stopFind(); return p.then(() => [was, MV.link.finding, document.querySelector('#linkSetup .linkfind .hint').textContent.slice(0, 8)]); })()""",
+     [True, None, "Stopped."]),
     ("  ...it stops: the light goes grey and the page's own clock runs again", lambda: stub.stop(), True),
     ("  ...grey", WAIT % "!MV.link.connected && !MV.tempo.following && !document.getElementById('liveLight').classList.contains('on')", True),
-    ("  ...tidy", "(MV.tempo.setBpm(120), MV.tempo.bpm)", 120),
+    ("  ...tidy", "(_setLink('127.0.0.1', ''), MV.params.setOpt('link.hosts', []), MV.tempo.setBpm(120), MV.tempo.bpm)", 120),
     ("strobe sync locks the flashes to the beat", """(() => { const fx = MV.mixer.fx; const chs = MV.clips.state().map(s => Object.assign({}, s, {chain: []}));
         const p = {}; for (const s of MV.effects.TYPES.strobe.params) p[s.id] = s.def; Object.assign(p, {sync: 1, div: 2, duty: 0.5, colour: 1, amount: 1, rate: 30});
         const run = (beat) => { fx.frame({channels: chs, chain: [{key: 'test:strobe', type: 'strobe', on: true, p}], order: [0, 1, 2, 3], beat, bps: 2}, 1, 3.3, 1 / 60);
