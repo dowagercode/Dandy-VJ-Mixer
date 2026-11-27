@@ -807,7 +807,9 @@
     const mixT = targetOf('mix');
     makeGroup(mixT, 'mix');
     addMenu(mixT);
-    mixT.group.append(plainCard(mixT, 'output', 'Output', [FPS.id], [FPS.id]));
+    const oc = plainCard(mixT, 'output', 'Output', [FPS.id], [FPS.id]);
+    oc.insertBefore(MV.format.card(), oc.children[1]);
+    mixT.group.append(oc);
     placeCards(mixT);
     unfold('mix', P.opt('ui.open.mix', null));
 
@@ -1286,6 +1288,7 @@
     { label: 'Play / pause', id: 'play', keys: 'Space' },
     { label: 'Record arrangement', id: 'arr.rec', keys: 'R' },
     { label: 'Record output', id: 'rec.out', keys: '⇧R' },
+    { label: 'Fit arrangement to screen', id: 'out.fit' },
     { label: 'Follow arrangement', id: 'arr.follow' },
     { label: 'Autopilot', id: 'scene.auto' },
     { label: 'MIDI map mode', id: 'ui.map', keys: 'M' },
@@ -1303,6 +1306,7 @@
     const push = (o) => out.push(Object.assign({ value: () => valueOf(o.id), mapping: () => (o.id ? MV.midi.short(o.id) : '') }, o));
     for (const a of ACTIONS) push({ label: a.label, id: a.id, keys: a.keys, kind: 'action', run: () => { const x = P.target(a.id); if (x) x.fire(); } });
     push({ label: 'Output window', kind: 'action', keys: 'O', run: () => MV.output.toggle() });
+    for (const a of MV.format.ASPECTS) push({ label: 'Output format: ' + a, kind: 'action', value: () => (MV.format.aspect === a ? 'on' : ''), run: () => MV.format.set(a, null) });
     push({ label: 'Push screen: connect or let go', kind: 'action', run: () => MV.push2.press() });
     push({ label: 'Connect to Live', kind: 'action', run: () => MV.link.connect() });
     push({ label: 'Follow Live tempo', kind: 'action', value: () => (P.opt('link.follow', true) ? 'on' : 'off'),
@@ -1499,6 +1503,7 @@
     MV.clips.init({ fx, pads: $('pads'), preview: $('preview'), note: $('clipsNote'), running });
     MV.clips.onGrid = () => midiHost.onMaps(); // new rows' learn dots
     MV.scene.init({ fx, stage: $('stage'), canvas: $('out'), fullscreen });
+    MV.format.init({ fx, canvas: $('out'), stage: $('stage') });
     MV.layers.init({ box: $('layers'), onBuilt: () => midiHost.onMaps() });
     // A pad (or a click on an object in the picture) opens the Object tab with the
     // pad's card on top; a click on empty space goes back to the Mix.

@@ -48,7 +48,7 @@
 
   MV.recorder = {
     get active() { return !!job; },
-    last: null,   // { name, type, size } of the newest recording
+    last: null,   // { name, type, size, blob } of the newest recording
     get error() { return note; },
 
     init(o) {
@@ -98,7 +98,7 @@
         rec.onstop = () => {
           release(picture, extra);
           const blob = new Blob(chunks, { type: pick[0].split(';')[0] });
-          this.last = { name: j.file, type: blob.type, size: blob.size };
+          this.last = { name: j.file, type: blob.type, size: blob.size, blob };
           MV.exporter.download(blob, j.file);
         };
         j.rec = rec;

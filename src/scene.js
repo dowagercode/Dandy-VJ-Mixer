@@ -38,9 +38,9 @@
   const SVG = 'http://www.w3.org/2000/svg';
 
   const CAM = [
-    { id: 'cam.x', label: 'X', min: -20, max: 20, def: 0, anchor: 0, curve: 1.6, fmt: (v) => v.toFixed(2) },
-    { id: 'cam.y', label: 'Y', min: -20, max: 20, def: 0, anchor: 0, curve: 1.6, fmt: (v) => v.toFixed(2) },
-    { id: 'cam.z', label: 'Z', min: -40, max: 40, def: S.DIST, anchor: S.DIST, curve: 1.8, fmt: (v) => v.toFixed(2) },
+    { id: 'cam.x', label: 'X', min: -50, max: 50, def: 0, anchor: 0, curve: 2.2, fmt: (v) => v.toFixed(2) },
+    { id: 'cam.y', label: 'Y', min: -50, max: 50, def: 0, anchor: 0, curve: 2.2, fmt: (v) => v.toFixed(2) },
+    { id: 'cam.z', label: 'Z', min: -100, max: 100, def: S.DIST, anchor: S.DIST, curve: 2.6, fmt: (v) => v.toFixed(2) },
     { id: 'cam.yaw', label: 'Yaw', min: -180, max: 180, def: 0, anchor: 0, curve: 1.3, fmt: (v) => v.toFixed(1) + '°' },
     { id: 'cam.pitch', label: 'Pitch', min: -90, max: 90, def: 0, anchor: 0, curve: 1.3, fmt: (v) => v.toFixed(1) + '°' },
     { id: 'cam.roll', label: 'Roll', min: -180, max: 180, def: 0, anchor: 0, curve: 1.3, fmt: (v) => v.toFixed(1) + '°' },
@@ -120,7 +120,8 @@
       const [hw, hh] = half(id, o);
       reach = Math.max(reach, S.len(S.sub([o.x, o.y, o.z], t)) + Math.hypot(hw, hh));
     }
-    const dist = Math.max(0.5, S.len(S.sub(t, c.pos)), (reach * 1.1) / c.tan);
+    // The narrower way across the picture decides (a portrait picture's width).
+    const dist = Math.max(0.5, S.len(S.sub(t, c.pos)), (reach * 1.1) / (c.tan * Math.min(1, c.aspect)));
     if (which === 'front') lookAt(t, 0, 0, dist, 0);
     else if (which === 'top') lookAt(t, 0, -90, dist, 0);
     else if (which === 'side') lookAt(t, 90, 0, dist, 0);
@@ -246,6 +247,109 @@
     if (!q) return null;
     const r = rect();
     return { x: r.left + ((q[0] + 1) / 2) * r.width, y: r.top + ((1 - q[1]) / 2) * r.height };
+  }
+
+  // ---- Fit arrangement to screen ------------------------------------------------
+
+  // Scale and move everything showing so that, together, it fits the picture with a
+  // small margin (docs/SCENE.md, "Output format and Fit"). The camera stays where it
+  // is: 2D layers are scaled and moved on the picture; each 3D layer keeps its depth
+  // from the camera and is moved across the view and scaled by the same amount, so
+  // the whole picture is scaled about one point, as if it were one flat layer. A 3D
+  // layer partly behind the camera is first brought in front of it, to the default
+  // distance. Every change is a slider change (P.set): an armed arrangement records it.
+  // Returns how many objects it fitted.
+  const FIT_MARGIN = 0.05; // of the picture's half width / height on each side
+  let lastFit = null;      // { id: { x, y, z, scale } } before the last Fit, for Undo fit
+
+  function fitItems() {
+    return MV.clips.objectIds().filter((id) => MV.clips.visible(id) && P.specs[id + '.x']).map((id) => {
+      const ext = fx.extent(id);
+      const o = objState(id);
+      return { id, d3: is3d(id), o, hw: ext ? ext.hw : 16 / 9, hh: ext ? ext.hh : 1 };
+    });
+  }
+
+  // The picture box (-1..1 each way) the items cover, or null if none can be seen.
+  function fitBounds(items, c3, c2) {
+    let b = null;
+    for (const it of items) {
+      const c = it.d3 ? c3 : c2;
+      const a = S.axes(it.o);
+      const hw = it.hw * it.o.scale, hh = it.hh * it.o.scale;
+      for (const [sx, sy] of [[-1, 1], [1, 1], [1, -1], [-1, -1]]) {
+        const p = S.add([it.o.x, it.o.y, it.o.z], S.add(S.scl(a.x, sx * hw), S.scl(a.y, sy * hh)));
+        const q = S.project(c, p);
+        if (!q) continue;
+        if (!b) b = [q[0], q[0], q[1], q[1]];
+        else { b[0] = Math.min(b[0], q[0]); b[1] = Math.max(b[1], q[0]); b[2] = Math.min(b[2], q[1]); b[3] = Math.max(b[3], q[1]); }
+      }
+    }
+    return b;
+  }
+
+  function fit() {
+    const items = fitItems();
+    if (!items.length) return 0;
+    const c3 = camNow();
+    const c2 = flatCam();
+    const lim = (id, k, x) => { const sp = P.specs[id + '.' + k]; return sp ? P.clamp(x, sp.min, sp.max) : x; };
+    const before = {};
+    for (const it of items) before[it.id] = { x: v(it.id + '.x'), y: v(it.id + '.y'), z: v(it.id + '.z'), scale: v(it.id + '.scale') };
+    // A 3D layer with a corner behind the camera comes to the default distance in front of it.
+    for (const it of items) {
+      if (!it.d3) continue;
+      const a = S.axes(it.o);
+      const r = Math.hypot(it.hw, it.hh) * it.o.scale;
+      const ctr = [it.o.x, it.o.y, it.o.z];
+      const d = S.depth(c3, ctr);
+      const near = [-1, 1].some((sx) => [-1, 1].some((sy) =>
+        S.depth(c3, S.add(ctr, S.add(S.scl(a.x, sx * it.hw * it.o.scale), S.scl(a.y, sy * it.hh * it.o.scale)))) < 0.1));
+      if (!near) continue;
+      const p = S.add(ctr, S.scl(c3.fwd, Math.max(S.DIST, r + 0.3) - d));
+      it.o.x = lim(it.id, 'x', p[0]); it.o.y = lim(it.id, 'y', p[1]); it.o.z = lim(it.id, 'z', p[2]);
+    }
+    const usable = 2 * (1 - FIT_MARGIN);
+    for (let pass = 0; pass < 6; pass++) {
+      const b = fitBounds(items, c3, c2);
+      if (!b) break;
+      const k = Math.min(usable / Math.max(1e-6, b[1] - b[0]), usable / Math.max(1e-6, b[3] - b[2]));
+      const cx = (b[0] + b[1]) / 2, cy = (b[2] + b[3]) / 2;
+      if (Math.abs(k - 1) < 1e-4 && Math.abs(cx) < 1e-4 && Math.abs(cy) < 1e-4) break;
+      for (const it of items) {
+        const c = it.d3 ? c3 : c2;
+        const q = S.sub([it.o.x, it.o.y, it.o.z], c.pos);
+        const d = S.dot(q, c.fwd);
+        const ax = (S.dot(q, c.right) - cx * d * c.tan * c.aspect) * k;
+        const ay = (S.dot(q, c.up) - cy * d * c.tan) * k;
+        const p = S.add(c.pos, S.add(S.add(S.scl(c.right, ax), S.scl(c.up, ay)), S.scl(c.fwd, d)));
+        it.o.x = lim(it.id, 'x', p[0]);
+        it.o.y = lim(it.id, 'y', p[1]);
+        if (it.d3) it.o.z = lim(it.id, 'z', p[2]);
+        it.o.scale = lim(it.id, 'scale', it.o.scale * k);
+      }
+    }
+    const r4 = (x) => Math.round(x * 1e4) / 1e4;
+    for (const it of items) {
+      setv(it.id + '.x', r4(it.o.x));
+      setv(it.id + '.y', r4(it.o.y));
+      if (it.d3) setv(it.id + '.z', r4(it.o.z));
+      setv(it.id + '.scale', r4(it.o.scale));
+    }
+    lastFit = before;
+    return items.length;
+  }
+
+  // Put back what the last Fit changed (one step).
+  function undoFit() {
+    if (!lastFit) return false;
+    const was = lastFit;
+    lastFit = null;
+    for (const id in was) {
+      if (!P.specs[id + '.x']) continue;
+      for (const k of ['x', 'y', 'z', 'scale']) if (v(id + '.' + k) !== was[id][k]) setv(id + '.' + k, was[id][k]);
+    }
+    return true;
   }
 
   // ---- the mouse on the picture ---------------------------------------------
@@ -657,7 +761,8 @@
     const cp = V.to([cm.x, cm.z]);
     const yaw = cm.yaw * S.RAD;
     const f = [-Math.sin(yaw), -Math.cos(yaw)]; // forward in X, Z
-    const half = Math.atan(Math.tan(((cm.fov || S.FOV) / 2) * S.RAD) * (16 / 9)); // across the picture
+    const asp = canvas.width / canvas.height;
+    const half = Math.atan(S.halfTan(cm.fov || S.FOV, asp) * asp); // across the picture
     const L = 22;
     const dir = Math.atan2(f[1], f[0]);
     g.fillStyle = 'rgba(255,255,255,.12)';
@@ -711,6 +816,11 @@
     camera,
     view,
     resetCamera,
+    fit,
+    undoFit,
+    get canUndoFit() { return !!lastFit; },
+    // For tests: the picture box (-1..1) everything showing covers now, [x0, x1, y0, y1].
+    bounds: () => fitBounds(fitItems(), camNow(), flatCam()),
     viewButtons,
     mapFor,
     paint,

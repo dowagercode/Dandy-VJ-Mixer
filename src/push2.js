@@ -833,7 +833,12 @@
         pic.height = 135;
         pg = pic.getContext('2d');
       }
-      try { pg.drawImage(src, 0, 0, pic.width, pic.height); } catch (e) { /* no picture yet */ }
+      // The picture's own shape (format.js), letterboxed in the Push's 16:9 box.
+      const k = Math.min(pic.width / (src.width || 1), pic.height / (src.height || 1));
+      const w = Math.round(src.width * k), h = Math.round(src.height * k);
+      pg.fillStyle = '#000';
+      pg.fillRect(0, 0, pic.width, pic.height);
+      try { pg.drawImage(src, (pic.width - w) >> 1, (pic.height - h) >> 1, w, h); } catch (e) { /* no picture yet */ }
     },
 
     // midi.js host hooks (through main.js): what an unmapped Push CC or note does.

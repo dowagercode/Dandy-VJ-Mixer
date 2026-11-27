@@ -275,9 +275,9 @@
     // and switching 3D on with the default camera does not move it.
     const zDef = 0;
     const def = (s) => P.define(Object.assign({}, s, { id: id + '.' + s.id }));
-    def({ id: 'x', label: 'X', min: -8, max: 8, def: 0, anchor: 0, curve: 1.6, fmt: units });
-    def({ id: 'y', label: 'Y', min: -8, max: 8, def: 0, anchor: 0, curve: 1.6, fmt: units });
-    def({ id: 'z', label: 'Z (depth)', min: -30, max: 2.5, def: zDef, anchor: 0, curve: 1.8, fmt: units });
+    def({ id: 'x', label: 'X', min: -16, max: 16, def: 0, anchor: 0, curve: 2, fmt: units });
+    def({ id: 'y', label: 'Y', min: -16, max: 16, def: 0, anchor: 0, curve: 2, fmt: units });
+    def({ id: 'z', label: 'Z (depth)', min: -32, max: 16, def: zDef, anchor: 0, curve: 2.2, fmt: units });
     def({ id: 'rx', label: 'Rotate X', min: -180, max: 180, def: 0, anchor: 0, curve: 1.4, fmt: deg });
     def({ id: 'ry', label: 'Rotate Y', min: -180, max: 180, def: 0, anchor: 0, curve: 1.4, fmt: deg });
     def({ id: 'rz', label: 'Rotate Z', min: -180, max: 180, def: 0, anchor: 0, curve: 1.4, fmt: deg });
