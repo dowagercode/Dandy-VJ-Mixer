@@ -1,5 +1,10 @@
 // Song transport plus a three-band follower (bass, mid, high). The audio graph is created on the first
 // play() because browsers only allow sound after a click or key press.
+// With no song file loaded the transport still runs: a silent clock on performance.now()
+// with the same time / duration / playing / play / pause / seek, so the arrangement,
+// export and recording work without a song. It is 5 minutes long and grows by a minute
+// whenever it runs past the end ('durationchange' fires on `el`, as for a song).
+// hasSong says whether a song file is loaded; a timeline always exists.
 (function () {
   const MV = (window.MV = window.MV || {});
 
@@ -29,6 +34,24 @@
   }
   let url = null;
   let loaded = false;
+  let silence = null; // a silent audio stream, for recordings with no sound
+
+  // The silent clock, used while no song file is loaded.
+  const SIL_LEN = 300;
+  const SIL_GROW = 60;
+  const sil = { pos: 0, from: 0, playing: false, dur: SIL_LEN };
+  function silTime() {
+    let t = sil.playing ? sil.pos + (performance.now() - sil.from) / 1000 : sil.pos;
+    if (t > sil.dur - 1) {
+      while (t > sil.dur - 1) sil.dur += SIL_GROW;
+      queueMicrotask(() => el.dispatchEvent(new Event('durationchange')));
+    }
+    return t;
+  }
+  function silPause() {
+    sil.pos = silTime();
+    sil.playing = false;
+  }
 
   function ensureGraph() {
     if (!ctx) {
@@ -50,12 +73,17 @@
     el,
     name: '', // the song file's name
 
-    get loaded() { return loaded; },
-    get playing() { return loaded && !el.paused && !el.ended; },
-    get time() { return el.currentTime || 0; },
-    get duration() { return isFinite(el.duration) ? el.duration : 0; },
+    get hasSong() { return loaded; },
+    get loaded() { return loaded; }, // old name of hasSong
+    get playing() { return loaded ? !el.paused && !el.ended : sil.playing; },
+    get time() { return loaded ? el.currentTime || 0 : silTime(); },
+    get duration() {
+      if (!loaded) { silTime(); return sil.dur; }
+      return isFinite(el.duration) ? el.duration : 0;
+    },
 
     load(file) {
+      if (!loaded) silPause();
       if (url) URL.revokeObjectURL(url);
       url = URL.createObjectURL(file);
       el.src = url;
@@ -65,15 +93,41 @@
     },
 
     play() {
-      if (!loaded) return;
+      if (!loaded) {
+        if (!sil.playing) { sil.from = performance.now(); sil.playing = true; }
+        return;
+      }
       ensureGraph();
       el.play().catch(() => {});
     },
 
-    pause() { el.pause(); },
+    pause() {
+      if (!loaded) { if (sil.playing) silPause(); return; }
+      el.pause();
+    },
 
-    // The song's sound as a stream, for recording it into an exported video.
+    // A silent audio track's stream: recordings with no sound still get an audio
+    // track, so the file always has data (a headless browser sends no video
+    // frames from an idle canvas, and a video-only recording comes out empty).
+    silence() {
+      ensureGraph();
+      if (!silence) {
+        const dest = ctx.createMediaStreamDestination();
+        const osc = ctx.createOscillator();
+        const mute = ctx.createGain();
+        mute.gain.value = 0;
+        osc.connect(mute);
+        mute.connect(dest);
+        osc.start();
+        silence = dest.stream;
+      }
+      return silence;
+    },
+
+    // The song's sound as a stream, for recording it into an exported video;
+    // silence without a song.
     stream() {
+      if (!loaded) return this.silence();
       ensureGraph();
       if (!tap) {
         tap = ctx.createMediaStreamDestination();
@@ -83,7 +137,12 @@
     },
 
     seek(t) {
-      if (loaded && this.duration) el.currentTime = Math.max(0, Math.min(this.duration, t));
+      if (!loaded) {
+        sil.pos = Math.max(0, Math.min(this.duration, Number(t) || 0));
+        sil.from = performance.now();
+        return;
+      }
+      if (this.duration) el.currentTime = Math.max(0, Math.min(this.duration, t));
     },
 
     // Levels of three bands, 0..1 each: bass (below 150 Hz), mid (150 Hz-2 kHz)

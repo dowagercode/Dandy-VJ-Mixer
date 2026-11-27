@@ -16,7 +16,7 @@
     const base = (MV.audio.name || '').replace(/\.[^.\/]+$/, '') || 'mixer';
     return base + '_live_' + d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + '_' + pad(d.getHours()) + '-' + pad(d.getMinutes());
   }
-  function mode() { return P.opt('rec.audio', MV.audio.loaded ? 'song' : 'none'); }
+  function mode() { return P.opt('rec.audio', MV.audio.hasSong ? 'song' : 'none'); }
   function m_ss(ms) { const s = Math.floor(ms / 1000); return Math.floor(s / 60) + ':' + pad(s % 60); }
 
   function say(text) {
@@ -86,10 +86,17 @@
           });
           tracks.push(...extra.getAudioTracks());
           fillDevices(); // labels appear once the browser has allowed the input
-        } else if (m === 'song' && MV.audio.loaded) {
+        } else if (m === 'song' && MV.audio.hasSong) {
           tracks.push(...MV.audio.stream().getAudioTracks());
         }
         if (job !== j) { release(picture, extra); return false; } // stopped while waiting for the input
+        // No sound (None, or Song with no song file): a silent audio track all the same.
+        // A video-only MediaRecorder writes nothing until the canvas sends frames, and a
+        // canvas that is not being composited (a headless browser, a covered window)
+        // sends none, so the file came out empty; with audio it always has data.
+        if (tracks.length === picture.getVideoTracks().length) {
+          try { tracks.push(...MV.audio.silence().getAudioTracks()); } catch (e) { /* no Web Audio: picture only */ }
+        }
         const silent = tracks.length === picture.getVideoTracks().length; // no audio: name the video codec alone
         const mime = silent ? pick[0].replace(/,(mp4a[^,;]*|opus)/, "") : pick[0];
         const rec = new MediaRecorder(new MediaStream(tracks), { mimeType: mime, videoBitsPerSecond: 16e6, audioBitsPerSecond: 256e3 });

@@ -88,7 +88,7 @@
     return ownBpm();
   }
 
-  function onSong() { return MV.audio.loaded && MV.audio.playing; }
+  function onSong() { return MV.audio.hasSong && MV.audio.playing; } // tempo and beat 1 are kept per song file
 
   // Beats since beat 1 (negative before it).
   function beat() {
@@ -155,7 +155,7 @@
   function setOne() {
     if (following()) return; // Live's bars start at its song start
     perfOne = now();
-    if (MV.audio.loaded) {
+    if (MV.audio.hasSong) {
       songOne = MV.audio.time;
       saveSong();
     }
