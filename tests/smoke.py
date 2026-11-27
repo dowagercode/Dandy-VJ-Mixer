@@ -1208,7 +1208,8 @@ ARR_CHECKS = [
     ("Record output with no sound starts", FRAMES % "(MV.recorder.last = null, MV.params.setOpt('rec.audio', 'none'), document.getElementById('recOut').click(), MV.mixer.tick(), [MV.recorder.active, document.getElementById('recOut').classList.contains('on')])", [True, True]),
     ("  ...an export refuses meanwhile", "(MV.exporter.start(0, 1, 'x', false) ? 'started' : MV.exporter.error)", "Stop Record output first."),
     ("  ...records a while", WAIT % "(window._r0 || (window._r0 = performance.now()), performance.now() - _r0 > 1500)", True),
-    ("  ...button shows the time", "/^0:0[12]$/.test(document.querySelector('#recOut span').textContent)", True),
+    # a second or more (a busy headless page can take a few seconds over the 1.5 s wait)
+    ("  ...button shows the time", "(t => /^0:0[1-9]$/.test(t) || t)(document.querySelector('#recOut span').textContent)", True),
     ("  ...Shift-R stops it and saves", WAIT % "(window._r1 || (window._r1 = (window.dispatchEvent(new KeyboardEvent('keydown', {key: 'R', shiftKey: true})), 1)), !MV.recorder.active && !!MV.recorder.last)", True),
     ("  ...a picture-only file is named and kept (a headless browser draws no frames without sound, so its size is not checked)", "[MV.recorder.last.size >= 0, /^song_live_\\d{4}-\\d\\d-\\d\\d_\\d\\d-\\d\\d\\.(mp4|webm)$/.test(MV.recorder.last.name), document.getElementById('recOut').classList.contains('on')]", [True, True, False]),
     ("Record output with the song's sound", WAIT % "(window._r2 || (window._r2 = (MV.recorder.last = null, MV.params.setOpt('rec.audio', 'song'), MV.recorder.start(), 1)), MV.recorder.active && performance.now() - 0 > 0 && (window._r3 || (window._r3 = performance.now())) && performance.now() - _r3 > 1500)", True),

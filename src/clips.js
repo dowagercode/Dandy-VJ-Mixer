@@ -827,7 +827,7 @@
     });
     root.addEventListener('dragend', () => root.classList.remove('dragging'));
     grid.append(root);
-    return { root, name, reg, bar, thumb, strip, key: '', ready: 0, len: 1, shown: -1, lit: false };
+    return { root, name, reg, bar, thumb, strip, key: '', ready: 0, want: FLIPS, len: 1, shown: -1, lit: false };
   }
 
   // The region bar along a pad's bottom: where its region lies in the clip.
@@ -1083,19 +1083,30 @@
     g.drawImage(grabber, (vw - TW * s) / 2, (vh - TH * s) / 2, TW * s, TH * s, x, 0, TW, TH);
   }
 
-  // Work through the pads whose flipbook is out of date, one at a time.
+  // Work through the pads whose flipbook is out of date. Every pad gets its first
+  // frame before any pad gets the rest of its flipbook, so with many pads (or a
+  // busy page, where each seek can take a second) no pad waits on the others'
+  // sixteen seeks to show anything.
   async function grab() {
     if (grabbing) return;
     grabbing = true;
     try {
       for (;;) {
-        const i = pads.findIndex((p, k) => thumbKey(p) && padUi[k].key !== thumbKey(p));
+        // A pad with no frames of its current region yet comes first; then the
+        // first pad whose flipbook is not complete.
+        let i = pads.findIndex((p, k) => thumbKey(p) && padUi[k].key !== thumbKey(p));
+        const fresh = i >= 0;
+        if (!fresh) i = pads.findIndex((p, k) => thumbKey(p) && padUi[k].key === thumbKey(p) && padUi[k].ready < padUi[k].want);
         if (i < 0) break;
         const p = pads[i];
         const u = padUi[i];
-        const key = (u.key = thumbKey(p));
-        u.ready = 0;
-        u.shown = -1;
+        const key = thumbKey(p);
+        if (fresh) {
+          u.key = key;
+          u.ready = 0;
+          u.want = FLIPS;
+          u.shown = -1;
+        }
         const url = padEntry(p).url;
         if (grabber._url !== url) {
           grabber._url = url;
@@ -1103,17 +1114,20 @@
           await when(grabber, 'loadedmetadata');
         }
         const d = grabber.duration;
-        if (!(isFinite(d) && d > 0)) continue; // cannot be read; the pad shows its name only
+        if (!(isFinite(d) && d > 0)) { u.want = 0; continue; } // cannot be read; the pad shows its name only
         const entry = padEntry(p);
         if (entry && !entry.dur) { entry.dur = d; fitRegions(entry); for (let k = 0; k < pads.length; k++) paintPadRegion(k); }
         const a = Math.min(p.in, d);
         const b = Math.min(p.out == null ? d : p.out, d);
         u.len = Math.max(b - a, MIN_LOOP);
         const g = u.strip.getContext('2d');
-        for (let k = 0; k < FLIPS; k++) {
-          if (pads[i] !== p || thumbKey(p) !== key) break; // changed meanwhile: it comes round again
+        // A fresh pad: its first frame only, then the next pad.
+        const last = fresh ? 1 : FLIPS;
+        for (let k = u.ready; k < last; k++) {
+          if (pads[i] !== p || thumbKey(p) !== key || u.key !== key) break; // changed meanwhile: it comes round again
           grabber.currentTime = a + ((b - a) * (k + 0.5)) / FLIPS;
           await when(grabber, 'seeked');
+          if (pads[i] !== p || thumbKey(p) !== key || u.key !== key) break;
           grabFrame(g, k * TW);
           u.ready = k + 1;
         }
