@@ -722,7 +722,10 @@
       return;
     }
     const pp = !!(d.pp && d.loop);
-    let same = b && b.clip === d.clip && b.rate === d.rate && b.loop === d.loop && !!b.pp === pp &&
+    // A block's rate is clip time per second of song time: a pad playing at its own
+    // rate while the transport runs at 2× covers half as much clip per song second.
+    const rate = d.rate / (MV.audio.speed || 1);
+    let same = b && b.clip === d.clip && b.rate === rate && b.loop === d.loop && !!b.pp === pp &&
       Math.abs(b.in - d.in) < 0.001 && Math.abs(b.out - d.out) < 0.001;
     if (same && !d.seeking) {
       // Scrubbed, restarted or drifted: the block no longer predicts where the clip is.
@@ -740,10 +743,10 @@
       let start = t;
       if (!pp && pass.at[i] < t) {
         start = pass.at[i];
-        offset -= (t - start) * d.rate;
+        offset -= (t - start) * rate;
         if (!d.loop) offset = Math.max(d.in, offset);
       }
-      b = pass.open[i] = { obj: i, start, end: t, clip: d.clip, offset, rate: d.rate, loop: d.loop, in: d.in, out: d.out };
+      b = pass.open[i] = { obj: i, start, end: t, clip: d.clip, offset, rate, loop: d.loop, in: d.in, out: d.out };
       if (pp) b.pp = true;
       arr.blocks.push(b);
     }
@@ -1943,8 +1946,10 @@
       const t = A.time;
       const playing = A.playing;
       const moved = lastT == null || Math.abs(t - lastT) > 1e-4;
-      const jumped = lastT != null && Math.abs(t - lastT - (playing ? dt : 0)) > 0.3;
-      const want = armed && playing;
+      // Song time runs at A.rate (2× faster, or backwards: audio.js).
+      const jumped = lastT != null && Math.abs(t - lastT - (playing ? dt * A.rate : 0)) > 0.3;
+      const back = playing && A.direction < 0;
+      const want = armed && playing && !back; // nothing is recorded while playing backwards
       if (pass && (!want || jumped)) endPass(); // a jump in song time starts a fresh pass
       if (!pass && want) beginPass(t);
       if (pass && pass.punch && !pass.punchedOut && t >= pass.punch[1]) punchOut(t);
@@ -1977,9 +1982,10 @@
           f.dir = dirAt(b, t);
           // A clip that does not loop holds its last frame once it has played through.
           const done = !b.loop && b.offset + (t - b.start) * b.rate >= b.out;
-          f.rate = done ? 0 : b.rate;
+          // The clip plays as fast as song time runs; backwards it is scrubbed (paused, seeking to pos).
+          f.rate = done ? 0 : Math.min(16, b.rate * A.speed);
           f.pos = pos(b, t);
-          f.run = playing;
+          f.run = playing && !back;
         }
         ch.follow = f;
         // Get the next block's clip loading a couple of seconds early.
@@ -2042,6 +2048,8 @@
     get view() { return { t0: view.t0, span: view.span }; },
     setView: (t0, span) => setView(t0, span),
     get selected() { return sel; },
+    // Song time where the last block or automation point ends (0 when empty).
+    get end() { return contentEnd(); },
     // For tests: the drop ghost { ch, start, end, clip } and the loop length readout.
     get ghost() { return ghost; },
     get readout() { return readout && readout.text; },

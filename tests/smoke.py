@@ -2201,6 +2201,71 @@ AN_CHECKS = [
         MV.params.reset('mix'); MV.params.reset('decay'); MV.analysis.reset(); MV.mod.addTarget(8, {k: 'id', v: 'lfo7.phase', depth: 0.1}); MV.mixer.setMode('perform'); hideAll(); return [MV.analysis.on('onsets'), MV.analysis.on('pitch'), MV.analysis.connected]; })()""", [False, False, False]),
 ]
 
+TRANSPORT_HELPERS = """
+window.tk = (k, o, t) => (t || window).dispatchEvent(new KeyboardEvent('keydown', Object.assign({key: k, bubbles: true, cancelable: true}, o)));
+window.tku = (k) => window.dispatchEvent(new KeyboardEvent('keyup', {key: k, bubbles: true}));
+window.tsp = () => { MV.mixer.tick(); const s = document.getElementById('speed'); return s.hidden ? '' : s.textContent; };
+window.tRate = (ms) => new Promise(r => { const t0 = MV.audio.time, p0 = performance.now(); const id = setInterval(() => MV.mixer.tick(), 20);
+  setTimeout(() => { clearInterval(id); r((MV.audio.time - t0) / ((performance.now() - p0) / 1000)); }, ms); });
+window.tBeat = () => Math.round((MV.audio.time - MV.tempo.one) * 1000) / 1000;
+"""
+
+# Transport keys (main.js, audio.js): J / K / L shuttle, [ ] \\ speed, Home / End,
+# , . < > beats and bars, arrows a beat with no layer selected. With the song file loaded.
+TRANSPORT_CHECKS = [
+    ("transport keys: set up (song loaded, 120 BPM, nothing selected, not recording)", "(eval(" + json.dumps(TRANSPORT_HELPERS) + "), " + """MV.params.setOpt('link.transport', false),
+        MV.arr.armed && MV.arr.toggleRecord(), MV.mixer.setMode('perform'), MV.layers.select([]), window._tb = MV.tempo.bpm, MV.tempo.setBpm(120),
+        MV.audio.pause(), MV.audio.setSpeed(1), MV.audio.hasSong || MV.mixer.takeFiles([song()]), true)""", True),
+    ("  ...the song is there", WAIT % "MV.audio.hasSong && MV.audio.duration > 30", True),
+    ("] doubles the speed: the song plays at 2× at its own pitch; the top bar says 2×", "(tk(']'), [MV.audio.speed, MV.audio.el.playbackRate, MV.audio.el.preservesPitch, tsp()])", [2, 2, True, "2×"]),
+    ("  ...] to 4× and no further, [ halves down to ½×, \\ back to 1× (no speed shown)", """(() => { const out = []; for (const k of [']', ']', '[', '[', '[']) { tk(k); out.push(MV.audio.speed); }
+        out.push(tsp()); tk('\\\\'); return out.concat([MV.audio.speed, MV.audio.el.playbackRate, tsp()]); })()""", [4, 4, 2, 1, 0.5, "½×", 1, 1, ""]),
+    ("  ...¼× is the slowest", "(() => { for (let i = 0; i < 5; i++) tk('['); const r = [MV.audio.speed, tsp()]; tk('\\\\'); return r; })()", [0.25, "¼×"]),
+    ("  ...at 2× song time runs twice as fast", "(MV.audio.seek(5), MV.audio.setSpeed(2), MV.audio.play(), tRate(300).then(() => tRate(1200)).then(x => x > 1.5 && x < 2.5 ? true : x))", True),
+    ("  ...and an arranged clip plays at 2× with it", WAIT % """(window._tbk || (window._tbk = (MV.arr.place(oid(0), 0, {clip: MV.clips.pads[0].clip, in: 0, out: 2, mode: 'loop', obj: oid(0)}), MV.audio.seek(0.2), 1)),
+        Math.abs(obj(0).video.playbackRate - 2) < 0.01 && !obj(0).video.paused)""", True),
+    ("  ...backwards, its clip is paused and seeks along with song time", WAIT % """(window._tbj || (window._tbj = (MV.audio.seek(1.8), MV.audio.reverse(), 1)),
+        MV.audio.direction < 0 && obj(0).video.paused && MV.audio.time < 1.5 && Math.abs(obj(0).video.currentTime - MV.audio.time) < 0.35)""", True),
+    ("  ...tidy: the block goes, paused at 1×", "(MV.audio.pause(), MV.audio.setSpeed(1), MV.arr.undo(), [MV.audio.playing, MV.audio.speed, MV.audio.direction])", [False, 1, 1]),
+    ("L plays forward at 1×, each further L doubles (2×, 4×, stays 4×)", """(() => { const out = []; for (let i = 0; i < 4; i++) { tk('l'); out.push([MV.audio.playing, MV.audio.direction, MV.audio.speed]); } return out; })()""",
+     [[True, 1, 1], [True, 1, 2], [True, 1, 4], [True, 1, 4]]),
+    ("K pauses and puts the speed back to 1×", "(tk('k'), tku('k'), [MV.audio.playing, MV.audio.speed, MV.audio.el.playbackRate, tsp()])", [False, 1, 1, ""]),
+    ("J plays backwards: song time goes back", WAIT % """(window._tj1 || (window._tj1 = (MV.audio.seek(20), tk('j'), 1)),
+        MV.audio.playing && MV.audio.time < 19.5)""", True),
+    ("  ...the song element is paused; the top bar says ◀ 1×", "[MV.audio.el.paused, MV.audio.direction, MV.audio.speed, tsp()]", [True, -1, 1, "◀ 1×"]),
+    ("  ...J again: backwards at 2×", "(tk('j'), tRate(300).then(() => tRate(1000)).then(x => [MV.audio.direction, MV.audio.speed, tsp(), x < -1.5 && x > -2.5 ? true : x]))", [-1, 2, "◀ 2×", True]),
+    ("  ...L while going back plays forward at 1×", "(tk('l'), [MV.audio.direction, MV.audio.speed, MV.audio.el.paused, MV.audio.playing])", [1, 1, False, True]),
+    ("  ...backwards stops at 0:00", WAIT % "(window._tj2 || (window._tj2 = (tk('k'), tku('k'), MV.audio.seek(0.4), tk('j'), 1)), !MV.audio.playing && MV.audio.time === 0)", True),
+    ("holding K, L and J step a frame (1/30 s) and stay paused; at 25 fps out, 1/25 s", """(() => { MV.audio.seek(10); tk('k'); tk('l'); const a = MV.audio.time; tk('l'); const b = MV.audio.time; tk('j'); const c = MV.audio.time;
+        tku('k'); MV.mixer.setValue('out.fps', 25); MV.mixer.tick(); tk('k'); tk('l'); const d = MV.audio.time; tku('k'); MV.params.reset('out.fps');
+        tk('l'); const e = MV.audio.playing; tk('k'); tku('k');
+        return [[a, b, c].map(x => Math.round((x - 10) * 30 * 100) / 100), Math.round((d - c) * 25 * 100) / 100, e, MV.audio.playing]; })()""", [[1, 2, 1], 1, True, False]),
+    ("Home goes to the start, End to the end of the song", "(MV.audio.seek(12), tk('Home'), window._th = MV.audio.time, tk('End'), [_th, Math.abs(MV.audio.time - MV.audio.duration) < 0.01])", [0, True]),
+    (". and , step a beat, > and < (Shift) a bar, on the tempo's grid (120 BPM: 0.5 s, 2 s)", """(() => { MV.audio.seek(MV.tempo.one + 10.2); const out = [];
+        for (const [k, o] of [['.'], ['.'], [','], ['>'], ['<'], ['.', {shiftKey: true}], [',', {shiftKey: true}], [',', {shiftKey: true}]]) { tk(k, o); out.push(tBeat()); } return out; })()""",
+     [10.5, 11, 10.5, 12, 10, 12, 10, 8]),
+    ("  ...← and → step a beat with no layer selected", "(MV.audio.seek(MV.tempo.one + 10.2), tk('ArrowRight'), window._ta = tBeat(), tk('ArrowLeft'), tk('ArrowLeft'), [_ta, tBeat()])", [10.5, 9.5]),
+    ("  ...on a focused slider the keys are the slider's own", """(() => { const r = document.querySelector('[id="p-zoom"]'); r.focus(); const t = MV.audio.time;
+        tk('Home', {}, r); tk('ArrowRight', {}, r); tk('End', {}, r); const same = MV.audio.time === t; r.blur(); return same; })()""", True),
+    ("with a layer selected, arrows nudge it and [ ] turn it, as before; time and speed stay", """(() => { const id = oid(0); MV.layers.select([id], id); MV.mixer.tick();
+        const x0 = MV.mixer.values[id + '.x'], r0 = MV.mixer.values[id + '.rz'], t = MV.audio.time;
+        tk('ArrowRight'); tk(']'); MV.mixer.tick(); const dx = MV.mixer.values[id + '.x'] - x0, dr = MV.mixer.values[id + '.rz'] - r0;
+        MV.params.set(id + '.x', x0); MV.params.set(id + '.rz', r0); MV.layers.select([]);
+        return [Math.round(dx * 100) / 100, dr, MV.audio.time === t, MV.audio.speed]; })()""", [0.05, -5, True, 1]),
+    ("typing in a text field: J L K ] [ \\ Home End . , < > ← → do nothing", """(() => { const i = document.createElement('input'); i.type = 'text'; document.body.append(i); i.focus();
+        MV.audio.seek(10); for (const k of ['j', 'l', 'k', ']', '[', '\\\\', 'Home', 'End', '.', ',', '<', '>', 'ArrowLeft', 'ArrowRight']) tk(k, {}, i);
+        const r = [MV.audio.playing, MV.audio.speed, MV.audio.time]; i.remove(); return r; })()""", [False, 1, 10]),
+    ("the transport keys are buttons: learnable, fired as MIDI would, and in the palette with their keys", """(() => {
+        const ids = ['back', 'stop', 'fwd', 'frameBack', 'frameFwd', 'faster', 'slower', 'speed1', 'start', 'end', 'beatBack', 'beatFwd', 'barBack', 'barFwd'].map(x => 'transport.' + x);
+        const btns = ids.every(id => MV.params.target(id) && MV.params.target(id).type === 'button');
+        MV.mixer.fire('transport.faster'); const sp = MV.audio.speed; MV.mixer.fire('transport.speed1');
+        MV.palette.open(); const i = document.getElementById('palInput'); i.value = 'transport'; i.dispatchEvent(new Event('input'));
+        const n = MV.palette.labels().filter(l => /^Transport: /.test(l)).length; i.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}));
+        return [btns, sp, MV.audio.speed, n, MV.palette.isOpen]; })()""", [True, 2, 1, 14, False]),
+    ("an export runs at 1× and puts the speed back", "(MV.audio.setSpeed(2), window._te = MV.exporter.start(0, 1, 'speedtest'), window._ts = MV.audio.speed, MV.exporter.stop(), [_te, _ts, MV.audio.speed, (MV.audio.setSpeed(1), MV.audio.speed)])", [True, 1, 2, 1]),
+    ("transport keys: tidy", "(MV.audio.pause(), MV.audio.setSpeed(1), MV.audio.seek(0), MV.tempo.setBpm(_tb), [MV.audio.playing, MV.audio.speed])", [False, 1]),
+]
+
 # Without a song file: the page is reloaded (so no song is loaded) and everything runs
 # on the silent clock. RELOAD[0] is set once the browser is connected.
 RELOAD = [None]
@@ -2211,12 +2276,16 @@ NOSONG_CHECKS = [
     ("  ...time display and seek bar", FRAMES % "(MV.audio.seek(65), MV.mixer.tick(), [/^1:0[5-7] \\/ 5:00$/.test(document.getElementById('time').textContent), Math.abs(document.getElementById('seek').value - 65 / 300) < 0.01])", [True, True]),
     ("  ...the seek bar moves it", "(() => { const s = document.getElementById('seek'); s.value = 0.5; s.dispatchEvent(new Event('change')); return Math.round(MV.audio.time); })()", 150),
     ("  ...Pause stops it", "(MV.mixer.togglePlay(), window._n2 = MV.audio.time, [MV.audio.playing, MV.audio.time === _n2])", [False, True]),
+    ("  ...at 2× it runs twice as fast, J runs it back, K stops it at 1×", "(eval(" + json.dumps(TRANSPORT_HELPERS) + "), " + """MV.audio.seek(100), MV.audio.setSpeed(2), MV.audio.play(),
+        tRate(800).then(a => (MV.audio.reverse(), tRate(800).then(b => (tk('k'), tku('k'), [a > 1.5 && a < 2.5 || a, b < -1.5 && b > -2.5 || b, MV.audio.playing, MV.audio.speed, MV.audio.direction])))))""", [True, True, False, 1, 1]),
+    ("  ...J runs it back to 0:00 and stops there", WAIT % "(window._nj || (window._nj = (MV.audio.seek(0.3), tk('j'), 1)), !MV.audio.playing && MV.audio.time === 0)", True),
     ("  ...running past the end makes it longer", WAIT % "(window._n3 || (window._n3 = (MV.audio.seek(299.5), MV.audio.play(), 1)), MV.audio.duration === 360 && MV.audio.time > 299.6)", True),
     ("  ...a clip for it", WAIT % "(window._n4 || (window._n4 = (MV.audio.pause(), MV.audio.seek(0), MV.clips.addFiles([vid('red')], {pad: 0}), 1)), !!MV.clips.pads[0] && MV.clips.pads[0].clip === 'red.mp4' && !!obj(0) && obj(0).video.readyState >= 2)", True),
     ("Rec without a song starts the clock", WAIT % "(window._n5 || (window._n5 = (MV.clips.showPad(0), MV.arr.toggleRecord(), 1)), MV.arr.recording && MV.audio.playing && MV.audio.time > 0.5)", True),
     ("  ...moves are written down", "(window._u1 = MV.audio.time, MV.mixer.setValue(oid(0) + '.opacity', 0.4), true)", True),
     ("  ...keeps going", WAIT.replace("8000", "20000") % "Object.values(MV.arr.openBlocks).some(b => b && b.end > _u1 + 1 && b.end - b.start > 0.3)", True),
     ("  ...stops with a block and a lane", "(MV.arr.toggleRecord(), MV.audio.pause(), [MV.arr.data.blocks.some(b => b.obj === oid(0) && b.clip === 'red.mp4' && b.end > b.start), Object.keys(MV.arr.data.lanes).includes(oid(0) + '.opacity')])", [True, True]),
+    ("  ...End goes to where the arrangement ends, Home to 0:00", "(eval(" + json.dumps(TRANSPORT_HELPERS) + "), tk('End'), window._ne = MV.audio.time, tk('Home'), [MV.arr.end > 1, _ne === MV.arr.end, MV.audio.time])", [True, True, 0]),
     ("  ...undo and a dropped block", "(() => { const n = MV.arr.data.blocks.length; const b = MV.arr.place(oid(0), 20, {clip: 'red.mp4', in: 0, out: 2, mode: 'loop', obj: oid(0)}); const m = MV.arr.data.blocks.length; MV.arr.undo(); return [!!b, m === n + 1, MV.arr.data.blocks.length === n]; })()", [True, True, True]),
     ("  ...the file names no song", "(d => [d.song, MV.arr.fileText().length > 50])(JSON.parse(MV.arr.fileText()))", [None, True]),
     ("export of a part without a song", WAIT.replace("8000", "60000") % """(window._n6 || (window._n6 = (MV.exporter.last = null, MV.arr.setRange(_u1, _u1 + 1), MV.arr.export('video-part'), 1)),
@@ -2543,7 +2612,7 @@ try:
         call("Runtime.evaluate", {"expression": "window._vids = " + json.dumps(vids) + ";" + HELPERS})
         return ready and (after == before or "localStorage differs: " + str(before)[:200] + " -> " + str(after)[:200])
     RELOAD[0] = reload
-    checks = CHECKS + (CLIP_CHECKS + BLEND_CHECKS + ARR_CHECKS + PP_CHECKS + OV_CHECKS + MOD_CHECKS + AN_CHECKS + NOSONG_CHECKS + PLUGIN_CHECKS if vids else [])
+    checks = CHECKS + (CLIP_CHECKS + BLEND_CHECKS + ARR_CHECKS + PP_CHECKS + OV_CHECKS + MOD_CHECKS + AN_CHECKS + TRANSPORT_CHECKS + NOSONG_CHECKS + PLUGIN_CHECKS if vids else [])
     if os.environ.get("CHECK_GROUPS"):  # debugging aid: CHECK_GROUPS=PLUGIN_CHECKS runs just those lists, in order
         checks = [c for g in os.environ["CHECK_GROUPS"].split(",") for c in globals()[g.strip()]]
     if os.environ.get("CHECKS_FILE"):  # debugging aid: run a JSON list of [name, js, want] instead

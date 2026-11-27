@@ -424,7 +424,7 @@ registerProcessor('mv-analysis', MVAnalysis);
     for (const id of P.buttonIds().sort()) {
       if (taken.has(id)) continue;
       const fx = MV.effects.label && MV.effects.label(id);
-      other.push([id, fx || (MV.arr && MV.arr.label(id)) || id]);
+      other.push([id, fx || (MV.mixer && MV.mixer.actionLabel && MV.mixer.actionLabel(id)) || (MV.arr && MV.arr.label(id)) || id]);
     }
     groups.push(['Other', other]);
     return groups;

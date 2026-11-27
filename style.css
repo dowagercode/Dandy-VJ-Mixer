@@ -101,6 +101,7 @@ input[type=range] { accent-color: var(--accent); cursor: pointer; }
 #panes .btn.on { background: var(--field); border-color: var(--dim); color: var(--text); }
 #play { min-width: 56px; }
 #time { color: var(--dim); font-variant-numeric: tabular-nums; white-space: nowrap; }
+#speed { color: var(--accent, #fc6); font-variant-numeric: tabular-nums; white-space: nowrap; font-weight: 600; }
 #tempo { display: flex; align-items: center; gap: 6px; padding-left: var(--s3); margin-left: var(--s1); border-left: 1px solid var(--hair); }
 .bpmshow { font-variant-numeric: tabular-nums; font-weight: 600; min-width: 36px; text-align: right; }
 .tlabel { color: var(--dim); font-size: var(--fs-xs); }

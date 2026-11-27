@@ -1531,6 +1531,127 @@
     else MV.audio.play();
   }
 
+  // ---- transport keys (video editor / DAW conventions) ----------------------
+  //   J / K / L   shuttle: L plays forward, each further L doubles the speed (1×, 2×, 4×);
+  //               J the same backwards (audio.js reverse(): the song is silent and song
+  //               time runs back, the picture and arrangement following by seeks); the
+  //               other direction while shuttling starts over at 1× that way. K pauses
+  //               and puts the speed back to 1×. Holding K, J / L step one frame.
+  //   ] [ \       speed ×2, ÷2 (¼× to 4×), back to 1× (song keeps its pitch); with a
+  //               layer selected [ ] turn it instead (scene.js)
+  //   Home / End  start; end of the song (with no song, of the arrangement)
+  //   , .  < >    a beat back / on; a bar (Shift). ← → a beat too, with no layer selected
+  // Each is a button (MIDI-learnable, in the palette). Starting and stopping go
+  // through Live as Play does when the mixer controls Live's transport.
+
+  // Start or stop the transport, as Play / Pause would, only if it is not so already.
+  function setRunning(on) {
+    touched = true;
+    if (MV.audio.playing === on) return;
+    const go = MV.link.pressPlay();
+    if (go !== null) on = go;
+    if (on) MV.audio.play(); else MV.audio.pause();
+  }
+
+  const busy = () => !!MV.exporter.active; // an export plays the song at 1× forward: hands off
+
+  let kHeld = false;
+  function shuttle(d) {
+    if (busy()) return;
+    if (kHeld) { frameStep(d); return; }
+    const A = MV.audio;
+    touched = true;
+    if (A.playing && A.direction === d) A.setSpeed(Math.min(4, A.speed * 2));
+    else if (A.playing) { A.setSpeed(1); if (d > 0) A.play(); else A.reverse(); }
+    else if (d > 0) setRunning(true);
+    else A.reverse();
+  }
+  function shuttleStop() {
+    if (busy()) return;
+    setRunning(false);
+    MV.audio.setSpeed(1);
+  }
+  function setSpeed(x) { if (!busy()) MV.audio.setSpeed(x); }
+
+  // One frame: the output frame rate when one is set below 60, else 1/30 s.
+  function frameLen() {
+    const fps = Math.round(values[FPS.id]);
+    return fps > 0 && fps < 60 ? 1 / fps : 1 / 30;
+  }
+  function seekTo(t) {
+    if (busy()) return;
+    MV.audio.seek(Math.max(0, Math.min(MV.audio.duration || 0, t)));
+  }
+  function frameStep(d) {
+    if (busy()) return;
+    setRunning(false);
+    seekTo(MV.audio.time + d * frameLen());
+  }
+  // To the next beat (bar) line on the tempo's grid, as the arrangement snaps to:
+  // from just past a line, back goes to that line.
+  function gridStep(d, bars) {
+    const bpm = MV.tempo.bpm;
+    if (!(bpm > 0)) return;
+    const len = (60 / bpm) * (bars ? MV.tempo.bar || 4 : 1);
+    const one = MV.tempo.one || 0;
+    const k = (MV.audio.time - one) / len;
+    const n = d > 0 ? Math.floor(k + 1e-3) + 1 : Math.ceil(k - 1e-3) - 1;
+    seekTo(one + n * len);
+  }
+  function toEnd() {
+    seekTo(MV.audio.hasSong ? MV.audio.duration : MV.arr.end || 0);
+  }
+
+  function wireTransportKeys() {
+    P.button('transport.back', () => shuttle(-1));
+    P.button('transport.stop', shuttleStop);
+    P.button('transport.fwd', () => shuttle(1));
+    P.button('transport.frameBack', () => frameStep(-1));
+    P.button('transport.frameFwd', () => frameStep(1));
+    P.button('transport.faster', () => setSpeed(MV.audio.speed * 2));
+    P.button('transport.slower', () => setSpeed(MV.audio.speed / 2));
+    P.button('transport.speed1', () => setSpeed(1));
+    P.button('transport.start', () => seekTo(0));
+    P.button('transport.end', toEnd);
+    P.button('transport.beatBack', () => gridStep(-1, false));
+    P.button('transport.beatFwd', () => gridStep(1, false));
+    P.button('transport.barBack', () => gridStep(-1, true));
+    P.button('transport.barFwd', () => gridStep(1, true));
+    window.addEventListener('keyup', (e) => { if (e.key === 'k' || e.key === 'K') kHeld = false; });
+    window.addEventListener('blur', () => { kHeld = false; });
+  }
+
+  // The key's transport button, or null ('' for a key to swallow). With a layer
+  // selected, the arrows and [ ] are the layer's (scene.js nudges and turns it), so
+  // they are speed and beat keys only with nothing selected. scene.js listens first;
+  // a key it used is defaultPrevented and left alone here too.
+  function transportKey(e) {
+    if (e.defaultPrevented) return null;
+    const k = e.key;
+    const layer = MV.layers.movers().length > 0;
+    const slider = e.target.type === 'range'; // a focused slider's own Home / End / arrows
+    if (!e.shiftKey) {
+      const l = k.length === 1 ? k.toLowerCase() : k;
+      if (l === 'j') return kHeld ? 'transport.frameBack' : 'transport.back';
+      if (l === 'l') return kHeld ? 'transport.frameFwd' : 'transport.fwd';
+      if (l === 'k') { if (!e.repeat) kHeld = true; return e.repeat ? '' : 'transport.stop'; }
+      if (k === ']' && !layer) return 'transport.faster';
+      if (k === '[' && !layer) return 'transport.slower';
+      if (k === '\\') return 'transport.speed1';
+      if (k === ',') return 'transport.beatBack';
+      if (k === '.') return 'transport.beatFwd';
+    }
+    if (k === '<' || (k === ',' && e.shiftKey)) return 'transport.barBack';
+    if (k === '>' || (k === '.' && e.shiftKey)) return 'transport.barFwd';
+    if (slider) return null;
+    if (k === 'Home') return 'transport.start';
+    if (k === 'End') return 'transport.end';
+    if ((k === 'ArrowLeft' || k === 'ArrowRight') && !e.shiftKey && !layer) {
+      return k === 'ArrowLeft' ? 'transport.beatBack' : 'transport.beatFwd';
+    }
+    return null;
+  }
+
   let seeking = false;
 
   function wireTransport() {
@@ -1550,7 +1671,14 @@
     if (!seeking) $('seek').value = d ? MV.audio.time / d : 0;
     const shown = seeking ? parseFloat($('seek').value) * d : MV.audio.time;
     $('time').textContent = clock(shown) + ' / ' + clock(d);
+    // The speed, when it is not 1× forward: '2×', '½×', '◀ 1×' backwards.
+    const sp = MV.audio.speed;
+    const back = MV.audio.direction < 0;
+    const txt = sp === 1 && !back ? '' : (back ? '◀ ' : '') + (SPEED_TXT[sp] || sp + '') + '×';
+    const spEl = $('speed');
+    if (spEl.textContent !== txt) { spEl.textContent = txt; spEl.hidden = !txt; }
   }
+  const SPEED_TXT = { 0.25: '¼', 0.5: '½', 1: '1', 2: '2', 4: '4' };
 
   // ---- MIDI -----------------------------------------------------------------
 
@@ -1812,6 +1940,20 @@
     { label: 'Tap tempo', id: 'tempo.tap', keys: 'T' },
     { label: 'Set beat 1', id: 'tempo.one' },
     { label: 'Play / pause', id: 'play', keys: 'Space' },
+    { label: 'Transport: play backwards (again: faster)', id: 'transport.back', keys: 'J' },
+    { label: 'Transport: pause, speed 1×', id: 'transport.stop', keys: 'K' },
+    { label: 'Transport: play forward (again: faster)', id: 'transport.fwd', keys: 'L' },
+    { label: 'Transport: frame back', id: 'transport.frameBack', keys: 'K+J' },
+    { label: 'Transport: frame forward', id: 'transport.frameFwd', keys: 'K+L' },
+    { label: 'Transport: double speed', id: 'transport.faster', keys: ']' },
+    { label: 'Transport: half speed', id: 'transport.slower', keys: '[' },
+    { label: 'Transport: speed 1×', id: 'transport.speed1', keys: '\\' },
+    { label: 'Transport: go to start', id: 'transport.start', keys: 'Home' },
+    { label: 'Transport: go to end', id: 'transport.end', keys: 'End' },
+    { label: 'Transport: back a beat', id: 'transport.beatBack', keys: ', ←' },
+    { label: 'Transport: forward a beat', id: 'transport.beatFwd', keys: '. →' },
+    { label: 'Transport: back a bar', id: 'transport.barBack', keys: '<' },
+    { label: 'Transport: forward a bar', id: 'transport.barFwd', keys: '>' },
     { label: 'Record arrangement', id: 'arr.rec', keys: 'R' },
     { label: 'Record output', id: 'rec.out', keys: '⇧R' },
     { label: 'Fit arrangement to screen', id: 'out.fit' },
@@ -2106,6 +2248,7 @@
     wireTransport();
     wireMapMode();
     P.button('play', togglePlay);
+    wireTransportKeys();
     P.button('clear', () => fx.clear());
 
     $('stopAll').addEventListener('click', () => P.target('clips.stop').fire());
@@ -2174,6 +2317,8 @@
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       if (typing(e)) return;
       const tag = e.target.tagName;
+      const tk = transportKey(e);
+      if (tk !== null) { e.preventDefault(); if (tk) P.target(tk).fire(); return; }
       if (e.code === 'Space') { e.preventDefault(); togglePlay(); }
       else if (e.key === 'Enter') { if (tag !== 'BUTTON') { e.preventDefault(); P.target('scene.go').fire(); } }
       // PageUp / PageDown turn the pad page, but not on a focused slider (its own step).
@@ -2234,6 +2379,8 @@
       tick() { frame(performance.now(), true); }, // for tests: one frame without waiting for the browser
       // Fire a button as a MIDI note would (a transient's trigger): an action, or a
       // pad or scene pressed and let go.
+      // The palette's name for an action id ('transport.fwd': 'Transport: play forward…'), or ''.
+      actionLabel(id) { const a = ACTIONS.find((x) => x.id === id); return a ? a.label : ''; },
       fire(id) {
         const t = midiHost.target(id);
         if (!t) return false;

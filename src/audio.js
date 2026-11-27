@@ -5,6 +5,14 @@
 // export and recording work without a song. It is 5 minutes long and grows by a minute
 // whenever it runs past the end ('durationchange' fires on `el`, as for a song).
 // hasSong says whether a song file is loaded; a timeline always exists.
+//
+// Speed and direction. speed is how fast song time runs, ¼× to 4× in powers of two
+// (setSpeed); the song plays faster or slower at its own pitch (preservesPitch) and
+// the silent clock runs as fast. reverse() plays backwards: a browser cannot play
+// sound backwards, so the song is paused (silent) and song time runs back on a
+// clock of its own, seeking the song element along every SCRUB_MS so the picture,
+// the arrangement and the automation follow it back; at 0:00 it stops. play() is
+// forward again. rate is the two together (-4..4), time per second of real time.
 (function () {
   const MV = (window.MV = window.MV || {});
 
@@ -41,8 +49,14 @@
   const SIL_LEN = 300;
   const SIL_GROW = 60;
   const sil = { pos: 0, from: 0, playing: false, dur: SIL_LEN };
+  let speed = 1; // ¼..4
+  let dir = 1;   // 1 forward, -1 backwards (reverse())
+  const SCRUB_MS = 80;
+  const SPEED_MIN = 0.25;
+  const SPEED_MAX = 4;
   function silTime() {
-    let t = sil.playing ? sil.pos + (performance.now() - sil.from) / 1000 : sil.pos;
+    let t = sil.playing ? sil.pos + (dir * speed * (performance.now() - sil.from)) / 1000 : sil.pos;
+    if (t < 0) { t = 0; sil.pos = 0; sil.playing = false; dir = 1; } // played back to the start
     if (t > sil.dur - 1) {
       while (t > sil.dur - 1) sil.dur += SIL_GROW;
       queueMicrotask(() => el.dispatchEvent(new Event('durationchange')));
@@ -52,6 +66,41 @@
   function silPause() {
     sil.pos = silTime();
     sil.playing = false;
+  }
+  // Speed or direction is about to change: the silent clock goes on from where it is.
+  function silRebase() {
+    sil.pos = silTime();
+    sil.from = performance.now();
+  }
+
+  // Backwards with a song: the element is paused and song time is this clock's.
+  const rev = { on: false, pos: 0, from: 0, seekAt: 0 };
+  function revTime() {
+    const t = rev.pos - (speed * (performance.now() - rev.from)) / 1000;
+    if (t <= 0) { stopRev(0); return 0; }
+    // Seek the element along now and then, so a frame drawn from it (and play()) is near.
+    const now = performance.now();
+    if (now - rev.seekAt >= SCRUB_MS) { rev.seekAt = now; el.currentTime = t; }
+    return t;
+  }
+  function stopRev(at) {
+    if (!rev.on) return;
+    const t = at == null ? revTime() : at;
+    rev.on = false;
+    dir = 1;
+    el.currentTime = t;
+  }
+  function revStart(t) {
+    rev.pos = t;
+    rev.from = performance.now();
+    rev.seekAt = 0;
+    rev.on = true;
+  }
+  function applyRate() {
+    el.defaultPlaybackRate = speed; // el.load() puts playbackRate back to this
+    el.playbackRate = speed;
+    el.preservesPitch = true;
+    if ('webkitPreservesPitch' in el) el.webkitPreservesPitch = true;
   }
 
   function ensureGraph() {
@@ -76,8 +125,40 @@
 
     get hasSong() { return loaded; },
     get loaded() { return loaded; }, // old name of hasSong
-    get playing() { return loaded ? !el.paused && !el.ended : sil.playing; },
-    get time() { return loaded ? el.currentTime || 0 : silTime(); },
+    get playing() { return loaded ? rev.on || (!el.paused && !el.ended) : sil.playing; },
+    get time() { return loaded ? (rev.on ? revTime() : el.currentTime || 0) : silTime(); },
+    get speed() { return speed; },
+    get direction() { return this.playing ? dir : 1; },
+    get rate() { return this.direction * speed; },
+
+    // Song time runs at x (snapped to a power of two, ¼..4) from now on.
+    setSpeed(x) {
+      x = Number(x) || 1;
+      x = Math.pow(2, Math.round(Math.log2(Math.max(SPEED_MIN, Math.min(SPEED_MAX, x)))));
+      if (x === speed) return speed;
+      if (!loaded) silRebase();
+      else if (rev.on) revStart(revTime());
+      speed = x;
+      applyRate();
+      return speed;
+    },
+
+    // Play backwards at the current speed (see the top of the file).
+    reverse() {
+      if (!loaded) {
+        silRebase();
+        if (sil.pos <= 0) return;
+        dir = -1;
+        if (!sil.playing) { sil.from = performance.now(); sil.playing = true; }
+        return;
+      }
+      if (rev.on) return;
+      const t = el.currentTime || 0;
+      if (t <= 0) return;
+      el.pause();
+      dir = -1;
+      revStart(t);
+    },
     get duration() {
       if (!loaded) { silTime(); return sil.dur; }
       return isFinite(el.duration) ? el.duration : 0;
@@ -91,19 +172,27 @@
       el.load();
       this.name = file.name || '';
       loaded = true;
+      rev.on = false;
+      dir = 1;
+      applyRate();
     },
 
     play() {
       if (!loaded) {
+        if (sil.playing && dir < 0) silRebase();
+        dir = 1;
         if (!sil.playing) { sil.from = performance.now(); sil.playing = true; }
         return;
       }
+      stopRev();
+      applyRate();
       ensureGraph();
       el.play().catch(() => {});
     },
 
     pause() {
-      if (!loaded) { if (sil.playing) silPause(); return; }
+      if (!loaded) { if (sil.playing) silPause(); dir = 1; return; }
+      stopRev();
       el.pause();
     },
 
@@ -143,7 +232,10 @@
         sil.from = performance.now();
         return;
       }
-      if (this.duration) el.currentTime = Math.max(0, Math.min(this.duration, t));
+      if (!this.duration) return;
+      t = Math.max(0, Math.min(this.duration, Number(t) || 0));
+      if (rev.on) { revStart(t); rev.seekAt = performance.now(); }
+      el.currentTime = t;
     },
 
     // The audio graph's context (made now if need be), for the transient and pitch

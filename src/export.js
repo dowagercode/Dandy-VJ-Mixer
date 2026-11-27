@@ -62,7 +62,10 @@
       MV.audio.pause();
       MV.audio.seek(a);
       MV.mixer.fx.clear();
-      job = { a, b, rec, file, running: false, began: performance.now(), video: picture.getVideoTracks()[0] };
+      // The file is the song at its own speed: the transport speed is 1× while exporting and comes back after.
+      const speed = MV.audio.speed;
+      MV.audio.setSpeed(1);
+      job = { a, b, rec, file, speed, running: false, began: performance.now(), video: picture.getVideoTracks()[0] };
       return true;
     },
 
@@ -71,6 +74,7 @@
       const j = job;
       job = null;
       MV.audio.pause();
+      MV.audio.setSpeed(j.speed);
       if (j.running) j.rec.stop();
     },
 
