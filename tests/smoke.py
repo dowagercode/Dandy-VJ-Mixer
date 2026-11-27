@@ -98,6 +98,7 @@ WAIT = """new Promise(r => { const t0 = performance.now(); const id = setInterva
     else if (performance.now() - t0 > 8000) { clearInterval(id); r(false); } } catch (e) { clearInterval(id); r('THREW ' + e); } }, 20); })"""
 
 CHECKS = [
+    ("keep-alive worker runs but draws nothing while the page is visible", "[MV.keepalive.running, MV.keepalive.ticks]", [True, 0]),
     ("page started", "!!(window.MV && MV.mixer)", True),
     ("float buffers", "MV.mixer.fx.float", True),
     # a headless browser only draws frames when asked, so wait for 30 of them
@@ -1390,12 +1391,6 @@ try:
     call("Emulation.setFocusEmulationEnabled", {"enabled": True})
     call("Page.navigate", {"url": "file://" + ROOT + "/index.html"})
     time.sleep(4)
-    # The keep-alive worker (keepalive.js) draws a frame on each of its ticks whenever
-    # the browser has handed out none for 50 ms, which in a headless browser is nearly
-    # always: drawn back to back, those frames starve requestAnimationFrame (the
-    # "feedback loop runs" check waited on it for ever) and the timed checks. The checks
-    # drive frames themselves, so the worker is told frames are coming; it runs, unused.
-    call("Runtime.evaluate", {"expression": "window._kq = setInterval(() => MV.keepalive && MV.keepalive.frame(), 10)"})
     vids = make_videos(prof)
     if vids:
         call("Runtime.evaluate", {"expression": "window._vids = " + json.dumps(vids) + ";" + HELPERS + "window._ppHelpers = " + json.dumps(PP_HELPERS) + ";"})

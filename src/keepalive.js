@@ -4,8 +4,8 @@
 // the Output window's stream, recordings and the Push screen would all freeze.
 // Timers on the page are throttled there too (to once a second, then less), but
 // a worker's timers are not, so a small worker ticks about 60 times a second and,
-// whenever the browser's own frames have stopped coming, the page draws a frame
-// on that tick instead. When the tab is shown again requestAnimationFrame takes
+// whenever the page is hidden and the browser's own frames have stopped coming,
+// the page draws a frame on that tick instead. When the tab is shown again requestAnimationFrame takes
 // over by itself.
 (function () {
   const MV = (window.MV = window.MV || {});
@@ -33,6 +33,9 @@
         return;
       }
       worker.onmessage = () => {
+        // Only for a hidden tab or covered window: a visible page that is merely
+        // slow must not get extra frames on top of its own (that only adds load).
+        if (document.visibilityState === 'visible') return;
         const now = performance.now();
         if (now - lastFrame < GAP_MS) return;
         ticks++;
