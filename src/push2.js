@@ -160,10 +160,10 @@
     { icon: 'pageRight', label: 'PAGE', key: 'mix', id: 'push.pageNext', after: true },
   ];
   const LOWER = [
-    { chip: '1', label: 'CLIP 1', key: '0', id: 'push.tab.c1' },
-    { chip: '2', label: 'CLIP 2', key: '1', id: 'push.tab.c2' },
-    { chip: '3', label: 'CLIP 3', key: '2', id: 'push.tab.c3' },
-    { chip: '4', label: 'CLIP 4', key: '3', id: 'push.tab.c4' },
+    { chip: '1', label: 'LAYER 1', key: '0', id: 'push.tab.c1' },
+    { chip: '2', label: 'LAYER 2', key: '1', id: 'push.tab.c2' },
+    { chip: '3', label: 'LAYER 3', key: '2', id: 'push.tab.c3' },
+    { chip: '4', label: 'LAYER 4', key: '3', id: 'push.tab.c4' },
     { chip: 'M', label: 'MIX', key: 'mix', id: 'push.tab.mix' },
     null, null, null,
   ];
@@ -242,7 +242,7 @@
     return { tab, chain, inst, index: inst ? chain.indexOf(inst) : -1, page, count, ids };
   }
 
-  function tabName(key) { return key === 'mix' ? 'Mix' : 'Clip ' + key.slice(1); }
+  function tabName(key) { return key === 'mix' ? 'Mix' : 'Layer ' + key.slice(1); }
 
   function rowHas(r) { return MV.clips.pads.slice(r * 4, r * 4 + 4).some(Boolean); }
 

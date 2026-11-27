@@ -1,5 +1,5 @@
 // Command palette: '/' or ⌘K (Ctrl-K) opens a search over every control and
-// action, by the names the arrangement gives them ('Mix FB Zoom', 'Clip 3 Fade',
+// action, by the names the arrangement gives them ('Mix FB Zoom', 'Layer 3 Fade',
 // 'Wave 2 Amount'). Each result shows its value and MIDI mapping.
 //
 //   Enter     a control: go to it (mode, tab, card, 'more'), flash it and focus it,
@@ -30,7 +30,7 @@
   // How well a query fits a label: higher is better, -1 is no match. A run of
   // the query inside the label beats scattered letters, a match at the start of a
   // word beats one inside it, and shorter labels win ties (so 'zoom' finds
-  // 'Mix FB Zoom' before 'Clip 3 FB Zoom'). Every word of the query must match.
+  // 'Mix FB Zoom' before 'Layer 3 FB Zoom'). Every word of the query must match.
   function score(query, label) {
     const t = label.toLowerCase();
     let total = 0;

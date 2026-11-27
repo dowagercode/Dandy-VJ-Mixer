@@ -651,6 +651,23 @@
       host.onMaps();
     },
 
+    // Controls that moved to another id (pads sorted or laid out again: their
+    // learned notes go with them). ids: { oldId: newId, ... }, all at once, so
+    // pad.1 -> pad.2 and pad.2 -> pad.3 do not run into each other.
+    retarget(ids) {
+      let changed = false;
+      for (const name in maps) {
+        for (const key in maps[name]) {
+          const to = ids[maps[name][key]];
+          if (to) { maps[name][key] = to; changed = true; }
+        }
+      }
+      if (!changed) return;
+      save(LS_MAPS, maps);
+      refreshLights();
+      host.onMaps();
+    },
+
     // Map mode's Delete: forget every mapping of this control.
     unmap(id) {
       if (!mappingsFor(id).length) return false;

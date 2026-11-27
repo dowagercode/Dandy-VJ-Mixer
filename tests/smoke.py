@@ -124,11 +124,11 @@ CHECKS = [
     ("back to perform", "(MV.mixer.setMode('perform'), MV.mixer.togglePane('arrange', true), document.getElementById('console').hidden)", False),
     ("inspector opens on the mix", "[MV.mixer.selected, document.querySelectorAll('#groups .group:not([hidden])').length, document.getElementById('targetName').textContent]",
      ["mix", 1, "Mix"]),
-    ("clicking a channel strip opens that clip", FRAMES % """(document.querySelectorAll('.chan')[1].dispatchEvent(new PointerEvent('pointerdown', {bubbles: true})), MV.mixer.tick(),
+    ("clicking a layer's strip opens that layer", FRAMES % """(document.querySelectorAll('.chan')[1].dispatchEvent(new PointerEvent('pointerdown', {bubbles: true})), MV.mixer.tick(),
         [MV.mixer.selected, document.getElementById('targetName').textContent + ': ' + document.getElementById('crumbClip').textContent,
          !!document.querySelector('#groups .group:not([hidden]) [id="p-c2.fb.zoom"]'),
          !!document.querySelector('#groups .group:not([hidden]) [id="p-c2.speed"]'), document.querySelectorAll('.chan.selected').length])""",
-     ["c2", "Clip 2: empty", True, True, 1]),
+     ["c2", "Layer 2: empty", True, True, 1]),
     ("each clip has its own feedback settings", """(MV.mixer.setValue('c2.fb.zoom', 0.95), [MV.mixer.values.zoom.toFixed(2), MV.mixer.values['c1.fb.zoom'].toFixed(2),
         MV.mixer.values['c2.fb.zoom'].toFixed(2)])""", ["1.02", "1.02", "0.95"]),
     ("reset only touches what is shown", "(document.getElementById('reset').click(), MV.mixer.values['c2.fb.zoom'].toFixed(2))", "1.02"),
@@ -209,6 +209,24 @@ CHECKS = [
     # Push in User mode: the grid sits on its pads as in Live's Session view
     ("Push notes map like Session view", "[92, 85, 68, 40, 60].map(n => MV.clips.note(n, 'Ableton Push 2 User Port')).concat(MV.clips.note(40, 'Test Keys'))",
      ["pad.1", "pad.6", "pad.13", None, None, "pad.5"]),
+    # the Clips pane as Live's Session view: each column is a layer, header on top, strip under
+    ("one pane: a header per layer column, a strip under it, the scene column at the end", """(() => { MV.mixer.setMode('perform');
+        return [Array.from(document.querySelectorAll('#lheads .lname')).map(e => e.textContent), Array.from(document.querySelectorAll('#lheads .splace')).map(e => e.textContent),
+          document.querySelectorAll('#chans .chan').length, document.querySelector('#lheads .lhead').style.getPropertyValue('--c') === MV.colours.css('0'),
+          !!document.querySelector('#lheads .lcorner'), !document.getElementById('padcol') && !document.getElementById('chancol'),
+          document.querySelector('#pads .pad[data-pad="0"]').draggable, !!document.getElementById('sortPads')]; })()""",
+     [["Layer 1", "Layer 2", "Layer 3", "Layer 4"], ["back", "3", "2", "front"], 4, True, True, True, False, True]),
+    ("  ...header, pads and strip line up at 460, 600 and 900 px (--clips-w), nothing sticks out", """(() => { const r = (e) => e.getBoundingClientRect(); const c = document.getElementById('clips');
+        const ok = (w) => { document.documentElement.style.setProperty('--clips-w', w + 'px');
+          const heads = document.querySelectorAll('#lheads .lhead'), strips = document.querySelectorAll('#chans .chan');
+          const lined = [0, 1, 2, 3].every(i => { const a = r(heads[i]), b = r(document.querySelector('#pads .pad[data-pad="' + i + '"]')), d = r(strips[i]);
+            return Math.abs(a.left - b.left) < 1 && Math.abs(a.right - b.right) < 1 && Math.abs(d.left - b.left) < 1 && Math.abs(d.right - b.right) < 1; });
+          return [lined, c.scrollWidth <= c.clientWidth + 1, Math.abs(r(c).width - w) < 2]; };
+        const res = [ok(460), ok(600), ok(900)]; document.documentElement.style.removeProperty('--clips-w'); return res; })()""",
+     [[True, True, True], [True, True, True], [True, True, True]]),
+    ("  ...the palette has Sort pads by name", """(() => { key('/'); const i = document.getElementById('palInput'); i.value = 'sort'; i.dispatchEvent(new Event('input'));
+        const l = MV.palette.labels(); i.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}));
+        return [l.includes('Sort pads by name'), !!MV.params.target('clips.sort')]; })()""", [True, True]),
     ("Push scene buttons launch scenes", "[43, 40, 36].map(n => MV.clips.cc(n, 'Ableton Push 2 User Port')).concat(MV.clips.cc(43, 'Test Knobs'))",
      ["scene.1", "scene.4", None, None]),
     ("Push User Port is listened to, Live Port and Move are not", """['Ableton Push 2 User Port', 'Ableton Push User Port', 'Ableton Push 2 Live Port', 'Ableton Move']
@@ -364,7 +382,7 @@ CHECKS = [
         return [a, b, t.page, t.sliders.map(x => x && x[0]), MV.push2.texts().page]; })()""",
      [["dither1", "Mix · Dither", "Dither"], "feedback1", "2/2", ["Displacement", "Edge", "Mix", None], "1/2"]),
     ("  ...lower row picks the inspector tab", """(() => { const P2 = 'Ableton Push 2 User Port'; const hit = (cc) => { MV.midi.inject(P2, [0xb0, cc, 127]); MV.midi.inject(P2, [0xb0, cc, 0]); };
-        hit(22); const a = [MV.mixer.selected, MV.push2.texts().header]; hit(24); return a.concat(MV.mixer.selected); })()""", ["c3", "Clip 3 · Feedback", "mix"]),
+        hit(22); const a = [MV.mixer.selected, MV.push2.texts().header]; hit(24); return a.concat(MV.mixer.selected); })()""", ["c3", "Layer 3 · Feedback", "mix"]),
     ("  ...encoder 1 moves the cued scene over rows with clips", """(() => { const P2 = 'Ableton Push 2 User Port'; const old = JSON.parse(JSON.stringify(MV.clips.pads));
         const l = Array(12).fill(null); l[0] = {clip: 'x.mp4', in: 0, out: null, mode: 'loop', ch: 0}; l[9] = {clip: 'y.mp4', in: 0, out: null, mode: 'loop', ch: 1}; MV.clips.restorePads(l);
         MV.midi.inject(P2, [0xb0, 71, 5]); const a = MV.clips.cued; MV.midi.inject(P2, [0xb0, 71, 3]); const b = MV.clips.cued; MV.midi.inject(P2, [0xb0, 71, 2]); const c = MV.clips.cued;
@@ -526,7 +544,7 @@ CHECKS = [
     ("the same effect twice: two sets of ids with their own values", """(() => { const k = MV.effects.add('mix', 'kaleido'); MV.mixer.setValue('kaleido2.segments', 12);
         return [k.uid, MV.mixer.values['kaleido1.segments'], MV.mixer.values['kaleido2.segments'], MV.arr.label('kaleido2.segments'), MV.arr.label('c3.kaleido1.segments'),
           cards(0)]; })()""",
-     ["kaleido2", 6, 12, "Mix Kaleidoscope 2 Segments", "Clip 3 Kaleidoscope Segments", ["Kaleidoscope", "Feedback", "Dither", "Kaleidoscope 2", "Output"]]),
+     ["kaleido2", 6, 12, "Mix Kaleidoscope 2 Segments", "Layer 3 Kaleidoscope Segments", ["Kaleidoscope", "Feedback", "Dither", "Kaleidoscope 2", "Output"]]),
     ("Delete on a selected card resets its sliders, keeps it on and in the chain", """(() => { MV.mixer.setValue('kaleido1.segments', 9); MV.mixer.setValue('kaleido1.zoom', 2);
         MV.mixer.selectCard(null); card('kaleido1').querySelector('.fxhead b').click(); const sel = MV.mixer.selectedCard.uid;
         window.dispatchEvent(new KeyboardEvent('keydown', {key: 'Delete'}));
@@ -549,7 +567,7 @@ CHECKS = [
     ("  ...tidy", "(MV.effects.remove('mix', 'kaleido1'), MV.effects.remove('mix', 'kaleido2'), cards(0))", ["Feedback", "Dither", "Output"]),
     ("a clip tab has its own chain", """(() => { const k = MV.effects.add('c2', 'wave'); const r = [k.ids.param('amount'), cards(2), MV.arr.label('c2.wave1.amount'), !!document.getElementById('p-c2.wave1.amount')];
         MV.effects.remove('c2', 'wave1'); return r.concat([cards(2)]); })()""",
-     ["c2.wave1.amount", ["Clip", "Feedback", "Dither", "Wave"], "Clip 2 Wave Amount", True, ["Clip", "Feedback", "Dither"]]),
+     ["c2.wave1.amount", ["Clip", "Feedback", "Dither", "Wave"], "Layer 2 Wave Amount", True, ["Clip", "Feedback", "Dither"]]),
     ("an audio band can push any effect's setting", """(() => { const opts = Array.from(document.querySelectorAll('#bassTarget option')).map(o => o.value);
         return [opts.includes('zoom'), opts.includes('wave.amount'), opts.includes('kaleido.segments'), document.getElementById('bassTarget').value]; })()""", [True, True, True, "zoom"]),
     # every effect type, run on the mix: no WebGL errors, and the picture changes
@@ -639,13 +657,13 @@ CLIP_CHECKS = [
     ("  ...inverted it keeps the dark blue", FRAMES % "(MV.mixer.setValue('c2.key1.invert', 1), MV.mixer.tick(), rgb())", [0, 0, 255]),
     ("  ...on the mix a luma key shows black", FRAMES % "(MV.effects.remove('c2', 'key1'), MV.effects.add('mix', 'key'), MV.mixer.setValue('key1.threshold', 0.9), MV.mixer.tick(), rgb())", [0, 0, 0]),
     ("  ...tidy", "(MV.effects.remove('mix', 'key1'), [MV.effects.chain('mix').length, MV.effects.chain('c2').length])", [2, 2]),
-    ("layer order: channel 2 to the back puts red on top", FRAMES % """(MV.clips.restack(1, 0), MV.mixer.tick(), [MV.clips.order(), Array.from(document.querySelectorAll('#chans .chan')).map(c => c.dataset.ch),
-        document.querySelector('#chans .chan .splace').textContent, MV.params.opt('layers.order'), rgb()])""",
-     [[1, 0, 2, 3], ["1", "0", "2", "3"], "back", [1, 0, 2, 3], [255, 0, 0]]),
+    ("stacking: layer 2 to the back puts red on top; the columns stay put, the badges change", FRAMES % """(MV.clips.restack(1, 0), MV.mixer.tick(), [MV.clips.order(), Array.from(document.querySelectorAll('#chans .chan')).map(c => c.dataset.ch),
+        Array.from(document.querySelectorAll('#lheads .splace')).map(b => b.textContent), MV.params.opt('layers.order'), rgb()])""",
+     [[1, 0, 2, 3], ["0", "1", "2", "3"], ["3", "back", "2", "front"], [1, 0, 2, 3], [255, 0, 0]]),
     ("  ...bring to front (learnable) puts it back on top", FRAMES % """(MV.params.target('c2.front').fire(), MV.mixer.tick(), [MV.clips.order(), !!document.querySelector('[data-learn="c2.front"]'),
-        document.querySelectorAll('#chans .chan')[3].dataset.ch, document.querySelectorAll('#chans .chan')[3].querySelector('.splace').textContent, rgb()])""",
-     [[0, 2, 3, 1], True, "1", "front", [0, 0, 255]]),
-    ("  ...◀ moves it back one", "(MV.clips.channel(1).ui.back.click(), MV.clips.order())", [0, 2, 1, 3]),
+        document.querySelectorAll('#lheads .lhead')[1].querySelector('.splace').textContent, MV.clips.channel(1).ui.fwd.disabled, MV.clips.channel(1).ui.front.disabled, rgb()])""",
+     [[0, 2, 3, 1], True, "front", True, True, [0, 0, 255]]),
+    ("  ...▼ moves it back one", "(MV.clips.channel(1).ui.back.click(), MV.clips.order())", [0, 2, 1, 3]),
     ("  ...the order is saved", WAIT % "JSON.stringify(JSON.parse(localStorage.getItem('mv.mixer.v1')).opts['layers.order']) === '[0,2,1,3]'", True),
     ("  ...tidy", "(MV.params.setOpt('layers.order', [0, 1, 2, 3]), MV.clips.repaint(), MV.params.setOpt('c2.blend', 1), MV.mixer.setValue('c2.level', 0), MV.clips.order())", [0, 1, 2, 3]),
     # feedback on one clip only: decay 1 and mix 1 would freeze that clip's buffer at black
@@ -717,6 +735,52 @@ CLIP_CHECKS = [
         const got = MV.clips.pads.slice(0, 6).map(p => p && p.clip);
         MV.clips.eject(0); MV.clips.eject(2); MV.clips.restorePads(keep); return got; })()""",
      ["red.mp4", "blue.mp4", "b1.mp4", "held.mp4", "b2.mp4", "b10.mp4"]),
+    ("a batch dropped again comes back in name order, each pad keeping its settings and learned note", """(() => { window._keep = MV.clips.pads.slice(0, 2).map(p => Object.assign({}, p));
+        const f = (n) => new File([vid('red')], n, {type: 'video/mp4'});
+        MV.clips.restorePads(_keep.concat([{clip: 'k10.mp4', in: 0.5, out: 1.5, mode: 'oneshot', ch: 2, after: 'none', loops: 1}, null,
+          {clip: 'k2.mp4', in: 0, out: null, mode: 'loop', ch: 0, after: 'none', loops: 1}, null, {clip: 'k1.mp4', in: 0, out: null, mode: 'gate', ch: 2, after: 'next', loops: 3}]));
+        MV.midi.toggleLearn('pad.7'); MV.midi.inject('Test Keys', [0x90, 60, 100]); MV.midi.inject('Test Keys', [0x80, 60, 0]);
+        MV.mixer.takeFiles(['k10.mp4', 'k2.mp4', 'k1.mp4'].map(f)); const P = MV.clips.pads;
+        const r = [P.slice(0, 7).map(p => p && p.clip), [P[2].mode, P[2].after, P[2].loops, P[2].ch], [P[4].in, P[4].out, P[4].mode, P[4].ch], P[3].ch,
+          MV.midi.describe('pad.3'), MV.midi.describe('pad.7')];
+        MV.midi.toggleLearn('pad.3'); [0, 2, 3].forEach(i => MV.clips.eject(i)); MV.clips.restorePads(_keep); return r; })()""",
+     [["red.mp4", "blue.mp4", "k1.mp4", "k2.mp4", "k10.mp4", None, None], ["gate", "next", 3, 2], [0.5, 1.5, "oneshot", 0], 3, "Test Keys: note 60 (ch 1)", ""]),
+    ("a video dropped on a layer goes down that layer's column and plays there", """(() => { MV.mixer.takeFiles([new File([vid('blue')], 'col.mp4', {type: 'video/mp4'})], {ch: 2});
+        const r = [MV.clips.pads[2] && MV.clips.pads[2].clip, MV.clips.pads[2].ch, MV.clips.channel(2).name];
+        MV.clips.eject(2); MV.clips.restorePads(_keep); return r; })()""", ["col.mp4", 2, "col.mp4"]),
+    ("Sort A–Z packs the pads in name order; a pad on its column's layer follows its new column, the selected pad follows its clip", FRAMES % """(() => {
+        MV.clips.restorePads(_keep.map(p => Object.assign({}, p)).concat([null, {clip: 's10.mp4', in: 0.2, out: null, mode: 'oneshot', ch: 2}, {clip: 's2.mp4', in: 0, out: null, mode: 'loop', ch: 1},
+          {clip: 'a.mp4', in: 0, out: null, mode: 'loop', ch: 1}]));
+        MV.clips.selectPad(3); document.getElementById('sortPads').click(); MV.mixer.tick(); const P = MV.clips.pads; const tag = (i) => pad(i).querySelector('.ptag');
+        const r = [P.slice(0, 6).map(p => p && p.clip), P.slice(0, 5).map(p => p.ch), [P[4].in, P[4].mode], MV.clips.selectedPad,
+          [tag(2).hidden, tag(3).hidden, tag(3).textContent, tag(4).textContent]];
+        MV.clips.restorePads(_keep.map(p => Object.assign({}, p))); MV.clips.launchScene(0); MV.clips.selectPad(0); return r; })()""",
+     [["a.mp4", "blue.mp4", "red.mp4", "s2.mp4", "s10.mp4", None], [0, 1, 2, 1, 2], [0.2, "oneshot"], 4, [True, False, "→2", "→3"]]),
+    ("region grips: dragging In and Out sets a playing pad's region and its layer at once, with the time shown", """(() => {
+        const p = MV.clips.pads[0]; p.in = 0; p.out = null; p.mode = 'loop'; MV.clips.selectPad(0); MV.clips.trigger(0); MV.mixer.select('c1'); MV.mixer.tick();
+        const view = document.querySelector('.padcard .pview'); const r = view.getBoundingClientRect(); const tip = document.querySelector('.padcard .rtip');
+        const ev = (el, type, f) => el.dispatchEvent(new PointerEvent(type, {clientX: r.left + r.width * f, clientY: r.top + 10, pointerId: 1, bubbles: true}));
+        const gi = document.querySelector('.padcard .rgrip.in'), go = document.querySelector('.padcard .rgrip.out');
+        ev(gi, 'pointerdown', 0); ev(gi, 'pointermove', 0.25); const shown = [!tip.hidden, tip.textContent]; ev(gi, 'pointerup', 0.25);
+        ev(go, 'pointerdown', 1); ev(go, 'pointermove', 0.75); ev(go, 'pointerup', 0.75); const c = MV.clips.channel(0);
+        return [p.in.toFixed(2), p.out.toFixed(2), c.in.toFixed(2), c.out.toFixed(2), shown, tip.hidden, getComputedStyle(gi).cursor]; })()""",
+     ["0.50", "1.50", "0.50", "1.50", [True, "0:00.5"], True, "ew-resize"]),
+    ("  ...the bar under the preview moves the region whole, and the pad shows it along its bottom", """(() => {
+        const bar = document.querySelector('.padcard .rbar'); const r = bar.getBoundingClientRect();
+        const ev = (type, f) => bar.dispatchEvent(new PointerEvent(type, {clientX: r.left + r.width * f, clientY: r.top + 4, pointerId: 1, bubbles: true}));
+        ev('pointerdown', 0.5); ev('pointermove', 0.6); ev('pointerup', 0.6); const p = MV.clips.pads[0], c = MV.clips.channel(0); const reg = pad(0).querySelector('.preg');
+        const a = [p.in.toFixed(2), p.out.toFixed(2), c.in.toFixed(2), reg.classList.contains('part'), reg.style.left];
+        ev('pointerdown', 0.5); ev('pointermove', 1.2); ev('pointerup', 1.2); a.push(p.in.toFixed(2), p.out);
+        btn('All').click(); return a.concat(reg.classList.contains('part')); })()""",
+     ["0.70", "1.70", "0.70", True, "35%", "1.00", None, False]),
+    ("pads drag out to the arrangement: clip, region, mode, layer", """(() => { const dt = new DataTransfer(); pad(0).dispatchEvent(new DragEvent('dragstart', {dataTransfer: dt, bubbles: true}));
+        pad(0).dispatchEvent(new DragEvent('dragend', {bubbles: true})); const d = MV.clips.dragData(0); const got = JSON.parse(dt.getData('application/x-mv-clip') || 'null');
+        const round = (o) => o && Object.assign({}, o, {out: Math.round(o.out * 10) / 10});
+        return [round(d), JSON.stringify(round(got)) === JSON.stringify(round(d)), dt.getData('text/plain'), pad(0).draggable, pad(10).draggable, MV.clips.dragData(10)]; })()""",
+     [{"clip": "red.mp4", "in": 0, "out": 2, "mode": "loop", "ch": 0, "pad": 0}, True, "red.mp4", True, False, None]),
+    ("  ...and the page ignores a drop that carries no files", """(() => { const dt = new DataTransfer(); dt.setData('application/x-mv-clip', JSON.stringify(MV.clips.dragData(0)));
+        const before = JSON.stringify(MV.clips.pads); document.getElementById('stage').dispatchEvent(new DragEvent('drop', {dataTransfer: dt, bubbles: true, cancelable: true}));
+        return JSON.stringify(MV.clips.pads) === before; })()""", True),
     # Push in User mode, scenes and the preview
     ("Push note 92 plays pad 1", FRAMES % """(MV.clips.eject(0), MV.midi.inject('Ableton Push 2 User Port', [0x90, 92, 100]), MV.midi.inject('Ableton Push 2 User Port', [0x80, 92, 0]),
         MV.mixer.tick(), [MV.clips.channel(0).name, pad(0).classList.contains('lit')])""", ["red.mp4", True]),

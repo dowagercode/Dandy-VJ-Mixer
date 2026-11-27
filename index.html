@@ -11,12 +11,12 @@
   <div class="tbside">
     <div class="seg" id="modes" role="group" aria-label="Mode">
       <button class="btn sm" data-mode="stage" title="Picture only (1)">Stage</button>
-      <button class="btn sm" data-mode="perform" title="Pads, channels, inspector and picture (2)">Perform</button>
+      <button class="btn sm" data-mode="perform" title="Pads and layers, inspector and picture (2)">Perform</button>
       <button class="btn sm" data-mode="arrange" title="Arrangement, inspector and picture (3)">Arrange</button>
       <button class="btn sm" data-mode="setup" title="Controllers, Push screen, output window, tempo, patterns and audio routing (4)">Setup</button>
     </div>
     <div class="seg icons" id="panes" role="group" aria-label="Panes">
-      <button class="btn sm" data-pane="clips" title="Show or hide the clip pads and channels" aria-label="Clips pane">▦</button>
+      <button class="btn sm" data-pane="clips" title="Show or hide the clip pads and layers" aria-label="Clips pane">▦</button>
       <button class="btn sm" data-pane="arrange" title="Show or hide the arrangement" aria-label="Arrangement pane">☰</button>
       <button class="btn sm" data-pane="inspector" title="Show or hide the inspector" aria-label="Inspector pane">◧</button>
     </div>
@@ -56,23 +56,26 @@
 
 <div id="work">
   <section id="clips">
-    <div id="padcol">
-      <div class="panehead">
-        <h2 title="Click or play a pad to put its clip on its channel. Shift-click (or the number) selects it without playing. ▶ launches a row as a scene; its number cues it. MIDI notes 36 up (Push: Session layout), or learn one in the pad's card.">Pads</h2>
-        <span class="grow"></span>
-        <button id="stopAll" class="btn sm" title="Stop every channel">Stop all</button>
-        <button class="learn" data-learn="clips.stop" aria-label="MIDI learn: stop all"></button>
-      </div>
-      <div id="pads"></div>
-      <div id="preview"></div>
+    <div class="panehead">
+      <h2 title="Like Live's Session view: each column is a layer of the picture. Its pads play on it, its header says what is playing and where it is stacked, its mixer strip is under the pads. Shift-click a pad (or its number) to select it without playing. ▶ launches a row as a scene; its number cues it. MIDI notes 36 up (Push: Session layout), or learn one in the pad's card.">Clips</h2>
+      <span class="hint">each column is a layer</span>
+      <button id="sortPads" class="btn sm" title="Sort every pad by file name (numbers as numbers: clip 2 before clip 10), packed from pad 1 row by row. Each pad keeps its settings.">Sort A–Z</button>
+      <button id="stopAll" class="btn sm" title="Stop every layer">Stop all</button>
+      <button class="learn" data-learn="clips.stop" aria-label="MIDI learn: stop all"></button>
     </div>
-    <div id="chancol">
-      <div class="panehead"><h2 title="Front layer on top, back layer at the bottom. Drag a strip by its number to restack.">Channels</h2></div>
-      <div id="xfade" title="Crossfader: 0 is side A only, 1 side B only, the middle both at full. Each channel strip picks its side."></div>
-      <div id="chans"></div>
-      <div id="audioStrip">
-        <div class="panehead"><h2 title="How much each band pushes its setting. The settings and meters are in Setup.">Audio</h2></div>
-        <div id="bandAmts"></div>
+    <div id="session">
+      <div id="lheads" class="cols"></div>
+      <div id="pads" class="cols"></div>
+      <div id="chans" class="cols"></div>
+    </div>
+    <div id="clipsfoot">
+      <div id="preview"></div>
+      <div id="mixfoot">
+        <div id="xfade" title="Crossfader: 0 is side A only, 1 side B only, the middle both at full. Each layer picks its side (A, B or —) in its strip."></div>
+        <div id="audioStrip">
+          <div class="panehead"><h2 title="How much each band pushes its setting. The settings and meters are in Setup.">Audio</h2></div>
+          <div id="bandAmts"></div>
+        </div>
       </div>
     </div>
   </section>
@@ -156,7 +159,7 @@
       <section class="sbox">
         <h2>Audio bands</h2>
         <div id="bands"></div>
-        <p class="hint">Each band pushes one setting on every effect of that kind. The amounts are in Perform, under the channels.</p>
+        <p class="hint">Each band pushes one setting on every effect of that kind. The amounts are in Perform, in the Clips pane.</p>
       </section>
     </div>
     <input id="songFile" type="file" accept="audio/*" hidden>

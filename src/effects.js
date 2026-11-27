@@ -335,7 +335,7 @@
     // For arrange.js and main.js, given any id:
     //   kindOf  'slider' / 'toggle' for an effect id (in a chain now or not), else null
     //   live    is it in a chain right now
-    //   label   'Mix FB Zoom', 'Clip 3 Kaleidoscope Segments', 'Mix Wave 2 on'
+    //   label   'Mix FB Zoom', 'Layer 3 Kaleidoscope Segments', 'Mix Wave 2 on'
     //   switchDefault  an effect On switch's default, null for anything else (or not live)
     kindOf(id) {
       const p = parse(id);
@@ -348,7 +348,7 @@
     label(id) {
       const p = parse(id);
       if (!p || p.pat) return null;
-      const where = p.target === 'mix' ? 'Mix' : 'Clip ' + p.target.slice(1);
+      const where = p.target === 'mix' ? 'Mix' : 'Layer ' + p.target.slice(1);
       const t = TYPES[p.type];
       if (p.on) return where + ' ' + displayName(p.type, p.n) + ' on';
       return where + ' ' + (t.short || t.name) + (p.n > 1 ? ' ' + p.n : '') + ' ' + p.param.label;

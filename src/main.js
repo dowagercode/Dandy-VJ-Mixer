@@ -173,7 +173,7 @@
   const openCard = {};
   const CLIP_MAIN = ['speed', 'bright', 'contrast'];
 
-  function where(target) { return target === 'mix' ? 'the whole mix' : 'clip ' + target.slice(1); }
+  function where(target) { return target === 'mix' ? 'the whole mix' : 'layer ' + target.slice(1); }
 
   function selectCard(target, uid) {
     selCard = target && uid ? { target, uid } : null;
@@ -522,7 +522,7 @@
     for (const t of TARGETS) {
       const tab = el('button', 'btn sm', t.tab);
       tab.style.setProperty('--c', MV.colours.css(MV.colours.keyOf(t.key))); // its colour chip (colours.js)
-      tab.title = t.key === 'mix' ? 'Effects on the whole mix' : 'Clip ' + t.tab + ': its effects and colour';
+      tab.title = t.key === 'mix' ? 'Effects on the whole mix' : 'Layer ' + t.tab + ': its clip\'s speed and colour, and its effects';
       tab.addEventListener('click', () => select(t.key));
       $('targets').append(tab);
       t.tabEl = tab;
@@ -613,7 +613,7 @@
     const t = targetOf(selected);
     if (!t || !t.group) return;
     $('crumb').style.setProperty('--c', MV.colours.css(MV.colours.keyOf(t.key)));
-    const name = t.clip == null ? 'Mix' : 'Clip ' + t.tab;
+    const name = t.clip == null ? 'Mix' : 'Layer ' + t.tab;
     if ($('targetName').textContent !== name) $('targetName').textContent = name;
     const c = t.group.querySelector(':scope > .fxcard.open .fxhead b');
     const card = c ? c.textContent : '';
@@ -994,6 +994,7 @@
     { label: 'Go: launch the cued scene', id: 'scene.go', keys: 'Enter' },
     { label: 'Next scene', id: 'scene.next' },
     { label: 'Stop all', id: 'clips.stop' },
+    { label: 'Sort pads by name', id: 'clips.sort' },
     { label: 'Clear feedback', id: 'clear', keys: 'C' },
     { label: 'Tap tempo', id: 'tempo.tap', keys: 'T' },
     { label: 'Set beat 1', id: 'tempo.one' },
@@ -1023,7 +1024,7 @@
       .forEach(([m, name, k]) => push({ label: 'Mode: ' + name, kind: 'action', keys: k, run: () => setMode(m) }));
     const tab = targetOf(selected);
     for (const type of FX.MENU) {
-      push({ label: 'Add effect: ' + TYPES[type].name + ' to ' + (tab.clip == null ? 'Mix' : 'Clip ' + tab.tab), kind: 'action',
+      push({ label: 'Add effect: ' + TYPES[type].name + ' to ' + (tab.clip == null ? 'Mix' : 'Layer ' + tab.tab), kind: 'action',
         run: () => { if (mode === 'setup' || mode === 'stage') setMode('perform'); if (!panes().inspector) togglePane('inspector', true); addEffect(selected, type); } });
     }
     for (const id of Object.keys(P.specs)) if (P.rowParts(id)) push({ label: MV.arr.label(id), id, kind: 'slider' });
@@ -1224,10 +1225,10 @@
       e.preventDefault();
       if (ours(e)) { stage.classList.remove('over'); return; }
       stage.classList.remove('over');
-      // Dropped on a pad: that pad gets the (first) video. On a channel strip: a new
-      // pad playing on that channel.
+      // Dropped on a pad: that pad gets the (first) video. On a layer's header or
+      // strip: the empty pads down that layer's column.
       const pad = e.target.closest && e.target.closest('.pad');
-      const chan = e.target.closest && e.target.closest('.chan');
+      const chan = e.target.closest && e.target.closest('.chan, .lhead');
       const at = pad ? { pad: parseInt(pad.dataset.pad, 10) } : chan ? { ch: parseInt(chan.dataset.ch, 10) } : null;
       takeFiles(Array.from(e.dataTransfer.files), at);
     });

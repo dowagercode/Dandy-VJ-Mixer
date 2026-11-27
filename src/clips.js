@@ -1,16 +1,20 @@
-// Clip players, sampler style. Loaded clips sit on a grid of pads; pressing a
-// pad (by mouse or with a MIDI note) plays its clip on one of four channels.
+// Clip players, laid out as Ableton Live's Session view. Loaded clips sit on a
+// grid of pads; pressing a pad (by mouse or with a MIDI note) plays its clip on
+// one of four layers. Each column of the grid IS a layer, as each column in Live
+// is a track: its header on top (colour, name, what is playing, stacking, Stop),
+// its pads, then its mixer strip right under them. Columns never move.
 //
-//   pads      the grid under the picture. Each pad holds a clip (by file name), a
-//             region (in..out), a mode (loop, one-shot, gate) and the channel it
-//             plays on. Pads are saved, so the layout comes back after a reload.
-//   channels  four players, each with its own video, loop region, speed, colour,
-//             level, blend mode and effects. They are stacked in a layer order of
-//             their own (opt 'layers.order', bottom first; 1, 2, 3, 4 to start).
-//             The compact strips under the grid show what each one is playing, in
-//             that order, back on the left and front on the right.
+//   pads      the grid. Each pad holds a clip (by file name), a region (in..out), a
+//             mode (loop, one-shot, gate) and the layer it plays on (its column's,
+//             unless set otherwise; then it wears a tag in that layer's colour).
+//             Pads are saved, so the layout comes back after a reload.
+//   layers    four players (internally "channels": ids c1..c4, ch.i 0..3), each with
+//             its own video, loop region, speed, colour, level, blend mode and
+//             effects. Which one is drawn over which is a stacking order of their
+//             own (opt 'layers.order', bottom first; 1, 2, 3, 4 to start), shown as
+//             a badge in each column header (front, 2, 3, back) with ▲ ▼ Front.
 //   pad card  the inspector card for the selected pad (main.js puts it at the top of
-//             that pad's channel tab).
+//             that pad's layer tab).
 //   scenes    each row of the grid is a scene, as in Live's Session view (Resolume calls
 //             it a column): its ▶ launches the whole row at once, its number cues it in
 //             the preview monitor next to the grid, and Go launches what is cued.
@@ -53,7 +57,7 @@
   // Order must match the blend() function in fx.js.
   const BLENDS = ['Normal', 'Add', 'Screen', 'Multiply', 'Difference', 'Lighten', 'Darken'];
   const MODES = [
-    { id: 'loop', label: 'Loop', title: 'Repeat the region until another pad takes the channel' },
+    { id: 'loop', label: 'Loop', title: 'Repeat the region until another pad takes the layer' },
     { id: 'oneshot', label: 'One-shot', title: 'Play the region once and hold the last frame' },
     { id: 'gate', label: 'Gate', title: 'Play (looping) only while the pad or key is held down' },
   ];
@@ -583,8 +587,14 @@
     const num = el('span', 'pnum', String(i + 1));
     num.title = 'Select this pad without playing it (Shift-click works too)';
     const name = el('span', 'pname');
+    // A pad set to play on another layer than its column's wears that layer's tag.
+    const tag = el('span', 'ptag');
+    tag.hidden = true;
+    // Along the bottom: the region (a lighter span where it is less than the whole
+    // clip), filling with the layer's colour as it plays.
+    const reg = el('i', 'preg');
     const bar = el('i', 'pbar');
-    bar.append(el('i'));
+    reg.append(bar);
     const thumb = el('canvas', 'thumb');
     thumb.width = TW;
     thumb.height = TH;
@@ -592,24 +602,58 @@
     const strip = el('canvas');
     strip.width = TW * FLIPS;
     strip.height = TH;
-    root.append(thumb, num, name, bar);
+    root.append(thumb, num, name, tag, reg);
 
-    // Press plays (and selects); Shift or the number corner only selects. The
-    // pointer is captured so a gate pad hears the release even off the pad.
+    // Press plays (and selects) at once, on pointerdown; Shift or the number corner
+    // only selects. A gate pad captures the pointer so it hears the release even
+    // off the pad; the others do not, so a native drag (to the arrangement) can
+    // still start from them.
     let held = false;
     root.addEventListener('pointerdown', (e) => {
       if (e.button) return;
       selectPad(i);
       if (e.shiftKey || e.target === num || !pads[i]) return;
       held = true;
-      try { root.setPointerCapture(e.pointerId); } catch (err) { /* synthetic event */ }
+      if (pads[i].mode === 'gate') {
+        try { root.setPointerCapture(e.pointerId); } catch (err) { /* synthetic event */ }
+      }
       press(i);
     });
     const up = () => { if (held) { held = false; release(i); } };
     root.addEventListener('pointerup', up);
     root.addEventListener('pointercancel', up);
+
+    // Drag a pad out (to the arrangement): its clip, region, mode and layer.
+    root.draggable = true;
+    root.addEventListener('dragstart', (e) => {
+      const data = MV.clips.dragData(i);
+      if (!data || !e.dataTransfer) { e.preventDefault(); return; }
+      e.dataTransfer.effectAllowed = 'copy';
+      e.dataTransfer.setData('application/x-mv-clip', JSON.stringify(data));
+      e.dataTransfer.setData('text/plain', data.clip);
+      if (thumb && !thumb.hidden && e.dataTransfer.setDragImage) e.dataTransfer.setDragImage(thumb, 20, 12);
+      root.classList.add('dragging');
+    });
+    root.addEventListener('dragend', () => root.classList.remove('dragging'));
     grid.append(root);
-    return { root, name, bar, thumb, strip, key: '', ready: 0, len: 1, shown: -1, lit: false };
+    return { root, name, tag, reg, bar, thumb, strip, key: '', ready: 0, len: 1, shown: -1, lit: false };
+  }
+
+  // The region bar along a pad's bottom: where its region lies in the clip.
+  function paintPadRegion(i) {
+    const p = pads[i];
+    const u = padUi[i];
+    if (!u) return;
+    const d = padDur(p);
+    const part = !!p && d > 0 && (p.in > 0 || p.out != null);
+    const left = part ? (P.clamp(p.in / d, 0, 1) * 100).toFixed(2) + '%' : '0%';
+    const width = part ? (P.clamp((padOut(p) - p.in) / d, 0, 1) * 100).toFixed(2) + '%' : '100%';
+    if (u.regKey === left + width + part) return;
+    u.regKey = left + width + part;
+    u.reg.style.left = left;
+    u.reg.style.width = width;
+    u.reg.classList.toggle('part', part);
+    u.reg.title = part ? 'Region ' + stamp(p.in) + ' – ' + stamp(padOut(p)) + ' of ' + stamp(d) : '';
   }
 
   // A row's scene button: ▶ launches the row, the number cues it in the preview.
@@ -619,7 +663,7 @@
     root.style.gridRow = String(r + 1);
     root.style.gridColumn = String(COLS + 1);
     const launch = el('button', 'slaunch', '▶');
-    launch.title = 'Launch scene ' + (r + 1) + ': every pad in this row plays; a channel with nothing in this row stops';
+    launch.title = 'Launch scene ' + (r + 1) + ': every pad in this row plays; a layer with nothing in this row stops';
     launch.setAttribute('aria-label', 'Launch scene ' + (r + 1));
     launch.addEventListener('click', () => MV.clips.launch(r));
     const name = el('button', 'sname', String(r + 1));
@@ -869,6 +913,8 @@
         }
         const d = grabber.duration;
         if (!(isFinite(d) && d > 0)) continue; // cannot be read; the pad shows its name only
+        const entry = padEntry(p);
+        if (entry && !entry.dur) { entry.dur = d; for (let k = 0; k < pads.length; k++) paintPadRegion(k); }
         const a = Math.min(p.in, d);
         const b = Math.min(p.out == null ? d : p.out, d);
         u.len = Math.max(b - a, MIN_LOOP);
@@ -930,14 +976,23 @@
       u.root.classList.toggle('empty', !p);
       u.root.classList.toggle('missing', missing || err);
       u.root.classList.toggle('selected', i === selPad);
-      // The channel's colour (colours.js): an edge on the pad, its light when playing.
+      // The layer's colour (colours.js): an edge on the pad, its light when playing.
       const c = p ? MV.colours.css(MV.colours.keyOf(p.ch)) : '';
       if (u.colour !== c) { u.colour = c; if (c) u.root.style.setProperty('--c', c); else u.root.style.removeProperty('--c'); }
       u.name.textContent = p ? p.clip : '';
+      // Playing on another layer than its column's: a tag says which.
+      const away = !!p && p.ch !== i % COLS;
+      u.tag.hidden = !away;
+      if (away) {
+        u.tag.textContent = '→' + (p.ch + 1);
+        u.tag.title = 'Plays on layer ' + (p.ch + 1) + ', not on this column\'s layer ' + ((i % COLS) + 1);
+      }
+      u.root.draggable = !!p;
       u.root.title = !p ? 'Pad ' + (i + 1) + ': empty. Drop a video here.'
         : missing ? p.clip + ' is missing: load the same file again.'
           : err ? e.error
-            : p.clip + ' (' + MODES.find((m) => m.id === p.mode).label.toLowerCase() + ', channel ' + (p.ch + 1) + ')';
+            : p.clip + ' (' + MODES.find((m) => m.id === p.mode).label.toLowerCase() + ', layer ' + (p.ch + 1) + '). Drag it to the arrangement.';
+      paintPadRegion(i);
     }
     paintScenes();
     grab();
@@ -951,7 +1006,7 @@
       const u = padUi[i];
       const on = lit.has(i);
       if (on !== u.lit) { u.lit = on; u.root.classList.toggle('lit', on); }
-      if (on) u.bar.firstElementChild.style.width = (lit.get(i) * 100).toFixed(1) + '%';
+      if (on) u.bar.style.width = (lit.get(i) * 100).toFixed(1) + '%';
       const q = queuedNow.pads.has(i);
       if (q !== u.queued) { u.queued = q; u.root.classList.toggle('queued', q); }
     }
@@ -984,20 +1039,100 @@
     card.clear = clear;
     head.append(card.title, clear);
 
-    // A bigger preview of the clip with the region over it.
+    // A bigger preview of the clip with the region over it: In and Out grips at its
+    // edges (drag them), the region shaded between, and a bar under the preview to
+    // drag the region along whole. Dragging the picture itself scrubs.
     const view = (card.view = el('div', 'pview'));
-    view.title = 'Drag to move through the clip. Shift-drag to mark the region.';
+    view.title = 'Drag to move through the clip. Drag the In and Out grips to set the region (or Shift-drag across the picture).';
     card.video = el('video');
     card.region = el('i', 'region');
     card.head = el('i', 'head');
     card.empty = el('span', 'hint', 'Drop a video here or Load…');
-    view.append(card.video, card.region, card.head, card.empty);
+    card.hIn = el('i', 'rgrip in');
+    card.hIn.title = 'In: drag to where the region starts';
+    card.hOut = el('i', 'rgrip out');
+    card.hOut.title = 'Out: drag to where the region ends';
+    card.tip = el('span', 'rtip');
+    card.tip.hidden = true;
+    view.append(card.video, card.region, card.head, card.hIn, card.hOut, card.tip, card.empty);
     card.cursor = 0;
     let drag = null;
     const frac = (e) => {
       const r = view.getBoundingClientRect();
       return P.clamp((e.clientX - r.left) / r.width, 0, 1);
     };
+
+    // In / Out grips and the move bar: each drag changes the pad's region at once
+    // (a playing pad's layer follows, as any region change does), with the time shown.
+    const tipAt = (t, d) => {
+      card.tip.hidden = false;
+      card.tip.textContent = stamp(t);
+      card.tip.style.left = (P.clamp(t / d, 0, 1) * 100) + '%';
+    };
+    const edgeDrag = (grip, which) => {
+      let on = false;
+      grip.addEventListener('pointerdown', (e) => {
+        const p = padOf(selPad);
+        if (e.button || !padDur(p)) return;
+        e.stopPropagation(); // not a scrub of the picture
+        e.preventDefault();
+        on = true;
+        try { grip.setPointerCapture(e.pointerId); } catch (err) { /* synthetic event */ }
+        grip.classList.add('drag');
+      });
+      grip.addEventListener('pointermove', (e) => {
+        if (!on) return;
+        const p = padOf(selPad);
+        const d = padDur(p);
+        if (!d) return;
+        const t = frac(e) * d;
+        if (which === 'in') p.in = P.clamp(t, 0, padOut(p) - MIN_LOOP);
+        else {
+          const o = P.clamp(t, p.in + MIN_LOOP, d);
+          p.out = o >= d - 0.02 ? null : o;
+        }
+        const at = which === 'in' ? p.in : padOut(p);
+        seekCursor(at);
+        tipAt(at, d);
+        padChanged(p);
+      });
+      const end = () => { if (on) { on = false; grip.classList.remove('drag'); card.tip.hidden = true; } };
+      grip.addEventListener('pointerup', end);
+      grip.addEventListener('pointercancel', end);
+    };
+    edgeDrag(card.hIn, 'in');
+    edgeDrag(card.hOut, 'out');
+
+    const rbar = (card.rbar = el('div', 'rbar'));
+    rbar.title = 'The region: drag it to move it along the clip, keeping its length';
+    card.rblock = el('i');
+    rbar.append(card.rblock);
+    let slide = null;
+    rbar.addEventListener('pointerdown', (e) => {
+      const p = padOf(selPad);
+      const d = padDur(p);
+      if (e.button || !d) return;
+      try { rbar.setPointerCapture(e.pointerId); } catch (err) { /* synthetic event */ }
+      slide = { x0: e.clientX, in0: p.in, len: padOut(p) - p.in };
+      rbar.classList.add('drag');
+    });
+    rbar.addEventListener('pointermove', (e) => {
+      if (!slide) return;
+      const p = padOf(selPad);
+      const d = padDur(p);
+      if (!d) return;
+      const w = rbar.getBoundingClientRect().width || 1;
+      const a = P.clamp(slide.in0 + ((e.clientX - slide.x0) / w) * d, 0, Math.max(0, d - slide.len));
+      p.in = a;
+      p.out = a + slide.len >= d - 0.02 ? null : a + slide.len;
+      seekCursor(a);
+      tipAt(a, d);
+      card.tip.textContent = stamp(a) + ' – ' + stamp(padOut(p));
+      padChanged(p);
+    });
+    const moveEnd = () => { if (slide) { slide = null; rbar.classList.remove('drag'); card.tip.hidden = true; } };
+    rbar.addEventListener('pointerup', moveEnd);
+    rbar.addEventListener('pointercancel', moveEnd);
     const move = (e) => {
       const p = padOf(selPad);
       const d = padDur(p);
@@ -1070,12 +1205,12 @@
     }
 
     const row = el('div', 'prow');
-    const chLabel = el('label', '', 'Channel');
+    const chLabel = el('label', '', 'Layer');
     const chPick = (card.ch = el('select'));
     chPick.id = 'padChannel';
     chLabel.htmlFor = chPick.id;
-    chPick.title = 'The channel this pad plays on. Pads on the same channel replace each other.';
-    for (let n = 1; n <= N; n++) chPick.add(new Option(String(n), n - 1));
+    chPick.title = 'The layer this pad plays on (its column\'s, unless set otherwise). Pads on the same layer replace each other.';
+    for (let n = 1; n <= N; n++) chPick.add(new Option('Layer ' + n, n - 1));
     chPick.addEventListener('change', () => {
       const p = padOf(selPad);
       if (!p) return;
@@ -1118,7 +1253,7 @@
     card.loopsText = el('span', 'pnote', 'loops');
     frow.append(fLabel, fPick, loops, card.loopsText);
 
-    root.append(head, card.clip, view, card.time, btns, modes, row, frow);
+    root.append(head, card.clip, view, rbar, card.time, btns, modes, row, frow);
     return root;
   }
 
@@ -1200,9 +1335,18 @@
     card.empty.hidden = !!url;
     const whole = !p || (p.in <= 0 && p.out == null);
     card.region.hidden = whole || !d;
-    if (d && !whole) {
-      card.region.style.left = (p.in / d) * 100 + '%';
-      card.region.style.width = ((padOut(p) - p.in) / d) * 100 + '%';
+    card.hIn.hidden = card.hOut.hidden = !d;
+    card.rbar.classList.toggle('off', !d);
+    if (d) {
+      const l = (P.clamp(p.in / d, 0, 1) * 100) + '%';
+      const r = (P.clamp(padOut(p) / d, 0, 1) * 100) + '%';
+      const w = (P.clamp((padOut(p) - p.in) / d, 0, 1) * 100) + '%';
+      card.region.style.left = l;
+      card.region.style.width = w;
+      card.hIn.style.left = l;
+      card.hOut.style.left = r;
+      card.rblock.style.left = l;
+      card.rblock.style.width = w;
     }
     card.setIn.classList.toggle('on', !!p && p.in > 0);
     card.setOut.classList.toggle('on', !!p && p.out != null);
@@ -1351,6 +1495,8 @@
     ui.bypass.classList.toggle('on', P.opt(ch.id + '.bypass', false));
     ui.solo.classList.toggle('on', P.opt(ch.id + '.solo', false));
     ui.strip.classList.toggle('muted', silenced(ch));
+    ui.top.classList.toggle('empty', !ch.clip);
+    ui.top.classList.toggle('muted', silenced(ch));
     for (const b of ui.xf.children) b.classList.toggle('on', b.dataset.side === xfSide(ch));
     ui.blend.value = P.opt(ch.id + '.blend', 0);
     const whole = ch.in <= 0 && ch.out == null;
@@ -1365,17 +1511,17 @@
     }
   }
 
-  // ---- layer order ----------------------------------------------------------
+  // ---- stacking order -------------------------------------------------------
 
-  // Which channel lies on which: channel indices bottom first. Saved, not
-  // automated (the arrangement does not record it).
+  // Which layer lies on which: layer indices bottom first. Saved, not automated
+  // (the arrangement does not record it).
   function order() {
     const o = P.opt('layers.order', null);
     const ok = Array.isArray(o) && o.length === N && o.slice().sort().every((v, k) => v === k);
     return ok ? o.slice() : [0, 1, 2, 3].slice(0, N);
   }
 
-  // Put channel i at place pos in the stack (0 the bottom).
+  // Put layer i at place pos in the stack (0 the bottom).
   function restack(i, pos) {
     const o = order();
     pos = P.clamp(pos, 0, N - 1);
@@ -1386,56 +1532,28 @@
     paintOrder();
   }
 
-  // The strips stand in layer order (back first in the page; style.css shows them
-  // back at the bottom in Perform's column); the ends say which is which.
+  // The columns stay where they are; each header's badge says where its layer is
+  // in the stack, counted from the front: front, 2, 3, back.
   function paintOrder() {
     const o = order();
     o.forEach((i, k) => {
       const ui = chans[i].ui;
-      ui.place.textContent = k === 0 ? 'back' : k === N - 1 ? 'front' : 'layer ' + (k + 1);
+      const fromFront = N - k;
+      const text = k === N - 1 ? 'front' : k === 0 ? 'back' : String(fromFront);
+      if (ui.place.textContent !== text) ui.place.textContent = text;
+      ui.place.title = 'Stacking: ' + (k === N - 1 ? 'the front layer, drawn over all the others'
+        : k === 0 ? 'the back layer, under all the others' : 'number ' + fromFront + ' from the front')
+        + '. ▲ brings it forward, ▼ sends it back.';
+      ui.place.dataset.pos = text;
       ui.back.disabled = k === 0;
       ui.fwd.disabled = k === N - 1;
-    });
-    // Strips are moved only when out of place: moving one would drop a drag that is
-    // going on inside it (its scrub bar or level).
-    const pane = chans[0].ui.strip.parentNode;
-    if (!pane) return;
-    const now = Array.from(pane.children).filter((e) => e.classList.contains('chan'));
-    if (o.some((i, k) => now[k] !== chans[i].ui.strip)) for (const i of o) pane.append(chans[i].ui.strip);
-  }
-
-  // A strip dragged over the strips lands past every strip it is beyond: right of
-  // its middle when the strips stand side by side (back on the left), above its
-  // middle when they are stacked in a column (back at the bottom, as style.css
-  // stands them in Perform).
-  function wireStackDrop(pane) {
-    const index = (x, y) => {
-      const column = getComputedStyle(pane).flexDirection === 'column-reverse';
-      let k = 0;
-      for (const i of order()) {
-        if (i === MV.clips.dragging) continue;
-        const r = chans[i].ui.strip.getBoundingClientRect();
-        if (column ? y < r.top + r.height / 2 : x > r.left + r.width / 2) k++;
-      }
-      return k;
-    };
-    pane.addEventListener('dragover', (e) => {
-      if (MV.clips.dragging == null) return;
-      e.preventDefault();
-      e.stopPropagation();
-      e.dataTransfer.dropEffect = 'move';
-    });
-    pane.addEventListener('drop', (e) => {
-      if (MV.clips.dragging == null) return;
-      e.preventDefault();
-      e.stopPropagation();
-      restack(MV.clips.dragging, index(e.clientX, e.clientY));
+      ui.front.disabled = k === N - 1;
     });
   }
 
-  // ---- channel strips -------------------------------------------------------
+  // ---- layers: header over each column, mixer strip under it ----------------
 
-  function build(i, pane) {
+  function build(i, heads, pane) {
     const n = i + 1;
     const id = 'c' + n;
 
@@ -1468,25 +1586,55 @@
     P.button(id + '.solo', () => toggleOpt(ch, 'solo', false));
 
     const ui = ch.ui;
+    const colour = MV.colours.css(MV.colours.keyOf(i));
+    const small = (text, cls, title) => {
+      const b = el('button', 'btn sm' + (cls ? ' ' + cls : ''), text);
+      if (title) b.title = title;
+      return b;
+    };
+
+    // The header: colour and name, stacking badge, what is playing, ▲ ▼ Front, Stop.
+    const top = (ui.top = el('div', 'lhead empty'));
+    top.dataset.ch = i;
+    top.style.setProperty('--c', colour);
+    const title = el('div', 'ltitle');
+    const lname = el('span', 'lname', 'Layer ' + n);
+    lname.title = 'Layer ' + n + ': the pads in this column play here. Its effects are in the inspector\'s ' + n + ' tab.';
+    ui.place = el('span', 'splace');
+    title.append(lname, ui.place);
+    ui.name = el('div', 'name lclip', 'empty');
+    const ctl = el('div', 'lctl');
+    ui.fwd = small('▲', 'lfwd', 'Forward: one place nearer the front of the picture');
+    ui.fwd.setAttribute('aria-label', 'Layer ' + n + ' forward');
+    ui.fwd.addEventListener('click', () => restack(i, order().indexOf(i) + 1));
+    ui.back = small('▼', 'lback', 'Back: one place further behind');
+    ui.back.setAttribute('aria-label', 'Layer ' + n + ' back');
+    ui.back.addEventListener('click', () => restack(i, order().indexOf(i) - 1));
+    ui.front = small('Front', 'lfront', 'Bring this layer to the front, over all the others');
+    ui.front.addEventListener('click', () => P.target(id + '.front').fire());
+    const stopBtn = small('■', 'lstop', 'Stop this layer: it goes blank until a pad plays on it');
+    stopBtn.setAttribute('aria-label', 'Stop layer ' + n);
+    stopBtn.addEventListener('click', () => stop(ch));
+    ctl.append(ui.fwd, ui.back, ui.front, P.learnDot(id + '.front', 'bring layer ' + n + ' to the front'),
+      el('span', 'grow'), stopBtn, P.learnDot(id + '.stop', 'stop layer ' + n));
+    top.append(title, ui.name, ctl);
+    heads.append(top);
+
+    // The mixer strip under the column.
     const strip = (ui.strip = el('div', 'chan empty'));
     strip.dataset.ch = i;
-    strip.style.setProperty('--c', MV.colours.css(MV.colours.keyOf(i)));
+    strip.style.setProperty('--c', colour);
 
-    const head = el('div', 'shead');
-    ui.name = el('span', 'name', 'empty');
-    ui.time = el('span', 'stime');
-    const stopBtn = el('button', 'btn sm', 'Stop');
-    stopBtn.title = 'Stop this channel: it goes blank until a pad plays on it';
-    stopBtn.addEventListener('click', () => stop(ch));
-    head.append(el('span', 'num', String(n)), ui.name, ui.time, stopBtn, P.learnDot(id + '.stop', 'stop channel ' + n));
-
-    // thin position bar, drag to scrub
+    // thin position bar, drag to scrub, with the time beside it
+    const pos = el('div', 'spos');
     const scrub = el('div', 'scrub');
-    scrub.title = 'Drag to move through the clip';
+    scrub.title = 'Where layer ' + n + ' is in its clip: drag to scrub';
     ui.region = el('i', 'region');
     ui.region.hidden = true;
     ui.head = el('i', 'head');
     scrub.append(ui.region, ui.head);
+    ui.time = el('span', 'stime');
+    pos.append(scrub, ui.time);
     let drag = false;
     const move = (e) => {
       const d = dur(ch);
@@ -1506,83 +1654,131 @@
     scrub.addEventListener('pointercancel', () => { drag = false; });
 
     // into the mix
-    const route = el('div', 'sroute');
     const blend = el('select');
-    blend.title = 'How this channel is laid over the ones before it';
-    blend.setAttribute('aria-label', 'Channel ' + n + ' blend mode');
+    blend.title = 'Blend: how this layer is laid over the layers behind it';
+    blend.setAttribute('aria-label', 'Layer ' + n + ' blend mode');
     BLENDS.forEach((name, k) => blend.add(new Option(name, k)));
     blend.addEventListener('change', () => P.setOpt(id + '.blend', parseInt(blend.value, 10)));
     ui.blend = blend;
-    ui.fx = el('button', 'btn sm fxbtn', 'Feedback');
-    ui.fx.title = 'Switch this channel\'s own Feedback effect on or off. Its settings are in the inspector.';
+    const route = el('div', 'sroute');
+    ui.fx = small('Feedback', 'fxbtn', 'Switch this layer\'s own Feedback effect on or off. Its settings are in the inspector.');
     ui.fx.addEventListener('click', () => { const t = P.target(id + '.fx'); if (t) t.fire(); });
-    ui.bypass = el('button', 'btn sm', 'B');
-    ui.bypass.title = 'Bypass: take this channel out of the mix without moving its level';
+    ui.fxDot = P.learnDot(id + '.fx', 'layer ' + n + ' feedback');
+    ui.bypass = small('B', 'sb', 'Bypass: take this layer out of the mix without moving its level');
+    ui.solo = small('S', 'ss', 'Solo: while any layer is soloed, only soloed layers show');
     ui.bypass.addEventListener('click', () => toggleOpt(ch, 'bypass', false));
-    ui.solo = el('button', 'btn sm', 'S');
-    ui.solo.title = 'Solo: while any channel is soloed, only soloed channels show';
     ui.solo.addEventListener('click', () => toggleOpt(ch, 'solo', false));
-    ui.fxDot = P.learnDot(id + '.fx', 'clip ' + n + ' feedback');
-    route.append(blend, ui.fx, ui.fxDot,
-      ui.bypass, P.learnDot(id + '.bypass', 'bypass channel ' + n), ui.solo, P.learnDot(id + '.solo', 'solo channel ' + n));
+    route.append(ui.fx, ui.fxDot, ui.bypass, P.learnDot(id + '.bypass', 'bypass layer ' + n), ui.solo, P.learnDot(id + '.solo', 'solo layer ' + n));
 
-    // Layer order: back / forward one place, or straight to the front (learnable).
-    // Dragging the strip by its number restacks it too.
-    const stack = el('div', 'sstack');
-    ui.place = el('span', 'splace');
-    ui.back = el('button', 'btn sm lback', '◀');
-    ui.back.title = 'Back: one layer further down';
-    ui.back.addEventListener('click', () => restack(i, order().indexOf(i) - 1));
-    ui.fwd = el('button', 'btn sm lfwd', '▶');
-    ui.fwd.title = 'Forward: one layer further up';
-    ui.fwd.addEventListener('click', () => restack(i, order().indexOf(i) + 1));
-    const front = el('button', 'btn sm', 'Front');
-    front.title = 'Bring this channel to the front, over all the others';
-    front.addEventListener('click', () => P.target(id + '.front').fire());
-    stack.append(ui.place, ui.back, ui.fwd, front, P.learnDot(id + '.front', 'bring channel ' + n + ' to the front'));
-
-    // Which side of the crossfader the channel is on: A, B or neither (—).
+    // Which side of the crossfader the layer is on: A, B or neither (—).
     const xf = el('div', 'sxf');
     xf.title = 'Crossfader side: A, B or not on it (—)';
     const sides = (ui.xf = el('div', 'seg'));
     sides.setAttribute('role', 'group');
-    sides.setAttribute('aria-label', 'Channel ' + n + ' crossfader side');
-    for (const [side, label, title] of [['A', 'A', 'Side A of the crossfader'], ['B', 'B', 'Side B of the crossfader'], ['', '—', 'Not on the crossfader']]) {
+    sides.setAttribute('aria-label', 'Layer ' + n + ' crossfader side');
+    for (const [side, label, tip] of [['A', 'A', 'Side A of the crossfader'], ['B', 'B', 'Side B of the crossfader'], ['', '—', 'Not on the crossfader']]) {
       const b = el('button', 'btn sm', label);
       b.dataset.side = side;
-      b.title = title;
+      b.title = tip;
       b.addEventListener('click', () => { P.setOpt(id + '.xf', side); paint(ch); });
       sides.append(b);
     }
-    xf.append(sides);
+    xf.append(el('span', 'sxlabel', 'X-fade'), sides);
 
-    const grip = head.querySelector('.num');
-    grip.title = 'Drag to restack: the strips go from the back layer on the left to the front on the right';
-    grip.addEventListener('pointerdown', () => { strip.draggable = true; });
-    grip.addEventListener('pointerup', () => { if (MV.clips.dragging == null) strip.draggable = false; });
-    strip.addEventListener('dragstart', (e) => {
-      if (!strip.draggable) return;
-      MV.clips.dragging = i;
-      e.dataTransfer.effectAllowed = 'move';
-      e.dataTransfer.setData('text/plain', 'Channel ' + n);
-      strip.classList.add('dragging');
-    });
-    strip.addEventListener('dragend', () => {
-      strip.draggable = false;
-      strip.classList.remove('dragging');
-      MV.clips.dragging = null;
-    });
-
-    // Layer order and crossfader side share a line, to keep the strip short.
-    const line = el('div', 'sline');
-    line.append(stack, xf);
-    strip.append(head, scrub, route, line, P.row(id + '.level'), P.row(id + '.fade'));
+    strip.append(pos, blend, route, xf, P.row(id + '.level'), P.row(id + '.fade'));
     pane.append(strip);
-    // Clicking anywhere on a strip opens that channel's effects in the inspector.
-    strip.addEventListener('pointerdown', () => { if (MV.clips.onSelect) MV.clips.onSelect(i, null); }, true);
+
+    // Clicking anywhere on a column's header or strip opens that layer in the
+    // inspector. main.js marks the strip selected; the header follows it.
+    const pick = () => { if (MV.clips.onSelect) MV.clips.onSelect(i, null); };
+    top.addEventListener('pointerdown', pick, true);
+    strip.addEventListener('pointerdown', pick, true);
+    new MutationObserver(() => top.classList.toggle('selected', strip.classList.contains('selected')))
+      .observe(strip, { attributes: true, attributeFilter: ['class'] });
 
     paint(ch);
     return ch;
+  }
+
+  // ---- sorting and batches --------------------------------------------------
+
+  const byName = (a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' });
+
+  // Move pad objects to new places: moves is [[from, to], ...], every `to` empty
+  // (or being moved away) afterwards. A pad that played on its column's layer
+  // goes on playing on its new column's; one set to another layer keeps it. A
+  // learned MIDI note goes with its pad, as do its region, mode and follow action.
+  function movePads(moves) {
+    const objs = moves.map(([from]) => pads[from]);
+    for (const [from] of moves) pads[from] = null;
+    const notes = {};
+    moves.forEach(([from, to], k) => {
+      const p = objs[k];
+      if (p.ch === from % COLS) p.ch = to % COLS;
+      pads[to] = p;
+      if (from !== to) notes['pad.' + (from + 1)] = 'pad.' + (to + 1);
+    });
+    if (Object.keys(notes).length && MV.midi && MV.midi.retarget) MV.midi.retarget(notes);
+  }
+
+  // Sort A–Z: every pad's contents in name order (numbers as numbers), packed
+  // from pad 1, row by row. Each pad keeps its settings; the selected pad follows
+  // its clip.
+  function sortPads() {
+    const list = [];
+    pads.forEach((p, k) => { if (p) list.push(k); });
+    list.sort((a, b) => byName(pads[a].clip, pads[b].clip) || a - b);
+    const sel = pads[selPad];
+    movePads(list.map((from, to) => [from, to]));
+    if (sel) selPad = pads.indexOf(sel);
+    shrink();
+    savePads();
+    paintPads();
+    paintCard();
+    if (sel) selectPad(selPad, true);
+    gridChanged();
+  }
+
+  // Several files dropped on the page at once (not on a pad or a layer): the
+  // whole batch is laid out in name order, so an old order remembered from an
+  // earlier drop cannot come back. Files already on pads keep those pads'
+  // settings. The batch fills, in reading order, the empty pads and the batch's
+  // own pads from the first of the batch's pads (or the first empty pad, if
+  // none of them is on a pad yet); other pads stay where they are.
+  function layOutBatch(files) {
+    const byClip = new Map();
+    for (const f of files) byClip.set(f.name, f); // the same name twice: the last one
+    const names = Array.from(byClip.keys()).sort(byName);
+    const entries = new Map(names.map((nm) => [nm, addToPool(byClip.get(nm))]));
+    const had = new Map(); // name -> pad index it is on now
+    pads.forEach((p, k) => { if (p && entries.has(p.clip) && !had.has(p.clip)) had.set(p.clip, k); });
+    const start = had.size ? Math.min(...had.values()) : Math.max(0, pads.indexOf(null));
+    const sel = pads[selPad];
+    // Free the batch's own pads, then take the first free places from start on.
+    const held = new Map();
+    for (const [nm, k] of had) { held.set(nm, pads[k]); pads[k] = null; }
+    const slots = [];
+    let from = start;
+    while (slots.length < names.length) {
+      const k = nextEmpty(from);
+      slots.push(k);
+      from = k + 1;
+    }
+    // Put the moved pads back where they were for a moment, so movePads can carry them.
+    for (const [nm, k] of had) pads[k] = held.get(nm);
+    const moves = [];
+    names.forEach((nm, k) => { if (had.has(nm)) moves.push([had.get(nm), slots[k]]); });
+    movePads(moves);
+    // In name order: a new clip goes on its pad (and plays if its layer shows
+    // nothing, as place() does); a pad that came back plays if its layer is empty.
+    names.forEach((nm, k) => {
+      const i = slots[k];
+      if (!had.has(nm)) place(i, entries.get(nm), null);
+      else if (playable(pads[i]) && !chans[pads[i].ch].clip) trigger(i);
+    });
+    if (sel && pads.indexOf(sel) >= 0) selPad = pads.indexOf(sel);
+    shrink();
+    return slots[slots.length - 1];
   }
 
   MV.clips = {
@@ -1593,18 +1789,27 @@
     onSelect: null, // (channel index, pad index or null) a pad or a channel strip was clicked
     onGrid: null,   // the grid grew or shrank by a row
 
-    // opts: { fx, pads, chans, preview, running() } — the grid, strip and preview
+    // opts: { fx, pads, chans, heads, preview, xfade, running() } — the grid, the
+    // layer strips and headers (under and over the grid's columns) and the preview
     // containers; running() says whether the transport lets clips run.
     init(opts) {
       fx = opts.fx;
       running = opts.running;
       grid = opts.pads;
-      for (let i = 0; i < N; i++) chans.push(build(i, opts.chans));
-      wireStackDrop(opts.chans);
+      const heads = opts.heads || document.getElementById('lheads');
+      for (let i = 0; i < N; i++) chans.push(build(i, heads, opts.chans));
+      // The corners over and under the scene column.
+      const corner = el('div', 'lcorner', 'Scene');
+      corner.title = 'Each row is a scene: ▶ launches the row, its number cues it';
+      heads.append(corner);
+      opts.chans.append(el('div', 'lcorner'));
       paintOrder();
       P.button('scene.go', launchGo);
       P.button('scene.next', launchNext);
       P.button('clips.stop', stopAll);
+      P.button('clips.sort', sortPads);
+      const sort = document.getElementById('sortPads');
+      if (sort) sort.addEventListener('click', () => P.target('clips.sort').fire());
       P.button('scene.auto', () => {
         P.setOpt('scene.auto', !P.opt('scene.auto', false));
         autoState.due = null;
@@ -1625,46 +1830,73 @@
 
     any() { return chans.some((c) => c.clip); },
 
-    // Layer order, bottom first (see restack). dragging: the channel whose strip is being dragged.
+    // Stacking order, bottom first (see restack). Columns never move; dragging
+    // stays null (layers are not dragged any more; main.js still asks).
     order,
     restack,
     dragging: null,
     front(i) { restack(i, N - 1); },
 
-    // Put video files on pads. at: { pad } puts the first one on that pad
-    // (replacing it); { ch } puts it on a new pad that plays on that channel.
-    // The others go on the following empty pads, except a file already on a pad, which
-    // just comes back there (a "missing" pad lights up again).
-    // Files go in name order (numbers counted as numbers, so "clip 10" follows
-    // "clip 9"), each on the first empty pad after the one before, starting with
-    // the first empty pad (or the pad dropped on).
+    // Put video files on pads, in name order (numbers counted as numbers, so
+    // "clip 10" follows "clip 9").
+    //   at { pad }  the first one goes on that pad (replacing it), the others on
+    //               the following empty pads (a file already on a pad goes back there).
+    //   at { ch }   dropped on a layer: down that layer's column, on its empty pads.
+    //   no at       one file: back on its pad if it has one, else the first empty
+    //               pad. Several: the batch is laid out in name order (layOutBatch).
     addFiles(files, at) {
-      let first = true;
+      files = Array.from(files).sort((a, b) => byName(a.name, b.name));
+      if (!files.length) return;
       let last = null;
-      let from = 0;
-      files = Array.from(files).sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
-      for (const file of files) {
-        const entry = addToPool(file);
-        let i = first && at && at.pad != null ? at.pad : -1;
-        const ch = first && at && at.ch != null ? at.ch : null;
-        first = false;
-        if (i < 0 && ch == null) {
-          i = pads.findIndex((p) => p && p.clip === file.name);
-          if (i >= 0) {
-            if (!chans[pads[i].ch].clip) trigger(i);
-            last = i;
-            continue;
-          }
+      if (!at && files.length > 1) {
+        last = layOutBatch(files);
+      } else if (at && at.ch != null) {
+        const col = P.clamp(at.ch | 0, 0, N - 1);
+        for (const file of files) {
+          const entry = addToPool(file);
+          let i = pads.findIndex((p, k) => !p && k % COLS === col);
+          if (i < 0) { i = pads.length + col; growTo(pads.length + COLS); }
+          place(i, entry, last == null ? col : null); // the first one plays at once
+          last = i;
         }
-        if (i < 0) i = nextEmpty(from);
-        place(i, entry, ch);
-        last = i;
-        from = i + 1;
+      } else {
+        let first = true;
+        let from = 0;
+        for (const file of files) {
+          const entry = addToPool(file);
+          let i = first && at && at.pad != null ? at.pad : -1;
+          first = false;
+          if (i < 0) {
+            i = pads.findIndex((p) => p && p.clip === file.name);
+            if (i >= 0) {
+              if (!chans[pads[i].ch].clip) trigger(i);
+              last = i;
+              continue;
+            }
+          }
+          if (i < 0) i = nextEmpty(from);
+          place(i, entry, null);
+          last = i;
+          from = i + 1;
+        }
       }
       savePads();
       paintPads();
       if (last != null && (at || !padOf(selPad))) selectPad(last, !at);
       paintCard();
+    },
+
+    // Sort A–Z (the button in the pane head, the palette's "Sort pads by name").
+    sortPads,
+
+    // What a pad carries when it is dragged out (to the arrangement), or null for
+    // an empty pad: { clip, in, out, mode: 'loop'|'oneshot'|'gate', ch: 0..3, pad }.
+    // out is in seconds (the clip's length for a whole clip, null while unknown).
+    dragData(i) {
+      const p = pads[i];
+      if (!p) return null;
+      const d = padDur(p);
+      return { clip: p.clip, in: p.in, out: p.out != null ? p.out : d || null, mode: p.mode, ch: p.ch, pad: i };
     },
 
     tick() {

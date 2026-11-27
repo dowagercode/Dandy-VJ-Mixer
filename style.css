@@ -22,8 +22,8 @@
   --fs-l: 13px;
   --bar-h: 44px;
   --inspector-w: 296px;
-  --padcol-w: 256px;
-  --chancol-w: 256px;
+  /* The Clips pane's width: pads, layer headers and strips, preview. */
+  --clips-w: 600px;
 }
 
 * { box-sizing: border-box; }
@@ -186,10 +186,7 @@ body.mode-arrange #work {
 }
 body.mode-setup #work { grid-template: "setup" minmax(0, 1fr) / minmax(0, 1fr); }
 
-#clips { grid-area: clips; display: flex; min-height: 0; }
-#padcol, #chancol { min-height: 0; overflow-y: auto; padding: var(--s3) var(--s4); }
-#padcol { width: var(--padcol-w); box-sizing: content-box; }
-#chancol { width: var(--chancol-w); border-left: 1px solid var(--hair); }
+#clips { grid-area: clips; width: var(--clips-w); min-width: 0; min-height: 0; }
 #console { grid-area: console; width: var(--inspector-w); min-height: 0; overflow-y: auto; padding: var(--s3) var(--s4) var(--s4); border-left: 1px solid var(--hair); }
 body.no-clips #console { border-left: 0; }
 #view { grid-area: view; min-width: 0; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: var(--s2); padding: var(--s3) var(--s4); border-left: 1px solid var(--hair); }
@@ -272,13 +269,13 @@ body.mode-arrange #stage { height: 38vh; aspect-ratio: auto; }
 }
 .row.driven .mod i { display: block; }
 /* The short form, label · slider · value on one line, for strips and the Audio amounts. */
-.chan .row, .bandamt .row, #xfade .row, .pvauto .row {
+.bandamt .row, #xfade .row, .pvauto .row {
   grid-template-columns: 40px minmax(0, 1fr) 48px auto;
   grid-template-areas: "label slider value learn" "mod mod mod mod";
   margin-bottom: 2px;
 }
-.chan .row input[type=range], .bandamt .row input[type=range], #xfade .row input[type=range], .pvauto .row input[type=range] { margin: 0; }
-.chan .row output, .bandamt .row output, #xfade .row output, .pvauto .row output { text-align: right; color: var(--dim); }
+.bandamt .row input[type=range], #xfade .row input[type=range], .pvauto .row input[type=range] { margin: 0; }
+.bandamt .row output, #xfade .row output, .pvauto .row output { text-align: right; color: var(--dim); }
 
 /* ---- MIDI learn and map mode ---- */
 
@@ -414,6 +411,7 @@ body.mapping::after {
 .pview video { width: 100%; height: 100%; object-fit: contain; display: block; pointer-events: none; }
 .pview .hint { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; margin: 0; }
 .padcard .stime { display: block; margin: 2px 0 6px; }
+.sbtns { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s1); margin-bottom: 6px; }
 .padcard .sbtns .load { margin-left: auto; }
 .pmodes { margin-bottom: var(--s2); }
 .pmodes .btn { flex: 1; }
@@ -431,11 +429,121 @@ body.mapping::after {
 .prow input:disabled, .prow select:disabled { opacity: .35; }
 .pnote { color: var(--dim); white-space: nowrap; }
 
-/* ---- clip pads, scenes and preview ---- */
+/* ---- the Clips pane: Live's Session view ---- */
 
-/* Four across and a scene button at the end of each row, a row more whenever it
-   fills up. The preview monitor sits under it. */
-#pads { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)) 30px; grid-auto-rows: 52px; gap: var(--s1); }
+/* One pane, columns as layers: each column's header over its pads, its mixer
+   strip under them, and the scene buttons in a narrow column at the right end.
+   Headers, pads and strips are three grids with the same columns, inside one
+   scroll box (#session), so they line up whatever the width (--clips-w, about
+   460 to 900 px). The headers stick to its top and the strips to its bottom
+   when there are more rows of pads than fit. Below it: the preview with Go /
+   Next / Auto, then the crossfader and the Audio amounts. */
+#clips {
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+  padding: var(--s3) var(--s3) var(--s3) var(--s4);
+  container-type: inline-size;
+  --scene-w: 30px;
+}
+#clips > .panehead { flex: none; }
+#clips > .panehead .hint { flex: 1; font-size: var(--fs-s); color: var(--faint); }
+#session { flex: 0 1 auto; min-height: min(380px, 60vh); overflow-y: auto; display: flex; flex-direction: column; gap: var(--s1); }
+.cols { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)) var(--scene-w); gap: var(--s1); }
+#lheads { position: sticky; top: 0; z-index: 2; background: var(--bg); padding-bottom: 2px; }
+#chans { position: sticky; bottom: 0; z-index: 2; background: var(--bg); padding-top: 2px; align-items: start; }
+.lcorner { color: var(--faint); font-size: var(--fs-xs); text-align: center; align-self: end; padding-bottom: 3px; overflow: hidden; }
+
+/* A layer's header: its colour across the top, "Layer N" and its place in the
+   stack, what it plays, then ▲ ▼ Front and Stop. */
+.lhead {
+  min-width: 0;
+  padding: 5px 6px 5px;
+  background: var(--panel);
+  border-top: 3px solid var(--c, var(--line));
+  border-radius: 3px;
+  cursor: default;
+}
+.lhead.selected, .chan.selected { background: #201e29; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--c) 45%, transparent); }
+.ltitle { display: flex; flex-wrap: wrap; align-items: center; gap: 2px var(--s1); min-width: 0; }
+.lname { color: var(--c, var(--text)); font-weight: 700; white-space: nowrap; flex: 1 0 auto; }
+/* Stacking badge: "front" lit in the layer's colour, the others quiet. */
+.splace {
+  flex: none;
+  font-size: var(--fs-xs);
+  line-height: 14px;
+  padding: 0 5px;
+  border-radius: 7px;
+  color: var(--dim);
+  border: 1px solid var(--line);
+  white-space: nowrap;
+  cursor: help;
+}
+.splace[data-pos="front"] { color: #000; background: var(--c, var(--text)); border-color: var(--c, var(--text)); font-weight: 600; }
+.splace[data-pos="back"] { color: var(--faint); border-style: dashed; }
+.lclip { display: block; margin: 3px 0 5px; font-size: var(--fs-s); }
+.lhead:not(.empty) .lclip { color: var(--text); }
+.lhead.muted .lclip, .lhead.muted .lname { opacity: .45; }
+.lclip.err { color: #ffb4b4; }
+.lctl { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; }
+/* Narrow columns (the pane near its narrowest): smaller words, nothing cut off. */
+.lhead, .chan { container-type: inline-size; }
+@container (max-width: 112px) {
+  .sxlabel { display: none; }
+  .sxf { justify-content: flex-end; }
+  .lctl .lfront { padding: 0 3px; }
+}
+.lctl .btn.sm, .chan .btn.sm { padding: 0 5px; font-size: var(--fs-s); line-height: 16px; }
+.lctl .lfwd, .lctl .lback { min-width: 20px; padding: 0 3px; font-size: var(--fs-xs); }
+.lctl .lstop { min-width: 22px; padding: 0 4px; font-size: var(--fs-xs); color: var(--dim); }
+.lctl .lstop:hover { color: var(--text); }
+
+/* A layer's mixer strip, under its pads. */
+.chan {
+  min-width: 0;
+  padding: 6px 6px 2px;
+  background: var(--panel);
+  border-bottom: 2px solid var(--c, var(--line));
+  border-radius: 3px;
+}
+.chan.muted .row, .chan.muted .spos { opacity: .45; }
+.chan.following { box-shadow: inset 0 0 0 1px #3ff0d055; }
+.chan.held .head { background: var(--dim); }
+.chan.empty .scrub, .chan.empty .stime { opacity: .35; }
+.spos { display: flex; align-items: center; gap: var(--s1); margin-bottom: 6px; }
+.spos .scrub { flex: 1; margin: 0; }
+.stime { color: var(--dim); font-size: var(--fs-xs); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.padcard .stime { font-size: var(--fs-s); }
+.chan select { width: 100%; min-width: 0; font-size: var(--fs-s); padding: 0 2px; margin-bottom: var(--s1); }
+.sroute { display: flex; align-items: center; gap: 2px; margin-bottom: var(--s1); min-width: 0; }
+.sroute .fxbtn { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sroute .sb, .sroute .ss { flex: none; min-width: 20px; padding: 0 4px; }
+.sxf { display: flex; align-items: center; gap: var(--s1); margin-bottom: 6px; }
+.sxlabel { color: var(--dim); font-size: var(--fs-xs); flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; }
+.sxf .seg { flex: none; }
+.sxf .btn { min-width: 18px; padding: 0 3px; color: var(--dim); }
+/* Off the crossfader is the resting state: shown, but not lit like A or B. */
+.sxf .btn.on[data-side=""] { background: var(--field); border-color: var(--dim); color: var(--text); }
+.chan .row { margin-bottom: 4px; column-gap: var(--s1); }
+.chan .row output { color: var(--dim); }
+
+.scrub {
+  position: relative;
+  height: 4px;
+  margin: 6px 0;
+  background: var(--field);
+  border-radius: 2px;
+  cursor: pointer;
+  touch-action: none;
+  overflow: hidden;
+}
+.scrub .region, .pview .region { position: absolute; top: 0; bottom: 0; background: #3ff0d030; }
+.scrub .region { border-inline: 1px solid var(--accent2); }
+.scrub .head, .pview .head { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: var(--accent); }
+
+/* ---- pads and scenes ---- */
+
+#pads { grid-auto-rows: 52px; }
 .scene { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; min-width: 0; }
 .scene .slaunch, .scene .sname {
   font: inherit;
@@ -453,13 +561,6 @@ body.mapping::after {
 .scene.empty .slaunch, .scene.empty .sname { opacity: .45; }
 .scene.launched .slaunch { color: #000; background: var(--accent); }
 .scene.cued .sname { color: #06110f; background: var(--accent2); }
-#preview { margin-top: var(--s3); }
-#preview canvas { display: block; width: 100%; aspect-ratio: 16 / 9; background: #000; border-radius: 3px; }
-.pvlabel { color: var(--dim); font-size: var(--fs-s); margin-bottom: var(--s1); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.pvbtns { display: flex; align-items: center; gap: var(--s1); margin-top: 6px; }
-.pvcount { color: var(--accent2); font-size: var(--fs-s); font-variant-numeric: tabular-nums; white-space: nowrap; margin-left: var(--s1); }
-.pvauto { display: flex; align-items: center; gap: 6px; margin-top: 6px; }
-.pvauto .row { flex: 1; min-width: 0; margin-bottom: 0; }
 
 .pad {
   position: relative;
@@ -488,7 +589,7 @@ body.mapping::after {
   position: absolute;
   left: 6px;
   right: 4px;
-  bottom: 4px;
+  bottom: 5px;
   font-size: var(--fs-xs);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -496,15 +597,33 @@ body.mapping::after {
   text-shadow: 0 0 3px #000, 0 0 3px #000;
   pointer-events: none;
 }
-.pad .pbar { position: absolute; left: 0; right: 0; bottom: 0; height: 3px; display: none; pointer-events: none; }
-.pad .pbar i { display: block; height: 100%; width: 0; background: var(--c, var(--accent)); }
+/* Plays on another layer than its column's: a tag in that layer's colour. */
+.pad .ptag {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  padding: 0 4px;
+  font-size: var(--fs-xs);
+  line-height: 13px;
+  font-weight: 700;
+  color: #000;
+  background: var(--c, var(--text));
+  border-radius: 3px;
+  pointer-events: auto;
+}
+/* The region along the bottom (lighter where it is less than the whole clip),
+   filling with the layer's colour as it plays. */
+.pad .preg { position: absolute; left: 0; width: 100%; bottom: 0; height: 3px; pointer-events: none; }
+.pad .preg.part { background: #ffffff55; box-shadow: -1px 0 0 #000, 1px 0 0 #000; }
+.pad .pbar { display: none; height: 100%; width: 0; background: var(--c, var(--accent)); }
 .pad:hover { border-color: var(--dim); }
 .pad.empty { background: var(--panel); opacity: .5; }
 .pad.empty .pnum { background: transparent; }
 .pad.missing { background: var(--panel); }
 .pad.missing .pname { color: var(--dim); font-style: italic; }
 .pad.selected { outline: 1px solid var(--text); outline-offset: 1px; }
-/* Each channel's colour (colours.js sets --c): an edge on its pads, its lit pads, its strip, its inspector tab. */
+.pad.dragging { opacity: .5; }
+/* Each layer's colour (colours.js sets --c): an edge on its pads, its lit pads, its header and strip, its inspector tab. */
 .pad::after { content: ''; position: absolute; left: 0; top: 0; bottom: 0; width: 2px; background: var(--c, transparent); pointer-events: none; }
 .pad.lit { border-color: var(--c, var(--accent)); box-shadow: inset 0 0 0 1px var(--c, var(--accent)); }
 .pad.lit .thumb { opacity: 1; }
@@ -514,64 +633,32 @@ body.mapping::after {
 .pad.queued { border-color: var(--accent2); animation: blink .25s steps(2) infinite; }
 .scene.queued .slaunch { color: #06110f; background: var(--accent2); animation: blink .25s steps(2) infinite; }
 
-/* ---- channel strips ---- */
+/* ---- under the grid: preview, crossfader, Audio ---- */
 
+#clipsfoot {
+  flex: none;
+  display: grid;
+  grid-template-columns: minmax(0, 4fr) minmax(0, 5fr);
+  gap: var(--s4);
+  margin-top: var(--s3);
+  padding-top: var(--s3);
+  border-top: 1px solid var(--hair);
+}
+@container (max-width: 400px) {
+  #clipsfoot { grid-template-columns: minmax(0, 1fr); gap: var(--s3); }
+}
+#preview { max-width: 320px; }
+#preview canvas { display: block; width: 100%; aspect-ratio: 16 / 9; background: #000; border-radius: 3px; }
+.pvlabel { color: var(--dim); font-size: var(--fs-s); margin-bottom: var(--s1); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pvbtns { display: flex; align-items: center; gap: var(--s1); margin-top: 6px; }
+.pvcount { color: var(--accent2); font-size: var(--fs-s); font-variant-numeric: tabular-nums; white-space: nowrap; margin-left: var(--s1); }
+.pvauto { display: flex; align-items: center; gap: 6px; margin-top: 6px; }
+.pvauto .row { flex: 1; min-width: 0; margin-bottom: 0; }
 #xfade { margin-bottom: var(--s3); }
-
-/* In a column the strips stand as layers do: the front one on top, the back one
-   at the bottom (the page keeps them back first, see clips.js). */
-#chans { display: flex; flex-direction: column-reverse; gap: var(--s1); }
-.chan {
-  min-width: 0;
-  padding: 6px var(--s2) var(--s1) 10px;
-  border-left: 2px solid var(--c, var(--line));
-  border-radius: 0 3px 3px 0;
-}
-.chan.selected { background: var(--panel); }
-.chan.muted .shead .name, .chan.muted .row { opacity: .45; }
-.chan.following { box-shadow: inset 0 0 0 1px #3ff0d055; }
-.chan.held .head { background: var(--dim); }
-.chan.empty .scrub, .chan.empty .stime { opacity: .35; }
-.chan.dragging { opacity: .4; }
-
-.shead { display: flex; align-items: center; gap: 6px; }
-.shead .num { color: var(--c, var(--accent)); font-weight: 700; cursor: grab; user-select: none; }
-.shead .name { flex: 1; min-width: 0; }
-.shead .name.err { color: #ffb4b4; }
-.chan:not(.empty) .shead .name { color: var(--text); }
-.stime { color: var(--dim); font-size: var(--fs-s); font-variant-numeric: tabular-nums; }
-.chan .btn.sm { padding: 0 6px; font-size: var(--fs-s); }
-
-.scrub {
-  position: relative;
-  height: 4px;
-  margin: 6px 0;
-  background: var(--field);
-  border-radius: 2px;
-  cursor: pointer;
-  touch-action: none;
-  overflow: hidden;
-}
-.scrub .region, .pview .region { position: absolute; top: 0; bottom: 0; background: #3ff0d040; border-inline: 1px solid var(--accent2); }
-.scrub .head, .pview .head { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: var(--accent); }
-
-.sbtns, .sroute { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s1); margin-bottom: 6px; }
-.sroute select { flex: 1; min-width: 0; font-size: var(--fs-s); padding: 0 2px; }
-.sline { display: flex; align-items: center; justify-content: space-between; gap: var(--s1); margin-bottom: 6px; }
-.sstack, .sxf { display: flex; align-items: center; gap: 2px; }
-.sstack .splace { color: var(--dim); font-size: var(--fs-xs); min-width: 34px; }
-.sline .btn.sm { padding: 0 5px; }
-.sxf .btn { min-width: 18px; color: var(--dim); }
-/* Off the crossfader is the resting state: shown, but not lit like A or B. */
-.sxf .btn.on[data-side=""] { background: var(--field); border-color: var(--dim); color: var(--text); }
 #xfade .row { grid-template-columns: 76px minmax(0, 1fr) 48px auto; }
-/* Stacked in a column, back and forward are down and up. */
-#chans .lback, #chans .lfwd { font-size: 0; }
-#chans .lback::before { content: '▼'; font-size: var(--fs-xs); }
-#chans .lfwd::before { content: '▲'; font-size: var(--fs-xs); }
 
-/* Audio amounts under the strips; the band settings and big meters are in Setup. */
-#audioStrip { margin-top: var(--s4); padding-top: var(--s3); border-top: 1px solid var(--hair); }
+/* Audio amounts; the band settings and big meters are in Setup. */
+#audioStrip { padding-top: var(--s2); border-top: 1px solid var(--hair); }
 .bandamt { margin-bottom: 6px; }
 .bandfoot { display: flex; align-items: center; gap: 6px; padding-left: 48px; }
 .bandaim { color: var(--faint); font-size: var(--fs-xs); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -579,6 +666,24 @@ body.mapping::after {
 .bandmeter i { display: block; height: 100%; width: 0; background: var(--accent2); }
 .bandmeter.mini { flex: none; width: 48px; height: 3px; }
 
+/* The pad card's region: In and Out grips at its edges, shaded between, a time
+   readout while dragging, and the bar under the preview that moves it whole. */
+.pview .rgrip { position: absolute; top: 0; bottom: 0; width: 14px; margin-left: -7px; cursor: ew-resize; z-index: 2; touch-action: none; }
+.pview .rgrip::before { content: ''; position: absolute; left: 6px; top: 0; bottom: 0; width: 2px; background: var(--accent2); }
+.pview .rgrip::after { content: ''; position: absolute; left: 3px; top: 50%; width: 8px; height: 24px; margin-top: -12px; border-radius: 2px; background: var(--accent2); box-shadow: 0 0 0 1px #000; }
+.pview .rgrip.in { margin-left: -1px; }
+.pview .rgrip.in::before { left: 0; }
+.pview .rgrip.in::after { left: 0; border-radius: 0 3px 3px 0; }
+.pview .rgrip.out { margin-left: -13px; }
+.pview .rgrip.out::before { left: 12px; }
+.pview .rgrip.out::after { left: 6px; border-radius: 3px 0 0 3px; }
+.pview .rgrip:hover::after, .pview .rgrip.drag::after { background: #fff; }
+.rtip { position: absolute; top: 4px; transform: translateX(-50%); z-index: 3; padding: 0 4px; font-size: var(--fs-xs); color: var(--accent2); background: #000c; border-radius: 3px; pointer-events: none; white-space: nowrap; }
+.rbar { position: relative; height: 10px; margin-top: var(--s1); background: var(--field); border-radius: 3px; cursor: grab; touch-action: none; }
+.rbar i { position: absolute; top: 0; bottom: 0; min-width: 4px; background: #3ff0d055; border: 1px solid var(--accent2); border-radius: 3px; }
+.rbar:hover i, .rbar.drag i { background: #3ff0d088; }
+.rbar.drag { cursor: grabbing; }
+.rbar.off { opacity: .35; cursor: default; }
 /* ---- Setup ---- */
 
 .setupgrid {
@@ -796,14 +901,14 @@ body.monitor-open #work { padding-bottom: max(46vh, 260px); }
     grid-template-rows: auto auto auto;
     grid-template-areas: "view view" "clips console" "arrange arrange";
   }
-  #padcol, #chancol, #console, #view, #arrange { overflow: visible; max-height: none; }
+  #console, #view, #arrange { overflow: visible; max-height: none; }
   #view { border-left: 0; border-bottom: 1px solid var(--hair); }
   #stage { max-height: 56vh; }
   body.mode-stage #stage { height: calc(100vh - 120px); }
   body.mode-arrange #stage { height: 40vh; }
-  #clips { flex-wrap: wrap; }
-  #padcol { width: auto; flex: 1 1 260px; max-width: 420px; }
-  #chancol { flex: 1 1 232px; }
+  #clips { width: auto; overflow: visible; }
+  #session { overflow: visible; flex: none; }
+  #lheads, #chans { position: static; }
   #arrange { border-left: 0; }
 }
 
@@ -814,6 +919,5 @@ body.monitor-open #work { padding-bottom: max(46vh, 260px); }
     grid-template-areas: "view" "clips" "console" "arrange";
   }
   #console { width: auto; border-left: 0; border-top: 1px solid var(--hair); }
-  #chancol { border-left: 0; }
   .tbcentre { order: 3; flex-basis: 100%; flex-wrap: wrap; }
 }
