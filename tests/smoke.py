@@ -1686,7 +1686,7 @@ ARR_CHECKS = [
     # a second or more (a busy headless page can take a few seconds over the 1.5 s wait)
     ("  ...button shows the time", "(t => /^0:0[1-9]$/.test(t) || t)(document.querySelector('#recOut span').textContent)", True),
     ("  ...Shift-R stops it and saves", WAIT % "(window._r1 || (window._r1 = (window.dispatchEvent(new KeyboardEvent('keydown', {key: 'R', shiftKey: true})), 1)), !MV.recorder.active && !!MV.recorder.last)", True),
-    ("  ...a picture-only file is named and kept, not empty (it gets a silent audio track)", "[MV.recorder.last.size > 0, /^song_live_\\d{4}-\\d\\d-\\d\\d_\\d\\d-\\d\\d\\.(mp4|webm)$/.test(MV.recorder.last.name), document.getElementById('recOut').classList.contains('on')]", [True, True, False]),
+    ("  ...a picture-only file is named and kept, not empty (it gets a silent audio track)", "[MV.recorder.last.size > 0, /^song_live_\\d{4}-\\d\\d-\\d\\d_\\d\\d-\\d\\d-\\d\\d\\.(mp4|webm)$/.test(MV.recorder.last.name), document.getElementById('recOut').classList.contains('on')]", [True, True, False]),
     ("  ...an MP4 (ftyp, H.264, its silent track AAC) named .mp4", "mp4Of(MV.recorder.last)", [True, "video/mp4", "ftyp", True, True]),
     ("Record output with the song's sound", WAIT % "(window._r2 || (window._r2 = (MV.recorder.last = null, MV.params.setOpt('rec.audio', 'song'), MV.recorder.start(), 1)), MV.recorder.active && performance.now() - 0 > 0 && (window._r3 || (window._r3 = performance.now())) && performance.now() - _r3 > 1500)", True),
     ("  ...stops by button and has sound and picture", WAIT % "(window._r4 || (window._r4 = (document.getElementById('recOut').click(), 1)), !MV.recorder.active && !!MV.recorder.last)", True),
