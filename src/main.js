@@ -275,6 +275,7 @@
     $('arrOpen').addEventListener('click', () => MV.arr.openFile());
     $('palBtn').addEventListener('click', () => MV.palette.open());
     $('outLight').addEventListener('click', () => MV.output.toggle());
+    $('recOut').addEventListener('click', () => MV.recorder.toggle());
     $('pushLight').addEventListener('click', () => setMode('setup'));
     $('liveLight').addEventListener('click', () => setMode('setup'));
   }
@@ -891,6 +892,7 @@
     if (id === 'scene.auto') return !!P.opt(id, false);
     if (/^c\d\.loop$/.test(id)) return !!P.opt(id, true);
     if (id === 'arr.rec') return MV.arr.armed;
+    if (id === 'rec.out') return MV.recorder.active;
     if (id === 'arr.follow') return MV.arr.following;
     if (id === 'play') return playing();
     return null;
@@ -1131,6 +1133,7 @@
     { label: 'Set beat 1', id: 'tempo.one' },
     { label: 'Play / pause', id: 'play', keys: 'Space' },
     { label: 'Record arrangement', id: 'arr.rec', keys: 'R' },
+    { label: 'Record output', id: 'rec.out', keys: '⇧R' },
     { label: 'Follow arrangement', id: 'arr.follow' },
     { label: 'Autopilot', id: 'scene.auto' },
     { label: 'MIDI map mode', id: 'ui.map', keys: 'M' },
@@ -1257,6 +1260,7 @@
     acc += dt;
 
     MV.exporter.tick();
+    MV.recorder.tick();
     MV.arr.tick();
     MV.tempo.tick(); // launches waiting for this beat fire before the clips tick
     MV.clips.tick();
@@ -1339,6 +1343,7 @@
     P.button('clear', () => fx.clear());
 
     $('stopAll').addEventListener('click', () => P.target('clips.stop').fire());
+    MV.recorder.init({ button: $('recOut'), mode: $('recAudio'), device: $('recDevice'), note: $('recNote') });
     MV.output.init({ canvas: $('out'), button: $('output'), screens: $('outScreen'), note: $('outNote') });
 
     $('pickSong').addEventListener('click', () => $('songFile').click());
@@ -1398,6 +1403,7 @@
       else if (e.key === 'f' || e.key === 'F') fullscreen();
       else if (e.key === 'c' || e.key === 'C') fx.clear();
       else if (e.key === 'M' && e.shiftKey) MV.midiDebug.toggle();
+      else if (e.key === 'R' && e.shiftKey) MV.recorder.toggle();
       else if (e.key === 'm' || e.key === 'M') setMapMode();
       else if (e.key === 't' || e.key === 'T') P.target('tempo.tap').fire();
       else if (e.key === '1') setMode('stage');

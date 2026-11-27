@@ -1,0 +1,144 @@
+// Record output: records the live picture (the main canvas) as you perform, with the
+// song, an audio input or no sound. Independent of the arrangement export (export.js),
+// and the two refuse to run together. Press once to start, again to stop and download.
+(function () {
+  const MV = (window.MV = window.MV || {});
+  const P = { opt: (k, d) => MV.params.opt(k, d), setOpt: (k, v) => MV.params.setOpt(k, v), button: (id, f) => MV.params.button(id, f) };
+
+  let job = null;     // { rec, picture, extra (stream of an audio input), file, began }
+  let ui = null;
+  let note = '';      // the last problem, shown in Setup and as the button's title
+  let paintedAt = '';
+
+  const pad = (n) => String(n).padStart(2, '0');
+  function fileName() {
+    const d = new Date();
+    const base = (MV.audio.name || '').replace(/\.[^.\/]+$/, '') || 'mixer';
+    return base + '_live_' + d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + '_' + pad(d.getHours()) + '-' + pad(d.getMinutes());
+  }
+  function mode() { return P.opt('rec.audio', MV.audio.loaded ? 'song' : 'none'); }
+  function m_ss(ms) { const s = Math.floor(ms / 1000); return Math.floor(s / 60) + ':' + pad(s % 60); }
+
+  function say(text) {
+    note = text;
+    if (ui) ui.note.textContent = text;
+  }
+
+  async function fillDevices() {
+    if (!ui || !navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) return;
+    let list = [];
+    try { list = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'audioinput'); } catch (e) { return; }
+    const want = P.opt('rec.device', '');
+    ui.device.textContent = '';
+    ui.device.add(new Option('Default input', ''));
+    list.forEach((d, i) => ui.device.add(new Option(d.label || 'Input ' + (i + 1), d.deviceId)));
+    ui.device.value = list.some((d) => d.deviceId === want) ? want : '';
+  }
+
+  function syncSetup() {
+    if (!ui) return;
+    ui.mode.value = mode();
+    ui.device.hidden = ui.mode.value !== 'input';
+  }
+
+  function release(picture, extra) {
+    for (const t of picture.getTracks()) t.stop();
+    if (extra) for (const t of extra.getTracks()) t.stop();
+  }
+
+  MV.recorder = {
+    get active() { return !!job; },
+    last: null,   // { name, type, size } of the newest recording
+    get error() { return note; },
+
+    init(o) {
+      ui = o;
+      if (!window.MediaRecorder) say('This browser cannot record video.');
+      ui.mode.addEventListener('change', () => { P.setOpt('rec.audio', ui.mode.value); syncSetup(); if (ui.mode.value === 'input') fillDevices(); });
+      ui.device.addEventListener('change', () => P.setOpt('rec.device', ui.device.value));
+      if (navigator.mediaDevices && navigator.mediaDevices.addEventListener) navigator.mediaDevices.addEventListener('devicechange', fillDevices);
+      P.button('rec.out', () => this.toggle());
+      syncSetup();
+      fillDevices();
+      this.paint(true);
+    },
+
+    toggle() { return job ? this.stop() : this.start(); },
+
+    async start() {
+      if (job) return false;
+      say('');
+      if (MV.exporter.active) { say('Stop the export first.'); this.paint(true); return false; }
+      const canvas = document.getElementById('out');
+      const pick = MV.exporter.pickType(canvas);
+      if (!pick) { say('This browser cannot record video.'); this.paint(true); return false; }
+      const j = (job = { began: performance.now(), file: fileName() + pick[1] }); // claimed at once, so a second press stops it
+      const picture = canvas.captureStream(60);
+      const tracks = [...picture.getVideoTracks()];
+      let extra = null;
+      this.paint(true);
+      try {
+        const m = mode();
+        if (m === 'input') {
+          const dev = P.opt('rec.device', '');
+          extra = await navigator.mediaDevices.getUserMedia({
+            audio: Object.assign({ echoCancellation: false, noiseSuppression: false, autoGainControl: false }, dev ? { deviceId: { exact: dev } } : {}),
+          });
+          tracks.push(...extra.getAudioTracks());
+          fillDevices(); // labels appear once the browser has allowed the input
+        } else if (m === 'song' && MV.audio.loaded) {
+          tracks.push(...MV.audio.stream().getAudioTracks());
+        }
+        if (job !== j) { release(picture, extra); return false; } // stopped while waiting for the input
+        const silent = tracks.length === picture.getVideoTracks().length; // no audio: name the video codec alone
+        const mime = silent ? pick[0].replace(/,(mp4a[^,;]*|opus)/, "") : pick[0];
+        const rec = new MediaRecorder(new MediaStream(tracks), { mimeType: mime, videoBitsPerSecond: 16e6, audioBitsPerSecond: 256e3 });
+        const chunks = [];
+        rec.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
+        rec.onstop = () => {
+          release(picture, extra);
+          const blob = new Blob(chunks, { type: pick[0].split(';')[0] });
+          this.last = { name: j.file, type: blob.type, size: blob.size };
+          MV.exporter.download(blob, j.file);
+        };
+        j.rec = rec;
+        j.video = picture.getVideoTracks()[0];
+        rec.start(1000);
+        return true;
+      } catch (e) {
+        if (job === j) job = null;
+        release(picture, extra);
+        say(e && e.name === 'NotAllowedError' ? 'Permission to use the audio input was denied.' : 'Could not record: ' + ((e && e.message) || e));
+        this.paint(true);
+        return false;
+      }
+    },
+
+    stop() {
+      if (!job) return;
+      const j = job;
+      job = null;
+      if (j.rec && j.rec.state !== 'inactive') j.rec.stop();
+      this.paint(true);
+    },
+
+    // Once per display frame: the button's look and elapsed time.
+    // A still picture sends no frames by itself; ask for one each time so the file never comes out empty.
+    tick() {
+      if (job && job.video && job.video.requestFrame) job.video.requestFrame();
+      this.paint(false);
+    },
+
+    paint(force) {
+      if (!ui) return;
+      const text = job ? m_ss(performance.now() - job.began) : 'Rec out';
+      const key = (job ? 'on ' : 'off ') + text + note;
+      if (!force && key === paintedAt) return;
+      paintedAt = key;
+      ui.button.classList.toggle('on', !!job);
+      ui.button.lastElementChild.textContent = text;
+      ui.button.title = job ? 'Recording ' + job.file + ': click to stop and save (Shift-R)'
+        : note || 'Record output: record the picture as you perform (Shift-R)';
+    },
+  };
+})();

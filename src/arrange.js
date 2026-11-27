@@ -1368,7 +1368,7 @@
         arr.blocks = arr.blocks.filter((b) => b !== sel);
         sel = null;
         save();
-      } else if (e.key === 'r' || e.key === 'R') {
+      } else if ((e.key === 'r' || e.key === 'R') && !e.shiftKey) { // Shift-R is Record output (main.js)
         MV.arr.toggleRecord();
       }
     });

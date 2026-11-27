@@ -48,6 +48,7 @@
 
   MV.audio = {
     el,
+    name: '', // the song file's name
 
     get loaded() { return loaded; },
     get playing() { return loaded && !el.paused && !el.ended; },
@@ -59,6 +60,7 @@
       url = URL.createObjectURL(file);
       el.src = url;
       el.load();
+      this.name = file.name || '';
       loaded = true;
     },
 

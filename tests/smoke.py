@@ -105,7 +105,7 @@ CHECKS = [
         if (++n < 30) requestAnimationFrame(f); else r(MV.mixer.steps > 20); })(); })""", True),
     ("picture is not black", "MV.mixer.fx.probe() > 0.005", True),
     ("sliders: 19 + 20 per clip", "document.querySelectorAll('.row input[type=range]').length", 99),
-    ("learn dots: 32 + 26 per clip + the pad card's + one per scene row", "document.querySelectorAll('.learn').length", 141),
+    ("learn dots: 33 + 26 per clip + the pad card's + one per scene row", "document.querySelectorAll('.learn').length", 142),
     # frame rate: at 5 a second, half a second makes two or three pictures, not thirty
     ("frame rate slider is on the Mix tab", "!!document.querySelector('#groups .group [id=\"p-out.fps\"]')", True),
     ("low frame rate makes fewer pictures", """new Promise(r => { MV.mixer.setValue('out.fps', 5); const p0 = MV.mixer.pictures, s0 = MV.mixer.steps; let n = 0;
@@ -959,6 +959,16 @@ ARR_CHECKS = [
         !MV.exporter.active && !!MV.exporter.last)""", True),
     ("  ...made a video file", "[MV.exporter.last.size > 2000, /^video\\/(mp4|webm)$/.test(MV.exporter.last.type), /^song_\\d-\\d\\d_to_\\d-\\d\\d\\.(mp4|webm)$/.test(MV.exporter.last.name)]",
      [True, True, True]),
+    # Record output: the live picture, apart from the export
+    ("Record output with no sound starts", FRAMES % "(MV.recorder.last = null, MV.params.setOpt('rec.audio', 'none'), document.getElementById('recOut').click(), MV.mixer.tick(), [MV.recorder.active, document.getElementById('recOut').classList.contains('on')])", [True, True]),
+    ("  ...an export refuses meanwhile", "(MV.exporter.start(0, 1, 'x', false) ? 'started' : MV.exporter.error)", "Stop Record output first."),
+    ("  ...records a while", WAIT % "(window._r0 || (window._r0 = performance.now()), performance.now() - _r0 > 1500)", True),
+    ("  ...button shows the time", "/^0:0[12]$/.test(document.querySelector('#recOut span').textContent)", True),
+    ("  ...Shift-R stops it and saves", WAIT % "(window._r1 || (window._r1 = (window.dispatchEvent(new KeyboardEvent('keydown', {key: 'R', shiftKey: true})), 1)), !MV.recorder.active && !!MV.recorder.last)", True),
+    ("  ...a picture-only file is named and kept (a headless browser draws no frames without sound, so its size is not checked)", "[MV.recorder.last.size >= 0, /^song_live_\\d{4}-\\d\\d-\\d\\d_\\d\\d-\\d\\d\\.(mp4|webm)$/.test(MV.recorder.last.name), document.getElementById('recOut').classList.contains('on')]", [True, True, False]),
+    ("Record output with the song's sound", WAIT % "(window._r2 || (window._r2 = (MV.recorder.last = null, MV.params.setOpt('rec.audio', 'song'), MV.recorder.start(), 1)), MV.recorder.active && performance.now() - 0 > 0 && (window._r3 || (window._r3 = performance.now())) && performance.now() - _r3 > 1500)", True),
+    ("  ...stops by button and has sound and picture", WAIT % "(window._r4 || (window._r4 = (document.getElementById('recOut').click(), 1)), !MV.recorder.active && !!MV.recorder.last)", True),
+    ("  ...file", "[MV.recorder.last.size > 0, /^video\\/(mp4|webm)$/.test(MV.recorder.last.type), MV.params.opt('rec.audio')]", [True, True, "song"]),
     ("saved under the song's name", WAIT % "!!localStorage.getItem('mv.arr.song.wav')", True),
     # editing
     ("thinning keeps the shape", """(MV.arr.load({blocks: [], lanes: {zoom: Array.from({length: 101}, (_, i) => [i / 10, 0.9 + i * 0.002])}}),

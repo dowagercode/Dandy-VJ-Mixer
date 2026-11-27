@@ -16,11 +16,25 @@
 
   let job = null;
 
+  // Shared with the live recorder (record.js).
+  function pickType(canvas) {
+    return window.MediaRecorder && canvas.captureStream && TYPES.find((t) => MediaRecorder.isTypeSupported(t[0]));
+  }
+  function download(blob, file) {
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(blob);
+    link.download = file;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 10000);
+  }
+
   function stamp(t) {
     return Math.floor(t / 60) + '-' + String(Math.floor(t % 60)).padStart(2, '0');
   }
 
   MV.exporter = {
+    pickType,
+    download,
     get active() { return job; },
     last: null,   // { name, type, size } of the newest export
     error: '',
@@ -29,8 +43,9 @@
     start(a, b, name, whole) {
       this.error = '';
       if (job || !MV.audio.loaded || !(b > a)) return false;
+      if (MV.recorder && MV.recorder.active) { this.error = 'Stop Record output first.'; return false; }
       const canvas = document.getElementById('out');
-      const pick = window.MediaRecorder && canvas.captureStream && TYPES.find((t) => MediaRecorder.isTypeSupported(t[0]));
+      const pick = pickType(canvas);
       if (!pick) { this.error = 'This browser cannot record video.'; return false; }
       const picture = canvas.captureStream(60);
       const stream = new MediaStream([...picture.getVideoTracks(), ...MV.audio.stream().getAudioTracks()]);
@@ -42,11 +57,7 @@
         for (const t of picture.getTracks()) t.stop();
         const blob = new Blob(chunks, { type: pick[0].split(';')[0] });
         this.last = { name: file, type: blob.type, size: blob.size };
-        const link = document.createElement('a');
-        link.href = URL.createObjectURL(blob);
-        link.download = file;
-        link.click();
-        setTimeout(() => URL.revokeObjectURL(link.href), 10000);
+        download(blob, file);
       };
       MV.audio.pause();
       MV.audio.seek(a);
