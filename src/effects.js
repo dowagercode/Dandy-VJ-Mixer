@@ -146,7 +146,8 @@
   const DEFAULT_CHAIN = ['feedback1', 'dither1'];
 
   const TARGETS = ['mix'];
-  const isObj = (t) => /^o\d+$/.test(t || '');
+  // An object ('o3') or a group of layers ('g2', groups.js): both have a chain.
+  const isObj = (t) => /^[og]\d+$/.test(t || '');
   const prefixOf = (target) => (target === 'mix' ? '' : target + '.');
 
   const chains = { mix: [] };
@@ -169,9 +170,9 @@
   // -> { target, type, n, param (spec) | null, on: bool, pat: bool } or null
   function parse(id) {
     if (typeof id !== 'string') return null;
-    const m = /^(o(\d+)\.)?(.+)$/.exec(id);
-    const target = m[1] ? 'o' + m[2] : 'mix';
-    const rest = m[3];
+    const m = /^(([og])(\d+)\.)?(.+)$/.exec(id);
+    const target = m[1] ? m[2] + m[3] : 'mix';
+    const rest = m[4];
     const spec = (type, p) => TYPES[type].params.find((s) => s.id === p) || null;
     const out = (type, n, p) => {
       if (p === 'on') return { target, type, n, param: null, on: true, pat: false };
@@ -361,7 +362,7 @@
     label(id) {
       const p = parse(id);
       if (!p || p.pat) return null;
-      const where = p.target === 'mix' ? 'Mix' : 'Object ' + p.target.slice(1);
+      const where = p.target === 'mix' ? 'Mix' : (p.target[0] === 'g' ? 'Group ' : 'Object ') + p.target.slice(1);
       const t = TYPES[p.type];
       if (p.on) return where + ' ' + displayName(p.type, p.n) + ' on';
       return where + ' ' + (t.short || t.name) + (p.n > 1 ? ' ' + p.n : '') + ' ' + p.param.label;

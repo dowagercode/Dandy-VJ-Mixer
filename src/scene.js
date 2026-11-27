@@ -115,7 +115,7 @@
     // every object showing (from above, objects stand edge on and spread in depth).
     let reach = 0;
     for (const id of MV.clips.objectIds()) {
-      if (!MV.clips.visible(id) || !is3d(id)) continue; // the camera moves 3D layers only
+      if (!MV.clips.visible(id) || !real(id)) continue; // the camera moves 3D layers only
       const o = objState(id);
       const [hw, hh] = half(id, o);
       reach = Math.max(reach, S.len(S.sub([o.x, o.y, o.z], t)) + Math.hypot(hw, hh));
@@ -169,14 +169,26 @@
   }
 
   const is3d = (id) => MV.layers.is3d(id);
+  const isGroup = (id) => /^g\d+$/.test(id || '');
+  const GR = () => MV.groups;
   const FLAT = { x: 0, y: 0, z: S.DIST, yaw: 0, pitch: 0, roll: 0, fov: S.FOV };
   // The camera 2D layers are seen through: the default one, always.
   function flatCam() { return S.camera(FLAT, canvas.width / canvas.height); }
+  // Where everything is on the picture, through the groups (groups.js resolve).
+  function res() { return GR().resolve(); }
+  // An item's place on the picture: { T, s, cam, parent, d3 } (groups.js), or null.
+  function effOf(id, R) { return (R || res()).eff.get(id) || null; }
+  // Is it seen through the real camera (a 3D layer, or inside a 3D group's card).
+  function real(id, R) { const e = effOf(id, R); return e ? e.cam === 'real' : is3d(id); }
   // The camera an object is seen through.
-  function camOf(id) { return is3d(id) ? camNow() : flatCam(); }
+  function camOf(id, R) { return real(id, R) ? camNow() : flatCam(); }
+  const visibleItem = (id) => (isGroup(id) ? MV.layers.anyVisible(id) : MV.clips.visible(id));
 
-  // Where an object is as it is drawn: a 2D layer at z = 0, facing the picture.
-  function objState(id) {
+  // Where an object is as it is drawn: a 2D layer at z = 0, facing the picture;
+  // inside groups, with their transforms.
+  function objState(id, R) {
+    const e = effOf(id, R);
+    if (e) return Object.assign({}, e.s);
     const d3 = is3d(id);
     return {
       x: v(id + '.x'), y: v(id + '.y'), z: d3 ? v(id + '.z') : 0,
@@ -194,37 +206,55 @@
 
   // The object showing under the point (nx, ny): { id, t, u, v, p } or null.
   // Down the layer stack from the top: a 2D layer hit is the answer; a run of 3D
-  // layers next to each other is one group, where the nearest hit along the ray wins.
+  // layers next to each other is one group, where the nearest hit along the ray
+  // wins. A flattened group (groups.js) is one layer: what is hit in it is
+  // the answer (a 3D group's, as a 3D layer).
   function pick(nx, ny) {
+    const R = res();
     const r3 = S.ray(camNow(), nx, ny);
     const r2 = S.ray(flatCam(), nx, ny);
-    const hit = (id, r) => {
-      const o = objState(id);
+    const hit = (id) => {
+      const e = R.eff.get(id);
+      if (!e) return null;
+      const o = e.s;
       const [hw, hh] = half(id, o);
-      const h = S.hitQuad(r, o, hw, hh);
+      const h = S.hitQuad(e.cam === 'real' ? r3 : r2, o, hw, hh);
       return h ? Object.assign({ id }, h) : null;
     };
-    const list = MV.layers.order().filter((id) => MV.clips.visible(id) && fx.extent(id));
-    let best = null; // the nearest hit in the 3D group being looked at
-    for (let i = list.length - 1; i >= 0; i--) {
-      const id = list[i];
-      if (is3d(id)) {
-        const h = hit(id, r3);
-        if (h && (!best || h.t < best.t)) best = h;
-        continue;
+    const inList = (list) => {
+      let best = null; // the nearest hit in the 3D run being looked at
+      for (let i = list.length - 1; i >= 0; i--) {
+        const e = list[i];
+        let h, d3;
+        if (typeof e === 'string') {
+          if (!MV.clips.visible(e) || !fx.extent(e)) continue;
+          h = hit(e);
+          const L = R.local.get(e);
+          d3 = L ? L.d3 : is3d(e);
+        } else {
+          h = inList(e.children);
+          d3 = e.d3;
+        }
+        if (d3) { if (h && (!best || h.t < best.t)) best = h; continue; }
+        if (best) return best; // the run above this 2D layer had a hit
+        if (h) return h;
       }
-      if (best) return best; // the group above this 2D layer had a hit
-      const h = hit(id, r2);
-      if (h) return h;
-    }
-    return best;
+      return best;
+    };
+    return inList(R.tree);
   }
 
-  // An object's corners on the screen, in px relative to the canvas, or null.
-  function corners(id) {
+  // An object's corners on the screen, in px relative to the canvas, or null. A
+  // group's: the box round its objects showing.
+  function corners(id, R) {
+    R = R || res();
+    if (isGroup(id)) {
+      const b = boxOf(MV.layers.objectsOf(id), R);
+      return b ? [[b[0], b[1]], [b[2], b[1]], [b[2], b[3]], [b[0], b[3]]] : null;
+    }
     if (!MV.clips.visible(id) || !fx.extent(id)) return null;
-    const c = camOf(id);
-    const o = objState(id);
+    const c = camOf(id, R);
+    const o = objState(id, R);
     const [hw, hh] = half(id, o);
     const a = S.axes(o);
     const ctr = [o.x, o.y, o.z];
@@ -238,16 +268,108 @@
     }
     return out;
   }
+  // The box [x0, y0, x1, y1] (px on the canvas) round these items' corners, or null.
+  function boxOf(list, R) {
+    let b = null;
+    for (const id of list) {
+      const pts = corners(id, R);
+      if (!pts) continue;
+      for (const p of pts) {
+        if (!b) b = [p[0], p[1], p[0], p[1]];
+        else { b[0] = Math.min(b[0], p[0]); b[1] = Math.min(b[1], p[1]); b[2] = Math.max(b[2], p[0]); b[3] = Math.max(b[3], p[1]); }
+      }
+    }
+    return b;
+  }
 
-  // An object's centre on the screen, in client px (for tests), or null.
-  function screenOf(id) {
-    const c = camOf(id);
-    const o = objState(id);
+  // An object's centre on the screen, in client px (for tests), or null. A
+  // group's: its pivot (where its X, Y, Z put its anchor).
+  function screenOf(id, R) {
+    const c = camOf(id, R);
+    const o = objState(id, R);
     const q = S.project(c, [o.x, o.y, o.z]);
     if (!q) return null;
     const r = rect();
     return { x: r.left + ((q[0] + 1) / 2) * r.width, y: r.top + ((1 - q[1]) / 2) * r.height };
   }
+
+  // ---- moving the selection (several layers, or one inside a group) ------------
+  //
+  // Each layer moves on the picture as its own transform allows and the change is
+  // put back into its own params through its parents (groups.js), so a move is
+  // the same whatever groups it is in. Moves: each follows the pointer at its own
+  // depth (a 2D one on the picture, a 3D one in the plane facing the camera).
+  // Scale and Alt-drag turn: about the selection's shared centre on the picture
+  // (the middle of the box round it), each 3D layer keeping its depth; when every
+  // layer is 3D, Alt-drag is a trackball about their shared centre in the space.
+
+  // Does a gesture on these need the general path (else the one-object code below).
+  function general(list) { return list.length > 1 || list.some((id) => MV.layers.parentOf(id)); }
+
+  function moverState(list, R) {
+    R = R || res();
+    const c3 = camNow(), c2 = flatCam();
+    return list.map((id) => {
+      const e = R.eff.get(id);
+      if (!e) return null;
+      return { id, T: e.T, parent: e.parent, d3: e.d3, real: e.cam === 'real', cam: e.cam === 'real' ? c3 : c2 };
+    }).filter(Boolean);
+  }
+  // Put an item at world transform T: its own params through its parent.
+  function setEff(it, T, what) {
+    const L = GR().stateOf(GR().compose(GR().inverse(it.parent), T));
+    if (what.pos) {
+      setv(it.id + '.x', L.x);
+      setv(it.id + '.y', L.y);
+      if (it.d3) setv(it.id + '.z', L.z);
+    }
+    if (what.rot) {
+      if (it.d3) { setv(it.id + '.rx', wrap(L.rx)); setv(it.id + '.ry', wrap(L.ry)); }
+      setv(it.id + '.rz', wrap(L.rz));
+    }
+    if (what.scale) setv(it.id + '.scale', L.scale);
+  }
+  // Scale by k and turn by th (radians, anticlockwise on the picture) about the
+  // picture point cn (-1..1), keeping each one's depth.
+  function screenMove(it, cn, th, k) {
+    const c = it.cam;
+    const q = S.sub(it.T.t, c.pos);
+    const d = S.dot(q, c.fwd), a = S.dot(q, c.right), b = S.dot(q, c.up);
+    const ca = cn[0] * d * c.tan * c.aspect, cb = cn[1] * d * c.tan;
+    const co = Math.cos(th), si = Math.sin(th);
+    const a2 = ca + k * (co * (a - ca) - si * (b - cb));
+    const b2 = cb + k * (si * (a - ca) + co * (b - cb));
+    const t = S.add(c.pos, S.add(S.add(S.scl(c.right, a2), S.scl(c.up, b2)), S.scl(c.fwd, d)));
+    const R = th ? GR().compose({ R: GR().rotAxis(S.scl(c.fwd, -1), th), s: 1, t: [0, 0, 0] }, { R: it.T.R, s: 1, t: [0, 0, 0] }).R : it.T.R;
+    setEff(it, { R, s: it.T.s * k, t }, { pos: true, rot: !!th, scale: k !== 1 });
+  }
+  // The selection's shared centre: on the canvas (px) and on the picture (-1..1).
+  function sharedCentre(list, R) {
+    const b = boxOf(list, R);
+    if (!b) return null;
+    const r = rect();
+    const x = (b[0] + b[2]) / 2, y = (b[1] + b[3]) / 2;
+    return { px: [r.left + x, r.top + y], n: [(x / r.width) * 2 - 1, 1 - (y / r.height) * 2], box: b };
+  }
+  // A trackball turn Rd (from a drag of dx, dy px) about the 3D items' centre.
+  function trackball(items, dx, dy, snap) {
+    const c = camNow();
+    let ay = dx * 0.5, ax = dy * 0.5;
+    if (snap) { ay = snapTo(ay, SNAP_DEG); ax = snapTo(ax, SNAP_DEG); }
+    const Rd = GR().compose({ R: GR().rotAxis(c.up, ay * S.RAD), s: 1, t: [0, 0, 0] }, { R: GR().rotAxis(c.right, ax * S.RAD), s: 1, t: [0, 0, 0] }).R;
+    turnAbout(items, Rd);
+  }
+  function turnAbout(items, Rd) {
+    let C = [0, 0, 0];
+    for (const it of items) C = S.add(C, it.T.t);
+    C = S.scl(C, 1 / Math.max(1, items.length));
+    for (const it of items) {
+      const t = S.add(C, GR().mv(Rd, S.sub(it.T.t, C)));
+      const R = GR().compose({ R: Rd, s: 1, t: [0, 0, 0] }, { R: it.T.R, s: 1, t: [0, 0, 0] }).R;
+      setEff(it, { R, s: it.T.s, t }, { pos: true, rot: true });
+    }
+  }
+  function shift(it, d) { setEff(it, { R: it.T.R, s: it.T.s, t: S.add(it.T.t, d) }, { pos: true }); }
 
   // ---- Fit arrangement to screen ------------------------------------------------
 
@@ -262,23 +384,39 @@
   const FIT_MARGIN = 0.05; // of the picture's half width / height on each side
   let lastFit = null;      // { id: { x, y, z, scale } } before the last Fit, for Undo fit
 
+  // The layers Fit moves: those at the top of the tree that show (a group as one,
+  // about its pivot), with their own params in o.
   function fitItems() {
-    return MV.clips.objectIds().filter((id) => MV.clips.visible(id) && P.specs[id + '.x']).map((id) => {
-      const ext = fx.extent(id);
-      const o = objState(id);
-      return { id, d3: is3d(id), o, hw: ext ? ext.hw : 16 / 9, hh: ext ? ext.hh : 1 };
+    return MV.layers.top().filter((id) => P.specs[id + '.x'] && visibleItem(id)).map((id) => {
+      const ext = isGroup(id) ? null : fx.extent(id);
+      const o = GR().own(id, (k) => P.values[k]);
+      return { id, d3: is3d(id), group: isGroup(id), o, hw: ext ? ext.hw : 16 / 9, hh: ext ? ext.hh : 1 };
     });
   }
 
-  // The picture box (-1..1 each way) the items cover, or null if none can be seen.
+  // The picture box (-1..1 each way) every object showing covers, with the items'
+  // params as they are in o (not yet set), or null if none can be seen.
   function fitBounds(items, c3, c2) {
+    const ov = new Map(items.map((it) => [it.id, it.o]));
+    const get = (k) => {
+      const i = k.indexOf('.');
+      const o = ov.get(k.slice(0, i));
+      const key = k.slice(i + 1);
+      return o && key in o ? o[key] : P.values[k];
+    };
+    const R = GR().resolve(get);
     let b = null;
-    for (const it of items) {
-      const c = it.d3 ? c3 : c2;
-      const a = S.axes(it.o);
-      const hw = it.hw * it.o.scale, hh = it.hh * it.o.scale;
+    for (const id of MV.clips.objectIds()) {
+      if (!MV.clips.visible(id)) continue;
+      const e = R.eff.get(id);
+      if (!e) continue;
+      const ext = fx.extent(id);
+      const c = e.cam === 'real' ? c3 : c2;
+      const o = e.s;
+      const a = S.axes(o);
+      const hw = (ext ? ext.hw : 16 / 9) * o.scale, hh = (ext ? ext.hh : 1) * o.scale;
       for (const [sx, sy] of [[-1, 1], [1, 1], [1, -1], [-1, -1]]) {
-        const p = S.add([it.o.x, it.o.y, it.o.z], S.add(S.scl(a.x, sx * hw), S.scl(a.y, sy * hh)));
+        const p = S.add([o.x, o.y, o.z], S.add(S.scl(a.x, sx * hw), S.scl(a.y, sy * hh)));
         const q = S.project(c, p);
         if (!q) continue;
         if (!b) b = [q[0], q[0], q[1], q[1]];
@@ -298,7 +436,7 @@
     for (const it of items) before[it.id] = { x: v(it.id + '.x'), y: v(it.id + '.y'), z: v(it.id + '.z'), scale: v(it.id + '.scale') };
     // A 3D layer with a corner behind the camera comes to the default distance in front of it.
     for (const it of items) {
-      if (!it.d3) continue;
+      if (!it.d3 || it.group) continue;
       const a = S.axes(it.o);
       const r = Math.hypot(it.hw, it.hh) * it.o.scale;
       const ctr = [it.o.x, it.o.y, it.o.z];
@@ -359,10 +497,12 @@
     return (m === 'perform' || m === 'arrange') && !document.fullscreenElement;
   }
 
+  // Select one layer (null: none), as a click does.
   function select(id) {
-    if (id && id === MV.clips.selectedObject) return;
-    MV.clips.selectObject(id);
+    if (id && MV.layers.selection().length === 1 && MV.layers.primary === id) return;
+    MV.layers.select(id ? [id] : [], id);
   }
+  const inSel = (id) => MV.layers.selection().includes(id);
 
   // Where the ray through (nx, ny) meets the plane through p facing the camera.
   function onPlane(c, nx, ny, p) {
@@ -371,32 +511,63 @@
     return t == null ? null : S.add(r.o, S.scl(r.d, t));
   }
 
+  // The drag of one top-level layer (as it always was): d gets mode, o, c, ctr...
+  function setupOne(d, id, nx, ny, alt, shift) {
+    const c = camNow();
+    const o = objState(id);
+    const ctr = [o.x, o.y, o.z];
+    const flat = !real(id);
+    const oc = flat ? flatCam() : c;
+    // A 2D layer: drag moves it (Shift too: it has no depth), Alt-drag turns it about its centre.
+    const mode = alt ? (flat ? 'spin' : 'rotate') : shift && !flat ? 'depth' : 'move';
+    const sc = screenOf(id);
+    Object.assign(d, { mode, id, o, c: oc, ctr, flat, hit0: onPlane(oc, nx, ny, ctr), dist: Math.max(0.5, S.depth(oc, ctr)),
+      sc, a0: sc ? Math.atan2(d.y - sc.y, d.x - sc.x) : 0 });
+  }
+  // The drag of the selection (several, or one inside a group).
+  function setupAll(d, grabbed, nx, ny, alt, shift) {
+    const list = MV.layers.movers();
+    const items = moverState(list);
+    const sh = sharedCentre(list);
+    for (const it of items) {
+      it.hit0 = onPlane(it.cam, nx, ny, it.T.t);
+      it.dist = Math.max(0.5, S.depth(it.cam, it.T.t));
+    }
+    const grab3d = real(grabbed);
+    const mode = alt ? (items.every((it) => it.real) ? 'trackball' : 'spinall') : shift && grab3d ? 'depthall' : 'moveall';
+    Object.assign(d, { mode, items, sh, a0: sh ? Math.atan2(d.y - sh.px[1], d.x - sh.px[0]) : 0 });
+  }
+
   function down(e) {
     if (!active() || e.target.closest('.viewbtns')) return;
     const handle = e.target.closest && e.target.closest('.handle');
     const [nx, ny] = ndc(e);
     const c = camNow();
-    const base = { x: e.clientX, y: e.clientY, moved: false, pid: e.pointerId };
-    if (handle && MV.clips.selectedObject) {
-      const id = MV.clips.selectedObject;
-      const ctr = screenOf(id);
-      drag = Object.assign(base, { mode: 'scale', id, s0: v(id + '.scale'), ctr, r0: Math.hypot(e.clientX - ctr.x, e.clientY - ctr.y) || 1 });
+    const base = { x: e.clientX, y: e.clientY, moved: false, pid: e.pointerId, nx, ny };
+    const sel = MV.layers.movers();
+    if (handle && sel.length) {
+      if (!general(sel)) {
+        const id = sel[0];
+        const ctr = screenOf(id);
+        drag = Object.assign(base, { mode: 'scale', id, s0: v(id + '.scale'), ctr, r0: Math.hypot(e.clientX - ctr.x, e.clientY - ctr.y) || 1 });
+      } else {
+        const sh = sharedCentre(sel);
+        if (!sh) return;
+        drag = Object.assign(base, { mode: 'scaleall', items: moverState(sel), sh, r0: Math.hypot(e.clientX - sh.px[0], e.clientY - sh.px[1]) || 1 });
+      }
     } else if (e.button === 2 || e.button === 1) {
       const t = target(c);
       drag = Object.assign(base, { mode: 'pan', c, t, dist: S.len(S.sub(t, c.pos)) });
     } else if (e.button === 0) {
       const hit = pick(nx, ny);
       if (hit) {
-        select(hit.id);
-        const o = objState(hit.id);
-        const ctr = [o.x, o.y, o.z];
-        const flat = !is3d(hit.id);
-        const oc = flat ? flatCam() : c;
-        // A 2D layer: drag moves it (Shift too: it has no depth), Alt-drag turns it about its centre.
-        const mode = e.altKey ? (flat ? 'spin' : 'rotate') : e.shiftKey && !flat ? 'depth' : 'move';
-        const sc = screenOf(hit.id);
-        drag = Object.assign(base, { mode, id: hit.id, o, c: oc, ctr, flat, hit0: onPlane(oc, nx, ny, ctr), dist: Math.max(0.5, S.depth(oc, ctr)),
-          sc, a0: sc ? Math.atan2(e.clientY - sc.y, e.clientX - sc.x) : 0 });
+        const item = MV.layers.levelOf(hit.id, false);
+        // Shift-click adds or takes away and Alt-click picks the object itself,
+        // both on release; a drag moves the selection (or this layer, if it is not in it).
+        if (!e.shiftKey && !e.altKey && !inSel(item)) select(item);
+        drag = Object.assign(base, { mode: 'pending', item, hitId: hit.id, alt: e.altKey, shift: e.shiftKey });
+      } else if (e.shiftKey) {
+        drag = Object.assign(base, { mode: 'box', box: null });
       } else {
         const t = target(c);
         drag = Object.assign(base, { mode: 'orbit', c, t, dist: Math.max(0.3, S.len(S.sub(t, c.pos))), yaw: v('cam.yaw'), pitch: v('cam.pitch') });
@@ -413,10 +584,20 @@
     if (!drag.moved && Math.hypot(dx, dy) < 3) return;
     drag.moved = true;
     const snap = e.metaKey || e.ctrlKey;
+    if (drag.mode === 'pending') {
+      // The drag starts: on the selection if the layer is in it, else on the layer alone.
+      if (!inSel(drag.item)) select(drag.item);
+      const list = MV.layers.movers();
+      if (general(list)) setupAll(drag, drag.item, drag.nx, drag.ny, drag.alt, drag.shift);
+      else setupOne(drag, list[0] || drag.item, drag.nx, drag.ny, drag.alt, drag.shift);
+    }
     const id = drag.id;
     if (drag.mode === 'orbit') orbit(drag, dx, dy);
     else if (drag.mode === 'pan') pan(drag, dx, dy);
-    else if (drag.mode === 'move') {
+    else if (drag.mode === 'box') {
+      const r = rect();
+      drag.box = [drag.x - r.left, drag.y - r.top, e.clientX - r.left, e.clientY - r.top];
+    } else if (drag.mode === 'move') {
       const [nx, ny] = ndc(e);
       const p = drag.hit0 && onPlane(drag.c, nx, ny, drag.ctr);
       if (!p) return;
@@ -450,6 +631,31 @@
       let s = drag.s0 * (Math.hypot(e.clientX - drag.ctr.x, e.clientY - drag.ctr.y) / drag.r0);
       if (snap) s = Math.max(SNAP, snapTo(s, SNAP));
       setv(id + '.scale', s);
+    } else if (drag.mode === 'moveall') {
+      const [nx, ny] = ndc(e);
+      // Each follows the pointer at its own depth (⌘ snaps the move to 0.25).
+      for (const it of drag.items) {
+        const p = it.hit0 && onPlane(it.cam, nx, ny, it.T.t);
+        if (!p) continue;
+        let d = S.sub(p, it.hit0);
+        if (snap) d = d.map((x) => snapTo(x, SNAP));
+        if (!it.d3) d[2] = 0;
+        shift(it, d);
+      }
+    } else if (drag.mode === 'depthall') {
+      for (const it of drag.items) if (it.real) shift(it, S.scl(it.cam.fwd, -dy * it.dist * 0.006));
+    } else if (drag.mode === 'spinall') {
+      if (!drag.sh) return;
+      const a = Math.atan2(e.clientY - drag.sh.px[1], e.clientX - drag.sh.px[0]);
+      let th = -(a - drag.a0);
+      if (snap) th = snapTo(th / S.RAD, SNAP_DEG) * S.RAD;
+      for (const it of drag.items) screenMove(it, drag.sh.n, th, 1);
+    } else if (drag.mode === 'trackball') {
+      trackball(drag.items, dx, dy, snap);
+    } else if (drag.mode === 'scaleall') {
+      let k = Math.hypot(e.clientX - drag.sh.px[0], e.clientY - drag.sh.px[1]) / drag.r0;
+      if (snap) k = Math.max(SNAP, snapTo(k, SNAP));
+      for (const it of drag.items) screenMove(it, drag.sh.n, 0, k);
     }
   }
 
@@ -459,9 +665,31 @@
     if (!drag) return;
     const d = drag;
     drag = null;
-    // A click on empty space (no drag) lets the selected object go.
+    // A click on empty space (no drag) lets the selection go.
     if (!d.moved && d.mode === 'orbit') select(null);
+    if (!d.moved && d.mode === 'pending') {
+      if (d.shift) MV.layers.toggle(d.item);
+      else if (d.alt) select(MV.layers.levelOf(d.hitId, true));
+      else if (MV.layers.selection().length > 1) select(d.item);
+    }
+    if (d.mode === 'box' && d.box) boxSelect(d.box);
     if (e && e.type === 'pointerup') { try { stage.releasePointerCapture(d.pid); } catch (err) { /* synthetic */ } }
+  }
+
+  // Shift-drag on empty space: every layer at the top level whose box meets the
+  // rubber band joins the selection.
+  function boxSelect(bx) {
+    const [x0, x1] = [Math.min(bx[0], bx[2]), Math.max(bx[0], bx[2])];
+    const [y0, y1] = [Math.min(bx[1], bx[3]), Math.max(bx[1], bx[3])];
+    const R = res();
+    const got = MV.layers.top().filter((id) => {
+      if (!visibleItem(id)) return false;
+      const b = boxOf([id], R);
+      return b && b[0] <= x1 && b[2] >= x0 && b[1] <= y1 && b[3] >= y0;
+    });
+    if (!got.length) return;
+    const now = MV.layers.selection();
+    MV.layers.select(now.concat(got.filter((id) => !now.includes(id))), got[got.length - 1]);
   }
 
   function wheel(e) {
@@ -472,13 +700,26 @@
     const [nx, ny] = ndc(e);
     const hit = pick(nx, ny);
     if (!hit) { dolly(-d * 0.0015); return; }
-    select(hit.id);
-    const id = hit.id;
+    const item = MV.layers.levelOf(hit.id, false);
+    if (!inSel(item)) select(item);
+    const list = MV.layers.movers();
+    if (general(list)) {
+      const items = moverState(list);
+      if (e.altKey) { const sh = sharedCentre(list); if (sh) for (const it of items) screenMove(it, sh.n, d * 0.1 * S.RAD, 1); return; }
+      if (e.shiftKey) { const sh = sharedCentre(list); if (sh) for (const it of items) screenMove(it, sh.n, 0, Math.exp(-d * 0.0015)); return; }
+      for (const it of items) {
+        if (!it.real) continue; // a 2D layer has no depth
+        const dist = Math.max(0.5, S.depth(it.cam, it.T.t));
+        shift(it, S.scl(it.cam.fwd, dist * (Math.exp(d * 0.0015) - 1)));
+      }
+      return;
+    }
+    const id = list[0] || item;
     if (e.altKey) {
       setv(id + '.rz', wrap(v(id + '.rz') + d * 0.1));
       return;
     }
-    if (!is3d(id)) {
+    if (!real(id)) {
       // A 2D layer has no depth: Shift-wheel scales it, the plain wheel leaves it be.
       if (e.shiftKey) setv(id + '.scale', v(id + '.scale') * Math.exp(-d * 0.0015));
       return;
@@ -493,16 +734,21 @@
     setv(id + '.z', pos[2]);
   }
 
+  // Double-click: into a group (its member under the pointer, one level in);
+  // on an object already selected, its transform back to the defaults.
   function dblclick(e) {
     if (e.target.closest('.viewbtns')) return;
     if (!active()) { fullscreen(); return; }
     const [nx, ny] = ndc(e);
     const hit = pick(nx, ny);
-    if (hit) { select(hit.id); MV.clips.resetTransform(hit.id); }
-    else fullscreen();
+    if (!hit) { fullscreen(); return; }
+    const dive = MV.layers.diveOf(hit.id);
+    if (dive) { select(dive); return; }
+    select(hit.id);
+    MV.clips.resetTransform(hit.id);
   }
 
-  // Keys for the selected object, when nothing else wants them (a field, a slider
+  // Keys for the selection, when nothing else wants them (a field, a slider
   // with focus, the palette).
   function key(e) {
     if (e.metaKey || e.ctrlKey || e.altKey || !active()) return;
@@ -520,12 +766,29 @@
       select(list[i < 0 ? (e.shiftKey ? n - 1 : 0) : (i + (e.shiftKey ? -1 : 1) + n) % n]);
       return;
     }
-    const id = MV.clips.selectedObject;
-    if (!id || !P.specs[id + '.x']) return;
+    const sel = MV.layers.movers();
+    if (!sel.length) return;
     if (e.key === 'Escape') { select(null); return; }
     const step = 0.05;
+    if (general(sel)) {
+      const items = moverState(sel);
+      const go = (f) => { e.preventDefault(); for (const it of items) f(it); };
+      const k2 = e.shiftKey ? step * 10 : step;
+      const nudge = (it, dx, dy, dz) => shift(it, it.d3 ? [dx, dy, dz] : [dx, dy, 0]);
+      if (e.key === 'ArrowLeft') go((it) => nudge(it, -(it.d3 ? step : k2), 0, 0));
+      else if (e.key === 'ArrowRight') go((it) => nudge(it, it.d3 ? step : k2, 0, 0));
+      else if (e.key === 'ArrowUp') go((it) => (it.d3 && e.shiftKey ? nudge(it, 0, 0, -step) : nudge(it, 0, it.d3 ? step : k2, 0)));
+      else if (e.key === 'ArrowDown') go((it) => (it.d3 && e.shiftKey ? nudge(it, 0, 0, step) : nudge(it, 0, -(it.d3 ? step : k2), 0)));
+      else if (e.key === '[' || e.key === ']') {
+        const sh = sharedCentre(sel);
+        if (sh) go((it) => screenMove(it, sh.n, (e.key === '[' ? 5 : -5) * S.RAD, 1));
+      }
+      return;
+    }
+    const id = sel[0];
+    if (!P.specs[id + '.x']) return;
     const nudge = (k, d) => { e.preventDefault(); setv(id + '.' + k, v(id + '.' + k) + d); };
-    if (!is3d(id) && e.key.startsWith('Arrow')) {
+    if (!real(id) && e.key.startsWith('Arrow')) {
       // A 2D layer has no depth: Shift+arrows nudge it further instead.
       const k = e.shiftKey ? step * 10 : step;
       if (e.key === 'ArrowLeft') nudge('x', -k);
@@ -553,6 +816,9 @@
   function buildOverlay() {
     const o = (ui.svg = svg('svg', { class: 'overlay', 'aria-hidden': 'true' }));
     ui.outline = svg('polygon', { class: 'outline', points: '' });
+    ui.polys = [ui.outline];
+    // Shift-drag on empty space: the rubber band.
+    ui.band = svg('rect', { class: 'band', x: 0, y: 0, width: 0, height: 0 });
     o.append(ui.outline);
     ui.handles = [];
     for (let k = 0; k < 4; k++) {
@@ -564,6 +830,7 @@
       ui.handles.push(h);
       o.append(h);
     }
+    o.append(ui.band);
     stage.append(o);
     const views = el('div', 'viewbtns');
     views.append(viewButtons(true));
@@ -593,33 +860,80 @@
   }
 
   let shownKey = '';
+  // The outline over the picture: one selected object, its quad with a handle at
+  // each corner (as always). Several, or a group: each one's outline (a group's,
+  // the box round its objects, its objects' quads faint inside) and a dashed box
+  // round them all, with the handles on its corners.
   function paint() {
     if (!ui.svg) return;
     paintMaps();
-    const id = MV.clips.selectedObject;
-    const on = active() && id && MV.clips.visible(id);
     ui.views.hidden = !active();
-    const pts = on ? corners(id) : null;
-    if (!pts) {
+    const R = res();
+    const sel = active() ? MV.layers.selection().filter((id) => visibleItem(id)) : [];
+    const one = sel.length === 1 && !isGroup(sel[0]);
+    const polys = []; // [points, class]
+    let handles = null;
+    if (one) {
+      const pts = corners(sel[0], R);
+      if (pts) { polys.push([pts, 'outline']); handles = pts; }
+    } else if (sel.length) {
+      for (const id of sel) {
+        if (isGroup(id)) for (const o of MV.layers.objectsOf(id)) { const p = corners(o, R); if (p) polys.push([p, 'outline member']); }
+        const p = corners(id, R);
+        if (p) polys.push([p, 'outline', id]);
+      }
+      const b = boxOf(sel, R);
+      if (b && (sel.length > 1)) {
+        const pts = [[b[0], b[1]], [b[2], b[1]], [b[2], b[3]], [b[0], b[3]]];
+        polys.push([pts, 'outline shared']);
+        handles = pts;
+      } else if (b) handles = [[b[0], b[1]], [b[2], b[1]], [b[2], b[3]], [b[0], b[3]]];
+    }
+    const box = drag && drag.mode === 'box' && drag.box;
+    if (!polys.length && !box) {
       if (shownKey !== '') { shownKey = ''; ui.svg.classList.remove('on'); }
       return;
     }
     // The overlay covers the canvas exactly.
     const r = rect();
     const sr = stage.getBoundingClientRect();
-    const box = [r.left - sr.left, r.top - sr.top, r.width, r.height].map((x) => Math.round(x * 10) / 10);
-    const key = box.join(',') + '|' + pts.map((p) => p[0].toFixed(1) + ',' + p[1].toFixed(1)).join(' ') + '|' + id;
+    const frame = [r.left - sr.left, r.top - sr.top, r.width, r.height].map((x) => Math.round(x * 10) / 10);
+    const txt = (pts) => pts.map((p) => p[0].toFixed(1) + ',' + p[1].toFixed(1)).join(' ');
+    const key = frame.join(',') + '|' + polys.map((x) => x[1] + ':' + txt(x[0])).join(';') + '|' + sel.join() + '|' + (box ? box.map((q) => q.toFixed(0)).join() : '');
     if (key === shownKey) return;
     shownKey = key;
     ui.svg.classList.add('on');
-    Object.assign(ui.svg.style, { left: box[0] + 'px', top: box[1] + 'px', width: box[2] + 'px', height: box[3] + 'px' });
-    ui.svg.setAttribute('viewBox', '0 0 ' + box[2] + ' ' + box[3]);
-    ui.svg.style.setProperty('--c', MV.colours.css(MV.colours.keyOf(id)));
-    ui.outline.setAttribute('points', pts.map((p) => p[0].toFixed(1) + ',' + p[1].toFixed(1)).join(' '));
-    pts.forEach((p, k) => {
-      ui.handles[k].setAttribute('x', (p[0] - 4.5).toFixed(1));
-      ui.handles[k].setAttribute('y', (p[1] - 4.5).toFixed(1));
+    Object.assign(ui.svg.style, { left: frame[0] + 'px', top: frame[1] + 'px', width: frame[2] + 'px', height: frame[3] + 'px' });
+    ui.svg.setAttribute('viewBox', '0 0 ' + frame[2] + ' ' + frame[3]);
+    ui.svg.style.setProperty('--c', MV.colours.css(MV.colours.keyOf(sel[sel.length - 1] || '')));
+    while (ui.polys.length < polys.length) {
+      const p = svg('polygon', { class: 'outline', points: '' });
+      ui.svg.insertBefore(p, ui.handles[0]);
+      ui.polys.push(p);
+    }
+    ui.polys.forEach((p, k) => {
+      const x = polys[k];
+      p.style.display = x ? '' : 'none';
+      if (!x) return;
+      p.setAttribute('class', x[1]);
+      p.setAttribute('points', txt(x[0]));
+      const id = x[2] || null;
+      if (id) p.style.setProperty('--c', MV.colours.css(MV.colours.keyOf(id)));
+      else p.style.removeProperty('--c');
     });
+    ui.handles.forEach((h, k) => {
+      h.style.display = handles ? '' : 'none';
+      if (!handles) return;
+      h.setAttribute('x', (handles[k][0] - 4.5).toFixed(1));
+      h.setAttribute('y', (handles[k][1] - 4.5).toFixed(1));
+    });
+    ui.band.style.display = box ? '' : 'none';
+    if (box) {
+      ui.band.setAttribute('x', Math.min(box[0], box[2]).toFixed(1));
+      ui.band.setAttribute('y', Math.min(box[1], box[3]).toFixed(1));
+      ui.band.setAttribute('width', Math.abs(box[2] - box[0]).toFixed(1));
+      ui.band.setAttribute('height', Math.abs(box[3] - box[1]).toFixed(1));
+    }
   }
 
   // ---- the top-down map -----------------------------------------------------
@@ -631,7 +945,9 @@
   function mapFor(id) {
     const box = el('div', 'map');
     const c = el('canvas');
-    c.title = 'From above: X across, further away up. Drag the bold line to move this object, its end to turn it.';
+    const multi = id === 'sel';
+    c.title = multi ? 'From above: X across, further away up. Drag a bold line to move the selection, an end to turn it about its centre.'
+      : 'From above: X across, further away up. Drag the bold line to move this object, its end to turn it.';
     const flat = el('div', 'mapflat hint');
     box.append(c, flat);
     const m = { canvas: c, view: null, id, drag: null, key: '', flat, flatText: null };
@@ -641,17 +957,33 @@
       return [e.clientX - r.left, e.clientY - r.top];
     };
     c.addEventListener('pointerdown', (e) => {
-      if (e.button || !m.view || !P.specs[id + '.x'] || !is3d(id)) return;
+      if (e.button || !m.view) return;
+      const mine = mineOf(m).filter((x) => real(x));
+      if (!mine.length) return;
       const [px, py] = at(e);
-      const seg = segment(id);
       const W2 = m.view;
-      const a = W2.to(seg.a), b = W2.to(seg.b), mid = W2.to(seg.c);
-      const nearEnd = Math.min(Math.hypot(px - a[0], py - a[1]), Math.hypot(px - b[0], py - b[1])) < 9;
-      const dLine = distSeg([px, py], a, b);
-      if (!nearEnd && dLine > 10) return;
+      let nearEnd = false, onLine = false;
+      for (const o of mine) {
+        const seg = segment(o);
+        const a = W2.to(seg.a), b = W2.to(seg.b);
+        if (Math.min(Math.hypot(px - a[0], py - a[1]), Math.hypot(px - b[0], py - b[1])) < 9) nearEnd = true;
+        else if (distSeg([px, py], a, b) <= 10) onLine = true;
+      }
+      if (!nearEnd && !onLine) return;
       e.preventDefault();
       try { c.setPointerCapture(e.pointerId); } catch (err) { /* synthetic event */ }
-      m.drag = nearEnd ? { mode: 'turn', mid } : { mode: 'move', p0: [px, py], x0: v(id + '.x'), z0: v(id + '.z') };
+      const list = multi ? MV.layers.movers() : [id];
+      if (!multi && !general(list)) {
+        const seg = segment(id);
+        m.drag = nearEnd ? { mode: 'turn', mid: W2.to(seg.c) } : { mode: 'move', p0: [px, py], x0: v(id + '.x'), z0: v(id + '.z') };
+        return;
+      }
+      // The selection, or an object inside a group: moved in the space, through its groups.
+      const items = moverState(list).filter((it) => it.real);
+      let cx = 0, cz = 0;
+      for (const it of items) { cx += it.T.t[0]; cz += it.T.t[2]; }
+      const mid = W2.to([cx / Math.max(1, items.length), cz / Math.max(1, items.length)]);
+      m.drag = { mode: nearEnd ? 'turnall' : 'moveall', items, p0: [px, py], mid, a0: Math.atan2(py - mid[1], px - mid[0]) };
     });
     c.addEventListener('pointermove', (e) => {
       if (!m.drag) return;
@@ -664,7 +996,7 @@
         if (snap) { x = snapTo(x, SNAP); z = snapTo(z, SNAP); }
         setv(id + '.x', x);
         setv(id + '.z', z);
-      } else {
+      } else if (m.drag.mode === 'turn') {
         const mid = m.view.to([v(id + '.x'), v(id + '.z')]);
         // The object's X axis seen from above is (cos ry, -sin ry) in X, Z, and the
         // map draws Z downwards, so the pointer's angle on the map is -ry.
@@ -674,12 +1006,30 @@
         if (Math.abs(wrap(ry + 180 - cur)) < Math.abs(wrap(ry - cur))) ry = wrap(ry + 180);
         if (snap) ry = snapTo(ry, SNAP_DEG);
         setv(id + '.ry', wrap(ry));
+      } else if (m.drag.mode === 'moveall') {
+        const k = 1 / m.view.s;
+        let dx = (px - m.drag.p0[0]) * k, dz = (py - m.drag.p0[1]) * k;
+        if (snap) { dx = snapTo(dx, SNAP); dz = snapTo(dz, SNAP); }
+        for (const it of m.drag.items) shift(it, [dx, 0, dz]);
+      } else {
+        let d = -(Math.atan2(py - m.drag.mid[1], px - m.drag.mid[0]) - m.drag.a0) / S.RAD;
+        if (snap) d = snapTo(d, SNAP_DEG);
+        turnAbout(m.drag.items, S.rot3(d * S.RAD, 0, 0));
       }
     });
     const end = () => { m.drag = null; m.view = null; m.key = ''; };
     c.addEventListener('pointerup', end);
     c.addEventListener('pointercancel', end);
     return box;
+  }
+
+  // The objects a map draws bold: its card's object, or for the Selection card
+  // every object in the selection.
+  function mineOf(m) {
+    if (m.id !== 'sel') return [m.id];
+    const out = [];
+    for (const id of MV.layers.selection()) out.push(...MV.layers.objectsOf(id));
+    return out;
   }
 
   function distSeg(p, a, b) {
@@ -692,17 +1042,17 @@
   // An object's line on the map, in world X and Z: centre c, ends a and b.
   function segment(id) {
     const ext = fx.extent(id);
-    const hw = (ext ? ext.hw : 16 / 9) * v(id + '.scale');
-    const ry = v(id + '.ry') * S.RAD;
-    const x = v(id + '.x'), z = v(id + '.z');
-    // The object's own X axis seen from above: (cos ry, -sin ry) in X, Z.
-    const ax = [Math.cos(ry), -Math.sin(ry)];
-    return { c: [x, z], a: [x - ax[0] * hw, z - ax[1] * hw], b: [x + ax[0] * hw, z + ax[1] * hw] };
+    const o = objState(id);
+    const hw = (ext ? ext.hw : 16 / 9) * o.scale;
+    // The object's own X axis seen from above.
+    const ax = S.axes(o).x;
+    const x = o.x, z = o.z;
+    return { c: [x, z], a: [x - ax[0] * hw, z - ax[2] * hw], b: [x + ax[0] * hw, z + ax[2] * hw] };
   }
 
   function paintMaps() {
     for (const m of maps.values()) {
-      if (!P.specs[m.id + '.x']) { maps.delete(m.id); continue; }
+      if (m.id !== 'sel' && !P.specs[m.id + '.x']) { maps.delete(m.id); continue; }
       if (!m.canvas.offsetParent) continue; // not on screen
       paintMap(m);
     }
@@ -714,9 +1064,11 @@
     const h = c.clientHeight;
     if (!w || !h) return;
     // 3D layers only: a 2D layer is flat on the picture, listed under the map.
-    const all = MV.clips.objectIds().filter((id) => id === m.id || MV.clips.visible(id));
-    const ids = all.filter(is3d);
-    const flatText = all.filter((id) => !is3d(id)).map((id) => (id === m.id ? 'this one' : String(MV.clips.padOf(id) + 1))).join(', ');
+    const mine = new Set(mineOf(m));
+    const all = MV.clips.objectIds().filter((id) => mine.has(id) || MV.clips.visible(id));
+    const R = res();
+    const ids = all.filter((id) => real(id, R));
+    const flatText = all.filter((id) => !real(id, R)).map((id) => (id === m.id ? 'this one' : String(MV.clips.padOf(id) + 1))).join(', ');
     if (flatText !== m.flatText) {
       m.flatText = flatText;
       m.flat.textContent = flatText ? 'Flat (2D, not on the map): ' + flatText : '';
@@ -777,15 +1129,15 @@
     g.stroke();
     for (const x of segs) {
       const a = V.to(x.s.a), b = V.to(x.s.b);
-      const mine = x.id === m.id;
-      g.strokeStyle = MV.colours.css(MV.colours.keyOf(x.id), mine ? 1 : 0.6);
-      g.globalAlpha = mine ? 1 : 0.7;
-      g.lineWidth = mine ? 3 : 1.5;
+      const bold = mine.has(x.id);
+      g.strokeStyle = MV.colours.css(MV.colours.keyOf(x.id), bold ? 1 : 0.6);
+      g.globalAlpha = bold ? 1 : 0.7;
+      g.lineWidth = bold ? 3 : 1.5;
       g.beginPath();
       g.moveTo(a[0], a[1]);
       g.lineTo(b[0], b[1]);
       g.stroke();
-      if (mine) {
+      if (bold) {
         g.fillStyle = g.strokeStyle;
         for (const p of [a, b]) g.fillRect(p[0] - 3, p[1] - 3, 6, 6);
       }
@@ -830,6 +1182,9 @@
     hit: (nx, ny) => { const h = pick(nx, ny); return h ? { id: h.id, u: h.u, v: h.v } : null; },
     screenOf,
     corners,
+    // For tests: the box round these layers on the canvas [x0, y0, x1, y1] (px), and its centre in client px.
+    box: (list) => boxOf(list),
+    centre: (list) => { const c = sharedCentre(list); return c ? { x: c.px[0], y: c.px[1] } : null; },
     // For tests: where world point (x, z) is on an object's map, in client px (null before it is drawn).
     mapAt(id, x, z) {
       const m = maps.get(id);

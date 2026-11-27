@@ -927,6 +927,11 @@ body.mode-perform.sized-arr #arrange { height: var(--arr-h); }
 #stage .overlay.on { display: block; }
 #stage .overlay .outline { fill: none; stroke: var(--c, #fff); stroke-width: 1.5; vector-effect: non-scaling-stroke; filter: drop-shadow(0 0 1px #000); }
 #stage .overlay .handle { fill: #000; stroke: var(--c, #fff); stroke-width: 1.5; pointer-events: all; cursor: nwse-resize; }
+/* Several selected (or a group): each one's outline, a group's objects faint, and
+   a dashed box round them all with the handles; the rubber band of a Shift-drag. */
+#stage .overlay .outline.member { stroke-width: 1; opacity: .45; }
+#stage .overlay .outline.shared { stroke: #fff; stroke-dasharray: 5 4; stroke-width: 1; }
+#stage .overlay .band { fill: #ffffff14; stroke: #fff; stroke-dasharray: 3 3; stroke-width: 1; vector-effect: non-scaling-stroke; }
 #stage { touch-action: none; }
 /* Front / Top / Side / Reset in the picture's top right corner. */
 #stage .viewbtns { position: absolute; top: 6px; right: 6px; opacity: .35; transition: opacity .15s; }
@@ -999,6 +1004,11 @@ body.mode-perform.sized-arr #arrange { height: var(--arr-h); }
 .lrow select { padding: 0 2px; font-size: var(--fs-s); width: 100%; min-width: 0; }
 .lrow .lop { width: 100%; min-width: 0; margin: 0; height: 14px; }
 .lrow .learn { min-width: 10px; height: 10px; }
+/* A group: a folder row (▾ / ▸ folds it), its members indented under it. */
+.lrow.lgroup { background: var(--field); }
+.lrow.lgroup .lchip { background: none; border: 1px solid var(--dim); }
+.lrow.lgroup .lname { font-weight: 600; }
+.lrow .lfold { color: var(--dim); }
 body:not(.mapping) .lrow { grid-template-columns: 10px 8px minmax(60px, 1fr) auto 112px minmax(50px, 110px) auto auto auto; }
 @container (max-width: 460px) {
   .lrow { grid-template-columns: 10px 8px minmax(40px, 1fr) auto 70px 50px auto auto auto auto; gap: 4px; }
@@ -1019,6 +1029,19 @@ body:not(.mapping) .lrow { grid-template-columns: 10px 8px minmax(60px, 1fr) aut
 .d3row { display: flex; align-items: center; gap: var(--s2); margin: var(--s1) 0; }
 .d3row .btn.on { border-color: var(--c, var(--accent2)); background: var(--c, var(--accent2)); color: #000; }
 .d3row .hint { margin: 0; font-size: var(--fs-s); }
+/* A group's note (pass-through or flattened) and the Selection tab's settings
+   where the layers differ ("—"). */
+.gnote { margin: 0 0 var(--s1); font-size: var(--fs-s); }
+.gnote.on { color: var(--accent2); }
+.selnames { margin: 0 0 var(--s1); font-size: var(--fs-s); }
+.mrow { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "label value" "slider slider"; align-items: center; column-gap: var(--s2); margin-bottom: var(--s2); }
+.mrow label { grid-area: label; color: var(--dim); font-size: var(--fs-s); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mrow output { grid-area: value; font-size: var(--fs-s); font-variant-numeric: tabular-nums; }
+.mrow input[type=range] { grid-area: slider; width: 100%; margin: 2px 0 0; }
+.mrow.mixed output { color: var(--faint); }
+.mrow.mixed input[type=range] { opacity: .5; }
+.btn.mixed { border-style: dashed; border-color: var(--c, var(--accent2)); }
+.selcard .fxhead { cursor: default; }
 .fxcard:not(.flat) .d3row .hint { display: none; }
 .fxcard.flat .row.d3only { opacity: .35; pointer-events: none; }
 .mapflat { margin: var(--s1) 0 0; font-size: var(--fs-xs); }
