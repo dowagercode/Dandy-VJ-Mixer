@@ -1,0 +1,37 @@
+{
+  "format": 1,
+  "id": "dot_screen",
+  "name": "Dot screen",
+  "version": "1.0.0",
+  "author": "Music Video Engine examples",
+  "kind": "effect",
+  "about": "Prints the picture through the card's dither pattern in big cells: two passes and a pattern input.",
+  "license": "CC0",
+  "pattern": true,
+  "params": [
+    { "id": "cell", "label": "Cell size", "min": 1, "max": 24, "def": 6, "integer": true, "unit": "{int} px" },
+    { "id": "amount", "label": "Amount", "min": 0, "max": 1, "def": 1, "unit": "{pct}" },
+    { "id": "colour", "label": "Keep colour", "type": "switch", "def": 1 }
+  ],
+  "main": ["cell", "amount"],
+  "passes": [
+    [
+      "// Pass 1: brightness only.",
+      "vec4 effect(vec2 uv) {",
+      "  vec4 c = texture(uSrc, uv);",
+      "  return vec4(vec3(luma(c.rgb)), c.a);",
+      "}"
+    ],
+    [
+      "// Pass 2: uSrc is pass 1's brightness, uInput the picture the effect was given.",
+      "vec4 effect(vec2 uv) {",
+      "  vec2 cell = floor(uv * uResolution / p_cell);",
+      "  float l = texture(uSrc, (cell + 0.5) * p_cell / uResolution).r;",
+      "  float on = patternLit(l, cell);",
+      "  vec4 orig = texture(uInput, uv);",
+      "  vec3 ink = p_colour > 0.5 ? orig.rgb / max(l, 0.05) : vec3(1.0);",
+      "  return vec4(mix(orig.rgb, clamp(ink, 0.0, 1.0) * on, p_amount), orig.a);",
+      "}"
+    ]
+  ]
+}

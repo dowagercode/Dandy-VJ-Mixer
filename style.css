@@ -691,6 +691,14 @@ body.mapping::after {
 .patitem .dname { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #patList { margin-top: var(--s2); }
 #patList > .hint { margin: 0; }
+/* Plugins (Setup): the list, a plugin's compile error, its page-wide settings. */
+#plugList { margin-top: var(--s2); }
+.plugitem.bad .dname { color: #e66; }
+.plugerr { white-space: pre-wrap; font-family: ui-monospace, Menlo, monospace; font-size: var(--fs-s); margin: var(--s1) 0; color: #e66; }
+#plugNote { white-space: pre-line; }
+.fxcard.missing .fxhead b { color: var(--dim); font-style: italic; }
+.fxcard.missing > .hint { margin: var(--s1) 0 0; }
+.sbtns select.genpick { max-width: 9em; }
 
 /* ---- command palette ---- */
 

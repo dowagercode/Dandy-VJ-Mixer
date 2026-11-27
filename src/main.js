@@ -388,6 +388,7 @@
   // and remove (shown on hover and when open), then its sliders (and for Dither the
   // pattern menu).
   function effectCard(t, inst) {
+    if (inst.missing) return missingCard(t, inst);
     const T = TYPES[inst.type];
     const card = el('div', 'fxcard fx');
     card.dataset.uid = inst.uid;
@@ -459,6 +460,31 @@
     return card;
   }
 
+  // A plugin effect that is not loaded (plugins.js): a card that says so, holds
+  // the effect's place in the chain and keeps its settings (and its lanes and
+  // mappings, which wait) until the plugin is loaded again. × removes it.
+  function missingCard(t, inst) {
+    const card = el('div', 'fxcard fx missing');
+    card.dataset.uid = inst.uid;
+    const head = el('div', 'fxhead');
+    const name = el('b', '', inst.name);
+    name.title = 'A plugin effect that is not loaded';
+    inst.onEl = el('button', 'btn sm', 'On');
+    inst.onEl.disabled = true;
+    inst.sumEl = el('span', 'fxsum', 'not loaded');
+    inst.mainIds = [];
+    const del = el('button', 'btn sm mv', '×');
+    del.title = 'Remove this effect (its settings go; its lanes and MIDI mappings wait for an effect like it)';
+    del.addEventListener('click', () => FX.remove(t.key, inst.uid));
+    head.append(name, inst.onEl, inst.sumEl, del);
+    head.addEventListener('click', (e) => { if (!e.target.closest('button')) selectCard(t.key, inst.uid); });
+    const n = Object.keys(inst.held || {}).length;
+    card.append(head, el('p', 'hint', 'The plugin ' + inst.ref + ' is not loaded. Load it (Setup, Plugins, or drop its .mvplug.json on the page) and this effect comes back with its ' +
+      n + (n === 1 ? ' setting' : ' settings') + ', lanes and mappings.'));
+    inst.card = card;
+    return card;
+  }
+
   // The Clip and Output cards fold like effect cards, opened by a click on the head.
   function plainCard(t, uid, title, ids, main) {
     const card = el('div', 'fxcard');
@@ -516,6 +542,24 @@
 
   // A chain changed (src/effects.js): cards, patterns, lanes and dots follow.
   function chainChanged(key, what) {
+    if (what.replaced) {
+      // A plugin came, changed or went (plugins.js): the card is made again.
+      const inst = what.replaced;
+      const open = inst.card && inst.card.classList.contains('open');
+      if (inst.card) inst.card.remove();
+      inst.card = null;
+      inst.entry = null;
+      fx.forget(inst.key);
+      const t0 = targetOf(key);
+      if (t0 && t0.group) {
+        placeCards(t0);
+        if (open) unfold(key, inst.uid);
+      }
+      if (!inst.missing && TYPES[inst.type].pattern && inst.patEl) {
+        fillPatternMenu(inst);
+        setPattern(inst, P.opt(inst.ids.pat, MV.dither.fallback));
+      }
+    }
     if (what.removed) {
       if (what.removed.card) what.removed.card.remove();
       fx.forget(what.removed.key);
@@ -604,6 +648,75 @@
     });
   }
 
+  // ---- plugins (plugins.js) ---------------------------------------------------
+
+  // Setup's Plugins box: each plugin (name, kind, version, author, ×), its error
+  // if it has one, the page-wide settings of blend and frame plugins, and the
+  // plugins the chains, pads and layers ask for that are not loaded.
+  function listPlugins() {
+    const box = $('plugList');
+    if (!box) return;
+    box.textContent = '';
+    const all = MV.plugins.list();
+    for (const pl of all) {
+      const row = el('div', 'patitem plugitem' + (pl.error ? ' bad' : ''));
+      row.dataset.plugin = pl.id;
+      const name = el('span', 'dname', pl.name);
+      name.title = (pl.about || pl.name) + ' (' + pl.ref + ')';
+      row.append(name, el('span', 'hint', pl.kind + ' · ' + pl.version + (pl.author ? ' · ' + pl.author : '') + (pl.builtin ? ' · built in' : '')));
+      if (!pl.builtin) {
+        const del = el('button', 'btn sm mv', '×');
+        del.title = 'Remove this plugin. Effects using it keep their place and settings until it is loaded again; layers using its blend draw as Normal, frames use their built-in style.';
+        del.addEventListener('click', () => MV.plugins.remove(pl.id));
+        row.append(del);
+      }
+      box.append(row);
+      if (pl.error) box.append(el('pre', 'hint plugerr', pl.error));
+      if (pl.kind === 'blend' || pl.kind === 'frame') for (const s of pl.params) box.append(P.row(MV.plugins.globalId(pl, s)));
+    }
+    const missing = missingPlugins();
+    if (missing.length) box.append(el('p', 'hint plugmissing', 'Asked for but not loaded: ' + missing.join(', ') + '.'));
+  }
+  // What the page asks for that is not loaded: plugin effects in chains,
+  // generators on pads, blend and frame plugins on objects and groups.
+  function missingPlugins() {
+    const out = new Set();
+    for (const r of FX.pluginsUsed()) if (!MV.plugins.get(r.split('@')[0])) out.add(r);
+    for (const p of MV.clips.pads) if (p && MV.clips.isGenerator(p.clip) && !MV.plugins.get(p.clip.slice(4))) out.add(p.clip.slice(4));
+    for (const id of MV.clips.objectIds().concat(MV.groups.ids())) {
+      const b = P.opt(id + '.blend', 0);
+      if (typeof b === 'string' && !MV.plugins.get(b.slice(7))) out.add(b.slice(7));
+      const f = P.opt(id + '.frame.plugin', null);
+      if (f && !MV.plugins.get(f)) out.add(f);
+    }
+    return Array.from(out).sort();
+  }
+  function plugNote(text) { const n = $('plugNote'); if (n) n.textContent = text; }
+
+  // Plugin files (Load…, or dropped on the page): each loaded, or its error said.
+  function loadPluginFiles(files) {
+    return MV.plugins.loadFiles(files).then((results) => {
+      const lines = results.map((r) => r.error ? r.name + ': ' + r.error
+        : r.plugin.name + ' ' + r.plugin.version + ' loaded (' + r.plugin.kind + ')' + (r.plugin.kind === 'generator' ? ': put it on a pad with the pad card\'s ◇ Generator menu' : ''));
+      plugNote(lines.join('\n'));
+      return results;
+    });
+  }
+
+  // Plugins came, changed or went: every menu that lists them follows.
+  function pluginsChanged() {
+    for (const t of TARGETS) {
+      if (t.addMenu) fillAddMenu(t.addMenu);
+      if (t.obj) { fillFrameStyles(t); paintGenCard(t.key); }
+    }
+    for (const b of BANDS) if (b.pick) { fillBandMenu(b.pick); b.pick.value = b.to; }
+    paintAims();
+    markDriven();
+    listPlugins();
+    midiHost.onMaps();
+    MV.arr.refresh();
+  }
+
   // Audio bands. Setup has each band's setting menu and level meter; Perform has
   // the amounts under the pad grid, each with a small meter and its aim.
   function buildBands() {
@@ -613,12 +726,8 @@
       const pick = el('select');
       pick.id = b.target;
       pick.title = 'The setting ' + b.name.toLowerCase() + ' pushes, on every effect of that kind';
-      for (const type of ['feedback'].concat(FX.MENU.filter((x) => x !== 'feedback'))) {
-        const g = document.createElement('optgroup');
-        g.label = TYPES[type].name;
-        for (const p of TYPES[type].params) g.append(new Option(p.label, type === 'feedback' ? p.id : type + '.' + p.id));
-        pick.append(g);
-      }
+      b.pick = pick;
+      fillBandMenu(pick);
       const saved = P.opt(b.target, b.defTarget);
       if (validAim(saved)) b.to = saved;
       pick.value = b.to;
@@ -649,11 +758,23 @@
     paintAims();
   }
 
+  // A band's menu: every setting of every effect type (plugin effects too).
+  function fillBandMenu(pick) {
+    pick.textContent = '';
+    for (const type of ['feedback'].concat(FX.MENU.filter((x) => x !== 'feedback'))) {
+      const g = document.createElement('optgroup');
+      g.label = TYPES[type].name;
+      for (const p of TYPES[type].params) g.append(new Option(p.label, type === 'feedback' ? p.id : type + '.' + p.id));
+      pick.append(g);
+    }
+  }
+
   function paintAims() {
     for (const b of BANDS) {
       const a = aim(b.to);
-      const p = TYPES[a.type].params.find((x) => x.id === a.param);
-      b.aimEl.textContent = '→ ' + TYPES[a.type].name + ' ' + (p ? p.label : a.param);
+      const T = TYPES[a.type];
+      const p = T ? T.params.find((x) => x.id === a.param) : null;
+      b.aimEl.textContent = '→ ' + (T ? T.name : a.type) + ' ' + (p ? p.label : a.param);
     }
   }
 
@@ -677,13 +798,28 @@
     return group;
   }
 
+  // The Add effect menu: the built-in effects (and built-in plugins) in their
+  // order, then the plugins loaded, under "Plugins".
+  const isUserPlugin = (type) => !!TYPES[type].plugin && !(MV.plugins.get(type) || {}).builtin;
+  function fillAddMenu(menu) {
+    menu.textContent = '';
+    menu.add(new Option('+ Add effect', ''));
+    for (const type of FX.MENU) if (!isUserPlugin(type)) menu.add(new Option(TYPES[type].name, type));
+    const mine = FX.MENU.filter(isUserPlugin);
+    if (!mine.length) return;
+    const g = document.createElement('optgroup');
+    g.label = 'Plugins';
+    for (const type of mine) g.append(new Option(TYPES[type].name, type));
+    menu.append(g);
+  }
+
   function addMenu(t) {
     const add = (t.addEl = el('div', 'addfx'));
     const menu = el('select');
     menu.setAttribute('aria-label', 'Add an effect to ' + where(t.key));
     menu.title = 'Add an effect at the end of the chain. The same effect can be added more than once.';
-    menu.add(new Option('+ Add effect', ''));
-    for (const type of FX.MENU) menu.add(new Option(TYPES[type].name, type));
+    t.addMenu = menu;
+    fillAddMenu(menu);
     menu.addEventListener('change', () => {
       const type = menu.value;
       menu.value = '';
@@ -801,8 +937,8 @@
     bl.htmlFor = blend.id;
     blend.title = 'How this object is laid over what is under it';
     MV.clips.fillBlends(blend);
-    blend.value = P.opt(id + '.blend', 0);
-    blend.addEventListener('change', () => P.setOpt(id + '.blend', parseInt(blend.value, 10)));
+    MV.clips.setBlendMenu(blend, P.opt(id + '.blend', 0));
+    blend.addEventListener('change', () => P.setOpt(id + '.blend', MV.clips.readBlend(blend.value)));
     brow.append(bl, blend);
     top.append(brow, P.row(id + '.opacity'), keyBlock(t, id));
     t.group.append(top);
@@ -847,6 +983,15 @@
     pick.addEventListener('change', () => setFramePattern(t, pick.value));
     prow.append(pick);
     fr.insertBefore(prow, fr.children[1]);
+    // A frame plugin's style instead of the built-in ones (opt '<id>.frame.plugin').
+    const srow = (t.fstyleRow = el('div', 'patrow'));
+    const fsel = (t.fstyleEl = el('select'));
+    fsel.setAttribute('aria-label', 'Frame plugin for ' + where(id));
+    fsel.title = 'A frame style from a plugin. While one is chosen the Style slider waits; choose "Built-in style" to use it again.';
+    fsel.addEventListener('change', () => { if (fsel.value) P.setOpt(id + '.frame.plugin', fsel.value); else P.dropOpt(id + '.frame.plugin'); });
+    srow.append(fsel);
+    fr.insertBefore(srow, fr.children[2]);
+    fillFrameStyles(t);
 
     const look = plainCard(t, 'look', 'Look', ids(LOOK_ROWS), ids(LOOK_MAIN));
 
@@ -854,7 +999,46 @@
     addMenu(t);
     placeCards(t);
     fillFramePattern(t);
+    paintGenCard(id);
     unfold(t.key, P.opt('ui.open.' + t.key, 'transform'));
+    markDriven();
+  }
+
+  // The frame plugin menu: "Built-in style", then each frame plugin (and the one
+  // chosen, if its plugin is not loaded). Hidden while there is none to choose.
+  function fillFrameStyles(t) {
+    const sel = t.fstyleEl;
+    if (!sel) return;
+    const list = MV.plugins.list('frame');
+    const cur = P.opt(t.key + '.frame.plugin', null);
+    sel.textContent = '';
+    sel.append(new Option('Built-in style', ''));
+    for (const pl of list) sel.append(new Option('Plugin: ' + pl.name, pl.id));
+    if (cur && !list.some((pl) => pl.id === cur)) sel.append(new Option(cur + ' (not loaded)', cur));
+    sel.value = cur || '';
+    t.fstyleRow.hidden = !list.length && !cur;
+  }
+
+  // An object's generator settings (when its pad holds a generator plugin): a
+  // card of their own, made again when they change.
+  function paintGenCard(id) {
+    const t = targetOf(id);
+    if (!t || !t.group) return;
+    if (t.genCard) {
+      t.genCard.remove();
+      t.plain = (t.plain || []).filter((x) => x.card !== t.genCard);
+      t.genCard = null;
+    }
+    const ids = MV.clips.genParams(id);
+    const clip = MV.clips.clipOf(id);
+    if (!ids.length && !MV.clips.isGenerator(clip)) return;
+    const name = MV.clips.clipLabel(clip).replace(/^◇ /, '');
+    const pl = MV.plugins.get(clip.slice(4));
+    const main = pl ? pl.main.map((k) => id + '.gen.' + k) : ids.slice(0, 3);
+    const card = (t.genCard = plainCard(t, 'gen', 'Generator: ' + name, ids, main));
+    if (!ids.length) card.append(el('p', 'hint', 'This generator has no settings.'));
+    t.group.insertBefore(card, t.xfCard);
+    unfold(t.key, openCard[t.key]);
     markDriven();
   }
 
@@ -906,8 +1090,8 @@
     bl.htmlFor = blend.id;
     blend.title = 'How this group is laid over what is under it. Any blend but Normal draws the group as one picture.';
     MV.clips.fillBlends(blend);
-    blend.value = P.opt(id + '.blend', 0);
-    blend.addEventListener('change', () => P.setOpt(id + '.blend', parseInt(blend.value, 10)));
+    MV.clips.setBlendMenu(blend, P.opt(id + '.blend', 0));
+    blend.addEventListener('change', () => P.setOpt(id + '.blend', MV.clips.readBlend(blend.value)));
     brow.append(bl, blend);
     top.append(t.flatNote, brow, P.row(id + '.opacity'));
     t.group.append(top);
@@ -992,7 +1176,7 @@
     s.addEventListener('change', () => {
       if (s.value === '') return;
       for (const id of selIds(objectsOnly)) {
-        if (k === 'blend') P.setOpt(id + '.blend', parseInt(s.value, 10));
+        if (k === 'blend') P.setOpt(id + '.blend', MV.clips.readBlend(s.value));
         else if (P.specs[id + '.' + k]) P.set(id + '.' + k, parseFloat(s.value));
       }
     });
@@ -1227,7 +1411,7 @@
         t.showEl.classList.toggle('on', shown);
         if (t.showEl.textContent !== (shown ? 'Hide' : 'Show')) t.showEl.textContent = shown ? 'Hide' : 'Show';
         const b = String(P.opt(t.key + '.blend', 0));
-        if (t.blendEl.value !== b) t.blendEl.value = b;
+        if (t.blendEl.value !== b) MV.clips.setBlendMenu(t.blendEl, b);
         const keyed = b === String(MV.clips.chromaKey);
         if (t.keyEl.hidden === keyed) t.keyEl.hidden = !keyed;
         if (keyed) paintKey(t);
@@ -1238,7 +1422,7 @@
       }
       if (t.grp && t.key === selected) {
         const b = String(P.opt(t.key + '.blend', 0));
-        if (t.blendEl.value !== b) t.blendEl.value = b;
+        if (t.blendEl.value !== b) MV.clips.setBlendMenu(t.blendEl, b);
         const on3 = MV.layers.is3d(t.key);
         t.d3El.classList.toggle('on', on3);
         t.xfCard.classList.toggle('flat', !on3);
@@ -1301,12 +1485,15 @@
   function takeFiles(files, at) {
     const videos = [];
     const images = [];
+    const plugs = [];
     for (const file of files) {
-      if (isAudio(file)) loadSong(file);
+      if (MV.plugins.isPluginFile(file)) plugs.push(file);
+      else if (isAudio(file)) loadSong(file);
       else if (isVideo(file)) videos.push(file);
       else if (isImage(file)) images.push(file);
     }
     if (images.length) loadPatterns(images);
+    if (plugs.length) loadPluginFiles(plugs);
     if (videos.length) {
       MV.clips.addFiles(videos, at);
       $('stage').classList.add('loaded');
@@ -1661,6 +1848,11 @@
     push({ label: 'Save arrangement', kind: 'action', run: () => MV.arr.saveFile() });
     push({ label: 'Open arrangement…', kind: 'action', run: () => MV.arr.openFile() });
     push({ label: 'Reset this tab', kind: 'action', run: () => $('reset').click() });
+    push({ label: 'Reload plugins', kind: 'action', run: reloadPlugins });
+    push({ label: 'Load plugin…', kind: 'action', run: () => $('plugFile').click() });
+    for (const pl of MV.plugins.list('generator')) {
+      push({ label: 'Add generator: ' + pl.name + ' to pad ' + (MV.clips.selectedPad + 1), kind: 'action', run: () => MV.clips.addGenerator(pl.id, MV.clips.selectedPad) });
+    }
     [['stage', 'Stage', '1'], ['perform', 'Perform', '2'], ['arrange', 'Arrange', '3'], ['setup', 'Setup', '4']]
       .forEach(([m, name, k]) => push({ label: 'Mode: ' + name, kind: 'action', keys: k, run: () => setMode(m) }));
     const tab = targetOf(selected);
@@ -1686,6 +1878,12 @@
     }
     return out;
   }
+  function reloadPlugins() {
+    const errs = MV.plugins.reload();
+    plugNote(errs.length ? errs.join('\n') : 'Plugins reloaded: ' + MV.plugins.list().length + '.');
+    return errs;
+  }
+
   function sentence(t) { return t.charAt(0).toUpperCase() + t.slice(1); }
 
   // A control's value as the palette shows it: a slider's text, a switch on / off.
@@ -1810,6 +2008,8 @@
       state.order = MV.layers.order();
       state.beat = MV.tempo.beat();
       state.bps = MV.tempo.bpm / 60;
+      state.bpb = MV.tempo.bar; // beats in a bar, and the audio bands, for plugins' uBar and uBass/uMid/uHigh
+      state.bands = lv;
       // Effects that move by themselves (Wave, Strobe, VHS) run on song time while
       // the transport plays, so a recorded video shows them where the song is.
       const time = MV.audio.playing ? MV.audio.time : steps * STEP;
@@ -1849,6 +2049,7 @@
       $('error').hidden = false;
       return;
     }
+    MV.plugins.attach(fx); // plugins compile now that there is a GL context (plugins.js)
     FX.init(); // the effect chains and their sliders, before anything shows them
     MV.tempo.init({ box: $('tempo'), setup: $('tempoSetup') });
     MV.link.init({ light: $('liveLight'), box: $('linkSetup') });
@@ -1904,6 +2105,14 @@
     $('patLoad').addEventListener('click', () => $('patFile').click());
     $('songFile').addEventListener('change', (e) => { takeFiles(Array.from(e.target.files)); e.target.value = ''; });
     $('patFile').addEventListener('change', (e) => { loadPatterns(Array.from(e.target.files)); e.target.value = ''; });
+    $('plugLoad').addEventListener('click', () => $('plugFile').click());
+    $('plugFile').addEventListener('change', (e) => { loadPluginFiles(Array.from(e.target.files)); e.target.value = ''; });
+    $('plugReload').addEventListener('click', () => reloadPlugins());
+    MV.plugins.onChange(pluginsChanged);
+    MV.clips.onGenParams = (id) => paintGenCard(id);
+    listPlugins();
+    const bad = MV.plugins.restoreErrors.concat(MV.plugins.list().filter((p) => p.error).map((p) => p.name + ': ' + p.error));
+    if (bad.length) plugNote(bad.join('\n'));
 
     const stage = $('stage');
     // Files dropped on the page. Effect cards being dragged to a
@@ -1999,7 +2208,7 @@
     });
 
     MV.mixer = {
-      fx, values, setValue: P.set, togglePlay, takeFiles, setMode, togglePane, select, fillPatterns, selectCard, setMapMode, reveal,
+      fx, values, setValue: P.set, togglePlay, takeFiles, setMode, togglePane, select, fillPatterns, selectCard, setMapMode, reveal, reloadPlugins,
       openCard: (key, which) => unfold(key || selected, which),
       get selectedCard() { return selCard; },
       get steps() { return steps; },

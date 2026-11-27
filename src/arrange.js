@@ -137,7 +137,8 @@
   const steps = () => MV.clips.blends.length - 1;
   function toNorm(id, v) {
     const k = kind(id);
-    return k === 'slider' ? P.norm(id, v) : k === 'toggle' ? (v ? 1 : 0) : v / steps();
+    // A blend plugin ('plugin:<id>') draws at the top of a Blend lane.
+    return k === 'slider' ? P.norm(id, v) : k === 'toggle' ? (v ? 1 : 0) : typeof v === 'string' ? 1 : v / steps();
   }
   function fromNorm(id, n) {
     const k = kind(id);
@@ -663,8 +664,9 @@
       const g = th.getContext('2d');
       g.fillStyle = 'hsl(' + hue(e.name) + ' 55% 32%)';
       g.fillRect(0, 0, th.width, th.height);
-      if (!e.error) grabThumb(e, (c) => g.drawImage(c, 0, 0, th.width, th.height));
-      chip.append(th, el('span', 'aname', e.name));
+      if (e.gen) { if (e.swatch) g.drawImage(e.swatch, 0, 0, th.width, th.height); }
+      else if (!e.error) grabThumb(e, (c) => g.drawImage(c, 0, 0, th.width, th.height));
+      chip.append(th, el('span', 'aname', MV.clips.clipLabel(e.name)));
       chip.addEventListener('dragstart', (ev) => {
         const data = { clip: e.name, in: 0, out: clipDur(e.name), mode: 'loop', obj: null, pad: null };
         ev.dataTransfer.setData(CLIP_TYPE, JSON.stringify(data));
@@ -850,7 +852,7 @@
     if (!saveTimer) return;
     clearTimeout(saveTimer);
     saveTimer = 0;
-    try { localStorage.setItem(LS + songKey, JSON.stringify(arr)); } catch (e) { /* private window or full */ }
+    try { localStorage.setItem(LS + songKey, JSON.stringify(Object.assign({ plugins: pluginsUsed() }, arr))); } catch (e) { /* private window or full */ }
   }
   function isEmpty(a) {
     return !a.blocks.length && !Object.values(a.lanes).some((l) => l && l.length);
@@ -888,6 +890,8 @@
 
     const ok = data && Array.isArray(data.blocks) && data.lanes && typeof data.lanes === 'object' && !Array.isArray(data.lanes);
     arr = ok ? { blocks: data.blocks, lanes: data.lanes } : { blocks: [], lanes: {} };
+    const missingPlugins = ok ? expectPlugins(data.plugins) : [];
+    if (missingPlugins.length) say('This arrangement uses plugins not loaded here: ' + missingPlugins.join(', ') + '. Their lanes wait until they are loaded (Setup, Plugins).');
     const m = migrate(arr);
     if (m.moved || m.lost || m.lanes) {
       say('Arrangement from the layer version: ' + [m.moved && m.moved + ' blocks moved onto objects', m.lost && m.lost + ' blocks with no pad left out',
@@ -1725,7 +1729,53 @@
   const FILE_TYPES = [{ description: 'Arrangement', accept: { 'application/json': ['.json'] } }];
 
   function fileText() {
-    return JSON.stringify({ version: 1, song: songFile(), blocks: arr.blocks, lanes: arr.lanes, mod: MV.mod ? MV.mod.save() : undefined }, null, 1);
+    return JSON.stringify({ version: 1, song: songFile(), plugins: pluginsUsed(), blocks: arr.blocks, lanes: arr.lanes, mod: MV.mod ? MV.mod.save() : undefined }, null, 1);
+  }
+
+  // The plugins (plugins.js) an arrangement uses, so a file says what it needs on
+  // another computer: [{ ref: 'id@major', kind, name, version }] for plugin effects
+  // with lanes or in a chain, generators in blocks or on pads, blend plugins in
+  // lanes or on layers, frame plugins on objects. Built-in plugins are left out.
+  function pluginsUsed() {
+    const out = new Map();
+    const add = (id, ref, kind) => {
+      const pl = MV.plugins.get(id);
+      if (pl && pl.builtin) return;
+      const r = pl ? pl.ref : ref || id;
+      if (!out.has(r)) out.set(r, pl ? { ref: r, kind: pl.kind, name: pl.name, version: pl.version } : { ref: r, kind: kind || null });
+    };
+    for (const id of Object.keys(arr.lanes)) {
+      const p = MV.effects.parse(id);
+      const T = p && MV.effects.TYPES[p.type];
+      if (T && T.plugin) add(p.type, T.plugin, 'effect');
+      for (const pt of arr.lanes[id] || []) if (typeof pt[1] === 'string' && pt[1].startsWith('plugin:')) add(pt[1].slice(7), null, 'blend');
+    }
+    for (const r of MV.effects.pluginsUsed()) add(r.split('@')[0], r, 'effect');
+    for (const b of arr.blocks) if (b && MV.clips.isGenerator(b.clip)) add(b.clip.slice(4), null, 'generator');
+    for (const p of MV.clips.pads) if (p && MV.clips.isGenerator(p.clip)) add(p.clip.slice(4), null, 'generator');
+    for (const id of MV.clips.objectIds().concat(MV.groups ? MV.groups.ids() : [])) {
+      const b = P.opt(id + '.blend', 0);
+      if (typeof b === 'string' && b.startsWith('plugin:')) add(b.slice(7), null, 'blend');
+      const f = P.opt(id + '.frame.plugin', null);
+      if (f) add(f, null, 'frame');
+    }
+    return Array.from(out.values()).sort((a, b) => a.ref.localeCompare(b.ref));
+  }
+
+  // An arrangement names the plugins it uses: effect types not loaded here are
+  // known as placeholders (so their lanes are kept, waiting). Returns the refs
+  // that are not loaded.
+  function expectPlugins(list) {
+    const missing = [];
+    for (const e of Array.isArray(list) ? list : []) {
+      const ref = e && typeof e === 'object' ? e.ref : e;
+      if (typeof ref !== 'string' || ref.length > 64) continue;
+      const id = ref.split('@')[0];
+      if (MV.plugins.get(id)) continue;
+      missing.push(ref);
+      if (!e.kind || e.kind === 'effect') MV.effects.expect(id, ref);
+    }
+    return missing;
   }
 
   function suggestedName() {
@@ -2037,6 +2087,7 @@
     // For tests.
     load(data) { adopt(data); save(); },
     fileText,
+    pluginsUsed,
     openText,
     // The pane's Save and Open…, for the top bar's ⋯ menu.
     saveFile: () => saveFile(false),

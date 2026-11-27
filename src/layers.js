@@ -387,7 +387,7 @@
     blend.setAttribute('aria-label', 'Blend of ' + nameOf(id));
     blend.title = grpRow ? 'How this group is laid over what is under it (any blend but Normal draws the group as one picture)' : 'How this layer is laid over what is under it';
     MV.clips.fillBlends(blend);
-    blend.addEventListener('change', () => P.setOpt(id + '.blend', parseInt(blend.value, 10)));
+    blend.addEventListener('change', () => P.setOpt(id + '.blend', MV.clips.readBlend(blend.value)));
     // While the blend is Chroma key: a button to its key's controls (Object tab).
     const keyB = el('button', 'btn sm lkey', 'Key');
     keyB.title = 'The chroma key\'s colour, eyedropper, similarity, softness and spill (Object tab)';
@@ -509,7 +509,7 @@
         if (u.name.textContent !== name) { u.name.textContent = name; u.name.title = MV.clips.objectName(id); }
       }
       const b = String(P.opt(id + '.blend', 0));
-      if (u.blend.value !== b) u.blend.value = b;
+      if (u.blend.value !== b) MV.clips.setBlendMenu(u.blend, b);
       u.keyB.hidden = grp || b !== String(MV.clips.chromaKey);
       if (document.activeElement !== u.op) {
         const nv = String(P.norm(id + '.opacity', P.values[id + '.opacity']));

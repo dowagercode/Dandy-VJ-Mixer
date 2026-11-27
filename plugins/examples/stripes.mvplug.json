@@ -1,0 +1,26 @@
+{
+  "format": 1,
+  "id": "stripes",
+  "name": "Stripes",
+  "version": "1.0.0",
+  "author": "Music Video Engine examples",
+  "kind": "frame",
+  "about": "A border of light and dark stripes along each side, marching with the beat if you like.",
+  "license": "CC0",
+  "params": [
+    { "id": "count", "label": "Stripes", "min": 2, "max": 64, "def": 12, "integer": true },
+    { "id": "march", "label": "March", "type": "switch", "def": 0 }
+  ],
+  "glsl": [
+    "// f: 0 at the clip's edge, 1 at the border's outer edge. side: which side the",
+    "// cell is on ((-1, 0) left, (1, 0) right, (0, -1) top, (0, 1) bottom). pos: where",
+    "// along the clip it is, 0..1 from the top left. Return (tone, coverage): tone 0",
+    "// is dark, 0.5 the frame's colour, 1 light; both are dithered with the pattern.",
+    "vec2 frameStyle(float f, vec2 side, vec2 pos) {",
+    "  float along = side.x != 0.0 ? pos.y : pos.x;",
+    "  if (p_march > 0.5) along += floor(uBeat) / p_count;",
+    "  float k = mod(floor(along * p_count), 2.0);",
+    "  return vec2(k > 0.5 ? 0.95 : 0.05, 1.0);",
+    "}"
+  ]
+}

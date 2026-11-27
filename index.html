@@ -177,6 +177,17 @@
       </section>
 
       <section class="sbox">
+        <h2>Plugins</h2>
+        <div class="actions">
+          <button class="btn sm" id="plugLoad" title="Load plugin files (.mvplug.json): effects, generators, blend modes and frame styles. Dropping them on the page works too.">Load…</button>
+          <button class="btn sm" id="plugReload" title="Load every plugin again (the palette's Reload plugins); settings stay">Reload</button>
+        </div>
+        <p id="plugNote" class="hint" aria-live="polite"></p>
+        <div id="plugList"></div>
+        <p class="hint">A plugin is one .mvplug.json file: a manifest and GLSL, nothing that can touch your files or the network. Effects join the Add effect menus, generators the pad card's ◇ Generator menu, blend modes the blend menus (Plugins), frame styles the Frame card. How to write one: docs/PLUGINS.md.</p>
+      </section>
+
+      <section class="sbox">
         <h2>Audio bands</h2>
         <div id="bands"></div>
         <p class="hint">Each band pushes one setting on every effect of that kind. The amounts are in Perform, in the Clips pane.</p>
@@ -184,6 +195,7 @@
     </div>
     <input id="songFile" type="file" accept="audio/*" hidden>
     <input id="patFile" type="file" accept="image/png,image/bmp,image/gif,image/webp,.png,.bmp" multiple hidden>
+    <input id="plugFile" type="file" accept=".json,.mvplug,application/json" multiple hidden>
   </section>
 </div>
 
@@ -205,6 +217,8 @@
 <script src="src/output.js"></script>
 <script src="src/params.js"></script>
 <script src="src/effects.js"></script>
+<script src="plugins/builtin/bundle.js"></script>
+<script src="src/plugins.js"></script>
 <script src="src/midi.js"></script>
 <script src="src/mididebug.js"></script>
 <script src="src/tempo.js"></script>

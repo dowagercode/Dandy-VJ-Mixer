@@ -72,14 +72,15 @@ uniform float uContrast;
 uniform float uSat;
 uniform float uHue;
 ${HUE}
+// The alpha is kept: a video's is 1, a generator plugin's (plugins.js) may not be.
 void main() {
-  vec3 c = texture(uTex, (vUv - 0.5) * uScale + 0.5).rgb;
-  c = hueShift(c, uHue);
+  vec4 src = texture(uTex, (vUv - 0.5) * uScale + 0.5);
+  vec3 c = hueShift(src.rgb, uHue);
   float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
   c = mix(vec3(l), c, uSat);
   c = (c - 0.5) * uContrast + 0.5;
   c *= uBright;
-  outColor = vec4(clamp(c, 0.0, 1.0), 1.0);
+  outColor = vec4(clamp(c, 0.0, 1.0), src.a);
 }`;
 
   const FEEDBACK = `#version 300 es
@@ -197,7 +198,7 @@ void main() {
   // Photoshop and the W3C compositing spec); Hue, Saturation, Color and
   // Luminosity are the W3C non-separable ones (Rec. 709 luma). The numbers are
   // the saved indices: BLENDS in clips.js.
-  const QUADBLEND = `#version 300 es
+  const BLEND_HEAD = `#version 300 es
 precision highp float;
 in vec2 vUv;
 out vec4 outColor;
@@ -228,6 +229,8 @@ vec3 softLight(vec3 d, vec3 s) {
   return mix(d - (1.0 - 2.0 * s) * d * (1.0 - d), d + (2.0 * s - 1.0) * (g - d), step(0.5, s));
 }
 vec3 vivid(vec3 d, vec3 s) { return mix(burn(d, 2.0 * s), dodge(d, 2.0 * s - 1.0), step(0.5, s)); }
+`;
+  const BLEND_BUILTIN = `
 vec3 blend(vec3 d, vec3 s, int m) {
   if (m == 1 || m == 9) return d + s;                     // add, linear dodge (the same sum)
   if (m == 2) return 1.0 - (1.0 - d) * (1.0 - s);         // screen
@@ -256,6 +259,8 @@ vec3 blend(vec3 d, vec3 s, int m) {
   if (m == 26) return setLum(d, lum(s));                  // luminosity
   return s;                                               // normal
 }
+`;
+  const BLEND_MAIN = `
 // The backdrop is premultiplied: opaque in the mix, perhaps not in a flattened
 // group's own picture (groups.js). Where it is transparent the layer shows as it
 // is (W3C compositing: Cs' = (1 - ab) Cs + ab B(Cb, Cs), then source-over); over
@@ -267,10 +272,16 @@ void main() {
   vec3 d = D.a > 0.0 ? D.rgb / D.a : vec3(0.0);
   float a = c.a * uAlpha;
   vec3 s = c.a > 0.0 ? c.rgb / c.a : vec3(0.0);
-  vec3 b = clamp(blend(d, s, uMode), 0.0, 1.0);
+  vec3 b = clamp(BLEND_CALL, 0.0, 1.0);
   vec3 x = D.a >= 1.0 ? b : mix(s, b, D.a);
   outColor = vec4(mix(D.rgb, x, a), a + D.a * (1.0 - a));
-}`;
+}
+`;
+  // A blend plugin (plugins.js) replaces blend() with its own vec3 blend(vec3 d, vec3 s, float a).
+  const QUADBLEND = BLEND_HEAD + BLEND_BUILTIN + '#define BLEND_CALL blend(d, s, uMode)\n' + BLEND_MAIN;
+  function blendSource(user) {
+    return BLEND_HEAD + user + '\n#define BLEND_CALL blend(d, s, a)\n' + BLEND_MAIN;
+  }
 
   // Matte layers (Resolve's Alpha, Inverted Alpha, Lum, Inverted Lum): the layer
   // is not drawn; its quad writes a matte instead, which the Foreground layers
@@ -355,7 +366,7 @@ void main() { outColor = texture(uTex, uAt); }`;
   //   styles: 0 Solid, 1 Bevel (lit top-left, shadowed bottom-right), 2 Dither edge
   //   (the colour thinning out to nothing across the band), 3 Glow edge (bright at
   //   the clip, falling off), 4 Double (two lines).
-  const FRAME = `#version 300 es
+  const FRAME_SRC = (plugin) => `#version 300 es
 precision highp float;
 out vec4 outColor;
 uniform sampler2D uSrc;
@@ -388,6 +399,7 @@ vec3 tone(float v, vec2 t) {
   vec3 light = min(uCol * 1.35 + 0.18, 1.0);
   return k < 0.5 ? dark : k < 1.5 ? uCol : light;
 }
+${plugin || ''}
 void main() {
   // Pixels from the clip's top-left corner (y down).
   vec2 full = uIn + 2.0 * uPad;
@@ -406,6 +418,12 @@ void main() {
     float dist = max(o.x, o.y);
     if (dist > 0.0 && dist < uB) {
       float f = dist / uB;   // 0 at the clip's edge, 1 at the border's outer edge
+${plugin ? `
+      // A frame plugin: its frameStyle() gives a tone (0 dark, 0.5 the colour, 1
+      // light) and a coverage for the cell, both quantised by the pattern.
+      vec2 side = o.y >= o.x ? vec2(0.0, cq.y < 0.0 ? -1.0 : 1.0) : vec2(cq.x < 0.0 ? -1.0 : 1.0, 0.0);
+      vec2 r = frameStyle(f, side, clamp(cq / uIn, 0.0, 1.0));
+      col = vec4(tone(r.x, t), 1.0) * dith(r.y, t);` : `
       int s = int(uStyle + 0.5);
       if (s == 0) col = vec4(uCol, 1.0);
       else if (s == 1) {
@@ -421,7 +439,7 @@ void main() {
         col = vec4(min(uCol * (1.0 + 0.8 * (1.0 - f)) + 0.1 * (1.0 - f), 1.0), 1.0) * a;
       } else {
         col = (f < 0.34 || f > 0.66) ? vec4(uCol, 1.0) : vec4(0.0);
-      }
+      }`}
     }
   }
   if (col.a < 1.0 && uShadow > 0.0) {
@@ -585,6 +603,7 @@ ${body}
   const DIVS = [0.25, 0.5, 1, 2, 4, 8, 16];
   const divIndex = (v) => Math.max(0, Math.min(DIVS.length - 1, Math.round(v)));
 
+  // Wave, Mirror and Tile are plugins now (plugins/builtin), drawn by the plugin path below.
   const EFFECTS = {
     // Inverse mapping: for each screen pixel, where in the source it comes from.
     transform: {
@@ -630,18 +649,6 @@ ${body}
         f('uZoom', p.zoom);
       },
     },
-    mirror: {
-      frag: fxShader(`uniform float uMode; uniform float uOffset;`, `
-  vec2 uv = vUv;
-  float m = 0.5 + uOffset;
-  if (uMode != 1.0 && uv.x > m) uv.x = 2.0 * m - uv.x;   // the left side reflected onto the right
-  if (uMode != 0.0 && uv.y < m) uv.y = 2.0 * m - uv.y;   // the top reflected onto the bottom
-  outColor = texture(uSrc, fold(uv));`),
-      set(f, p) {
-        f('uMode', Math.round(p.mode));
-        f('uOffset', p.offset);
-      },
-    },
     split: {
       frag: fxShader(`uniform vec2 uDir; uniform float uRadial;`, `
   vec2 o = mix(uDir, (vUv - 0.5) * 2.0 * length(uDir), uRadial);
@@ -651,23 +658,6 @@ ${body}
         // Equal in screen pixels whichever way it points.
         f('uDir', p.amount * Math.cos(p.angle * RAD), p.amount * Math.sin(p.angle * RAD) * aspect);
         f('uRadial', p.radial);
-      },
-    },
-    wave: {
-      frag: fxShader(`uniform float uAmount; uniform float uFreq; uniform float uSpeed; uniform float uAngle;`, `
-  vec2 d = vec2(cos(uAngle), sin(uAngle));    // which way the picture is pushed
-  vec2 n = vec2(-d.y, d.x);                   // the wave runs across that
-  vec2 p = vUv;
-  p.x *= uAspect;
-  float ph = (dot(p, n) * uFreq + uTime * uSpeed) * 6.2831853;
-  vec2 o = d * uAmount * sin(ph);
-  o.x /= uAspect;
-  outColor = texture(uSrc, fold(vUv + o));`),
-      set(f, p) {
-        f('uAmount', p.amount);
-        f('uFreq', p.freq);
-        f('uSpeed', p.speed);
-        f('uAngle', p.angle * RAD);
       },
     },
     // Glow and Blur sample a disc of taps on a golden-angle spiral: one pass, no
@@ -719,18 +709,6 @@ ${body}
         f('uAmount', p.amount);
         f('uTh', p.threshold);
         f('uMix', p.mix);
-      },
-    },
-    tile: {
-      frag: fxShader(`uniform vec2 uCount; uniform float uMirror;`, `
-  vec2 g = vUv * uCount;
-  vec2 cell = floor(g);
-  vec2 f = fract(g);
-  if (uMirror > 0.5) f = mix(f, 1.0 - f, mod(cell, 2.0));
-  outColor = texture(uSrc, f);`),
-      set(f, p) {
-        f('uCount', Math.round(p.nx), Math.round(p.ny));
-        f('uMirror', p.mirror);
       },
     },
     strobe: {
@@ -802,12 +780,75 @@ ${body}
     },
   };
 
+  // ---- plugins (src/plugins.js, docs/PLUGINS.md) ------------------------------
+  //
+  // A plugin is GLSL only: the page wraps the author's code in one of these
+  // templates. Every template declares the standard uniforms and one float
+  // uniform p_<id> per param, then '#line 1' so a compile error names the line of
+  // the author's own code.
+  const PLUG_ENV = `uniform vec2 uResolution;
+uniform float uAspect;
+uniform float uTime;
+uniform float uBeat;
+uniform float uBar;
+uniform float uBpm;
+uniform float uBass;
+uniform float uMid;
+uniform float uHigh;
+`;
+  function plugDecls(def) {
+    return PLUG_ENV + (def.params || []).map((p) => 'uniform float p_' + p.id + ';\n').join('');
+  }
+  const PLUG_FX_HEAD = `#version 300 es
+precision highp float;
+in vec2 vUv;
+out vec4 outColor;
+uniform sampler2D uSrc;
+uniform sampler2D uInput;
+uniform sampler2D uPrev;
+uniform sampler2D uPattern;
+uniform vec2 uPatternSize;
+uniform float uPatternTiles;
+uniform float uClipTime;
+`;
+  const PLUG_HELPERS = `${HUE}
+float luma(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
+float hash(vec2 p) {
+  vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+  p3 += dot(p3, p3.yzx + 33.33);
+  return fract((p3.x + p3.y) * p3.z);
+}
+vec2 fold(vec2 uv) { return 1.0 - abs(1.0 - mod(uv, 2.0)); }
+// 1 where brightness v lights at this cell of the pattern (cell: whole pixels), else 0.
+float patternLit(float v, vec2 cell) {
+  vec2 t = (mod(floor(cell), uPatternSize) + 0.5) / uPatternSize;
+  if (uPatternTiles > 1.5) {
+    float i = min(floor(clamp(v, 0.0, 1.0) * uPatternTiles), uPatternTiles - 1.0);
+    return step(0.5, texture(uPattern, vec2((i + t.x) / uPatternTiles, t.y)).r);
+  }
+  return step(texture(uPattern, t).r, v);
+}
+`;
+  // The full fragment source of pass i of a plugin (def: { kind, params, glsl: [..] }).
+  function pluginSource(def, i) {
+    const user = '#line 1\n' + def.glsl[i] + '\n';
+    if (def.kind === 'blend') return blendSource(plugDecls(def) + user);
+    if (def.kind === 'frame') return FRAME_SRC(plugDecls(def) + user);
+    const call = def.kind === 'generator' ? 'generate(vUv)' : 'effect(vUv)';
+    return PLUG_FX_HEAD + plugDecls(def) + PLUG_HELPERS + user + 'void main() { outColor = ' + call + '; }\n';
+  }
+  MV.pluginSource = pluginSource;
+
   function compile(gl, type, src) {
     const sh = gl.createShader(type);
     gl.shaderSource(sh, src);
     gl.compileShader(sh);
     if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
-      throw new Error('Shader compile failed: ' + gl.getShaderInfoLog(sh));
+      const log = gl.getShaderInfoLog(sh);
+      gl.deleteShader(sh);
+      const err = new Error('Shader compile failed: ' + log);
+      err.log = log;
+      throw err;
     }
     return sh;
   }
@@ -863,7 +904,7 @@ ${body}
     const fade = program(gl, FADE);
     const keepProg = program(gl, KEEP);
     const unpremul = program(gl, UNPREMUL);
-    const frameProg = program(gl, FRAME);
+    const frameProg = program(gl, FRAME_SRC(null));
     const quadProg = program(gl, QUAD, VERT3D);
     const quadBlend = program(gl, QUADBLEND, VERT3D);
     const matteProg = program(gl, MATTE, VERT3D);
@@ -873,6 +914,86 @@ ${body}
     const progs = {};
     function effectProgram(type) {
       return progs[type] || (progs[type] = program(gl, EFFECTS[type].frag));
+    }
+
+    // Plugins by id: { def, progs: [one program per pass] } (see plugin() below).
+    // env: what the standard uniforms say this frame (set in frame()).
+    const plugs = new Map();
+    const env = { time: 0, beat: 0, bar: 0, bpm: 120, bass: 0, mid: 0, high: 0 };
+    let blackTex = null;
+    function dropProgram(pr) {
+      if (!pr) return;
+      for (const sh of gl.getAttachedShaders(pr.prog) || []) gl.deleteShader(sh);
+      gl.deleteProgram(pr.prog);
+    }
+    // A param's value as its uniform takes it: switches 0 or 1, choices and
+    // whole-number sliders rounded.
+    function plugValue(spec, v) {
+      if (typeof v !== 'number' || !isFinite(v)) v = spec.def;
+      if (spec.type === 'switch') return v >= 0.5 ? 1 : 0;
+      if (spec.type === 'choice' || spec.integer) return Math.round(v);
+      return v;
+    }
+    function plugUniforms(pl, pr, w, h, p, clipTime) {
+      const u = pr.uniforms;
+      const f = (name, a) => { if (u[name]) gl.uniform1f(u[name], a); };
+      if (u.uResolution) gl.uniform2f(u.uResolution, w / PX, h / PX);
+      f('uAspect', w / h);
+      f('uTime', env.time);
+      f('uBeat', env.beat);
+      f('uBar', env.bar);
+      f('uBpm', env.bpm);
+      f('uBass', env.bass);
+      f('uMid', env.mid);
+      f('uHigh', env.high);
+      f('uClipTime', clipTime || 0);
+      for (const s of pl.def.params) f('p_' + s.id, plugValue(s, p ? p[s.id] : s.def));
+    }
+    // Run an effect or generator plugin: its passes in turn, each reading the
+    // last (uSrc), the input (uInput) and, with feedback, its own output from the
+    // previous step (uPrev). Writes into dst (or, with feedback, its buffer pair)
+    // and returns the texture it ended with. hold: no feedback step is due.
+    function plugRun(pl, key, src, size, dst, p, hold, clipTime) {
+      const k = keep(key);
+      const fb = !!pl.def.feedback;
+      if (fb) {
+        pairFor(k, size);
+        if (hold) return k.pair.front.tex;
+      }
+      const n = pl.progs.length;
+      if (n > 1 && (!k.tmp || k.tmp[0].w !== size.w || k.tmp[0].h !== size.h)) {
+        if (k.tmp) k.tmp.forEach(dropTarget);
+        k.tmp = [makeTarget(false, gl.CLAMP_TO_EDGE, size.w, size.h), makeTarget(false, gl.CLAMP_TO_EDGE, size.w, size.h)];
+      }
+      if (!blackTex) blackTex = sourceTexture();
+      const pat = k.pat || (k.pat = makePattern()); // made before the units are bound: making one binds it
+      let cur = src || blackTex;
+      for (let i = 0; i < n; i++) {
+        const last = i === n - 1;
+        const out = last ? (fb ? k.pair.back : dst) : k.tmp[i % 2];
+        const pr = pl.progs[i];
+        const u = pr.uniforms;
+        gl.useProgram(pr.prog);
+        bind(0, cur);
+        bind(1, src || blackTex);
+        bind(2, fb ? k.pair.front.tex : blackTex);
+        bind(3, pat.tex);
+        if (u.uSrc) gl.uniform1i(u.uSrc, 0);
+        if (u.uInput) gl.uniform1i(u.uInput, 1);
+        if (u.uPrev) gl.uniform1i(u.uPrev, 2);
+        if (u.uPattern) gl.uniform1i(u.uPattern, 3);
+        if (u.uPatternSize) gl.uniform2f(u.uPatternSize, pat.w, pat.h);
+        if (u.uPatternTiles) gl.uniform1f(u.uPatternTiles, pat.tiles);
+        plugUniforms(pl, pr, out.w, out.h, p, clipTime);
+        pass(out);
+        if (last && fb) {
+          const t = k.pair.front;
+          k.pair.front = k.pair.back;
+          k.pair.back = t;
+          cur = k.pair.front.tex;
+        } else cur = out.tex;
+      }
+      return cur;
     }
 
     function makeTarget(useFloat, wrap, w, h) {
@@ -985,7 +1106,9 @@ ${body}
       ppFree(o);
       gl.deleteTexture(o.srcTex);
       if (o.fadeTex) gl.deleteTexture(o.fadeTex);
-      for (const t of [o.adj, o.prev, o.mixd, o.framed, o.keyed]) dropTarget(t);
+      for (const t of [o.adj, o.prev, o.mixd, o.framed, o.keyed, o.genT]) dropTarget(t);
+      o.genT = null;
+      forgetKey(id + ':gen');
       dropScratch(o.scratch);
       objs.delete(id);
     }
@@ -1139,6 +1262,15 @@ ${body}
       return k;
     }
 
+    function forgetKey(key) {
+      const k = kept.get(key);
+      if (!k) return;
+      dropPair(k.pair);
+      if (k.pat) gl.deleteTexture(k.pat.tex);
+      if (k.tmp) k.tmp.forEach(dropTarget);
+      kept.delete(key);
+    }
+
     function makePattern() {
       const tex = gl.createTexture();
       gl.bindTexture(gl.TEXTURE_2D, tex);
@@ -1281,10 +1413,16 @@ ${body}
           cur = k.pair.front.tex;
           continue;
         }
+        const pl = plugs.get(e.type);
+        if (pl && pl.def.kind === 'effect' && pl.def.feedback) {
+          cur = plugRun(pl, e.key, cur, size, null, e.p, hold);
+          continue;
+        }
         // Write into whichever scratch buffer is not being read.
         if (!sc.a) { sc.a = makeTarget(false, gl.CLAMP_TO_EDGE, size.w, size.h); sc.b = makeTarget(false, gl.CLAMP_TO_EDGE, size.w, size.h); }
         const dst = sc.a.tex === cur ? sc.b : sc.a;
-        if (e.type === 'dither') ditherPass(dst, cur, k.pat || (k.pat = makePattern()), e.p);
+        if (pl && pl.def.kind === 'effect') plugRun(pl, e.key, cur, size, dst, e.p, hold);
+        else if (e.type === 'dither') ditherPass(dst, cur, k.pat || (k.pat = makePattern()), e.p);
         else if (EFFECTS[e.type]) effectPass(e.type, dst, cur, e.p, time, beat);
         else continue;
         cur = dst.tex;
@@ -1296,7 +1434,8 @@ ${body}
     // back) starts from black, with no stale trails from the last time it was on.
     function wake(chain, live, size) {
       for (const e of chain) {
-        if (e.type !== 'feedback') continue;
+        const pl = plugs.get(e.type);
+        if (e.type !== 'feedback' && !(pl && pl.def.feedback)) continue;
         const k = keep(e.key);
         const on = live && e.on;
         if (on && !k.wasOn && !pairFor(k, size)) clearPair(k.pair);
@@ -1337,8 +1476,12 @@ ${body}
       }
       const k = keep(patKey);
       const pat = k.pat || (k.pat = makePattern());
-      const u = frameProg.uniforms;
-      gl.useProgram(frameProg.prog);
+      // A frame plugin's style (f.plugin: its id, f.pp: its settings) when it is loaded.
+      const fp = f.on && f.plugin ? plugs.get(f.plugin) : null;
+      const prog = fp && fp.def.kind === 'frame' ? fp.progs[0] : frameProg;
+      const u = prog.uniforms;
+      gl.useProgram(prog.prog);
+      if (prog !== frameProg) plugUniforms(fp, prog, w, h, f.pp);
       bind(0, o.out);
       bind(1, pat.tex);
       gl.uniform1i(u.uSrc, 0);
@@ -1422,7 +1565,7 @@ ${body}
         flush();
         const f = it.o.flat || (it.o.flat = {});
         f.x = s.x; f.y = s.y; f.z = 0; f.rx = 0; f.ry = 0; f.rz = s.rz;
-        f.scale = s.scale; f.alpha = s.alpha; f.mode = s.mode;
+        f.scale = s.scale; f.alpha = s.alpha; f.mode = s.mode; f.bpp = s.bpp;
         it.t = f;
         it.c = flatCam;
         it.d = S.DIST;
@@ -1442,7 +1585,9 @@ ${body}
       const sx = s.scale * (ax + (2 * o.pad) / o.size.h) * k;
       const sy = s.scale * (1 + (2 * o.pad) / o.size.h) * k;
       const mvp = S.mul(vp, S.model(s, sx, sy));
-      const mode = s.mode | 0;
+      // A blend plugin is saved by name ('plugin:<id>'); while it is not loaded the layer draws as Normal.
+      const bp = typeof s.mode === 'string' && s.mode.startsWith('plugin:') ? plugs.get(s.mode.slice(7)) : null;
+      const mode = bp && bp.def.kind === 'blend' ? -1 : s.mode | 0;
       if (mode >= BL.MATTE0 && mode <= BL.MATTE1) {
         // Resolve: a matte layer is not seen; the Foreground layers above it take
         // its alpha (or luma, or their inverse) as their transparency.
@@ -1489,8 +1634,10 @@ ${body}
       bind(0, dst.tex);
       gl.uniform1i(keepProg.uniforms.uTex, 0);
       pass(mixCopy);
-      const u = quadBlend.uniforms;
-      gl.useProgram(quadBlend.prog);
+      const prog = bp ? bp.progs[0] : quadBlend;
+      const u = prog.uniforms;
+      gl.useProgram(prog.prog);
+      if (bp) plugUniforms(bp, prog, W, H, s.bpp);
       bind(0, o.tex);
       bind(1, mixCopy.tex);
       gl.uniform1i(u.uTex, 0);
@@ -1565,7 +1712,7 @@ ${body}
           g.o.premul = true;
         }
         const st = e.state;
-        g.s = Object.assign(g.s || {}, { id: e.group, d3: !!e.d3, x: st.x, y: st.y, z: st.z, rx: st.rx, ry: st.ry, rz: st.rz, scale: st.scale, alpha: e.alpha, mode: e.mode });
+        g.s = Object.assign(g.s || {}, { id: e.group, d3: !!e.d3, x: st.x, y: st.y, z: st.z, rx: st.rx, ry: st.ry, rz: st.rz, scale: st.scale, alpha: e.alpha, mode: e.mode, bpp: e.bpp });
         items.push({ o: g.o, s: g.s, d: 0, g });
         ids.push(e.group);
       }
@@ -1622,7 +1769,76 @@ ${body}
         gl.bindFramebuffer(gl.FRAMEBUFFER, null);
         return true;
       },
-      effects: Object.keys(EFFECTS).concat('feedback', 'dither'),
+      // The effect types it can draw: built in, and plugins compiled (plugins.js).
+      get effects() { return Object.keys(EFFECTS).concat('feedback', 'dither', Array.from(plugs.keys()).filter((id) => plugs.get(id).def.kind === 'effect')); },
+
+      // Compile a plugin (plugins.js) and use it from now on, in place of any
+      // earlier one with its id. def: { id, kind, glsl: [one per pass], params,
+      // feedback }. Throws on a compile error, with err.pass (which pass) and
+      // err.log (the compiler's words); the old one, if any, stays then.
+      plugin(def) {
+        const progs = [];
+        try {
+          def.glsl.forEach((g, i) => {
+            try {
+              progs.push(program(gl, pluginSource(def, i), def.kind === 'blend' ? VERT3D : null));
+            } catch (e) { e.pass = i; throw e; }
+          });
+        } catch (e) {
+          progs.forEach(dropProgram);
+          throw e;
+        }
+        const old = plugs.get(def.id);
+        if (old) old.progs.forEach(dropProgram);
+        plugs.set(def.id, { def, progs });
+        return true;
+      },
+      // A plugin was removed: its programs go (layers using it draw as without it).
+      unplugin(id) {
+        const old = plugs.get(id);
+        if (!old) return;
+        old.progs.forEach(dropProgram);
+        plugs.delete(id);
+      },
+      hasPlugin(id) { return plugs.has(id); },
+
+      // One picture of a generator plugin at clip time t, w × h, as RGBA bytes
+      // top row first (for pad thumbnails), or null.
+      genPicture(id, p, t, w, h) {
+        const gp = plugs.get(id);
+        if (!gp || gp.def.kind !== 'generator') return null;
+        const T = makeTarget(false, gl.CLAMP_TO_EDGE, w, h);
+        const key = '\u0000thumb';
+        const sz = { w, h };
+        const saved = Object.assign({}, env);
+        env.time = t; env.beat = t * 2; env.bar = t / 2; env.bass = env.mid = env.high = 0;
+        let out;
+        try {
+          out = plugRun(gp, key, null, sz, T, p, false, t);
+        } finally {
+          Object.assign(env, saved);
+        }
+        // Into an 8-bit buffer the size asked (a feedback generator ends in its float pair).
+        const R = out === T.tex ? T : makeTarget(false, gl.CLAMP_TO_EDGE, w, h);
+        if (R !== T) {
+          gl.useProgram(keepProg.prog);
+          bind(0, out);
+          gl.uniform1i(keepProg.uniforms.uTex, 0);
+          pass(R);
+        }
+        gl.bindFramebuffer(gl.FRAMEBUFFER, R.fbo);
+        const px = new Uint8Array(w * h * 4);
+        gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, px);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        forgetKey(key);
+        dropTarget(T);
+        if (R !== T) dropTarget(R);
+        // Flip to top row first.
+        const row = w * 4;
+        const flip = new Uint8Array(px.length);
+        for (let y = 0; y < h; y++) flip.set(px.subarray((h - 1 - y) * row, (h - y) * row), y * row);
+        return flip;
+      },
 
       // Give a Dither instance (or an object's frame, 'o2:frame') its pattern.
       // pat: { w, h, tiles, data } with one byte per pixel, tiles side by side.
@@ -1639,13 +1855,7 @@ ${body}
       },
 
       // An effect instance was removed: let its buffers and pattern go.
-      forget(key) {
-        const k = kept.get(key);
-        if (!k) return;
-        dropPair(k.pair);
-        if (k.pat) gl.deleteTexture(k.pat.tex);
-        kept.delete(key);
-      },
+      forget(key) { forgetKey(key); },
 
       // Wipe every feedback buffer.
       clear() {
@@ -1753,6 +1963,15 @@ ${body}
       //   time:          seconds, for effects that move by themselves (song time while the song plays)
       frame(state, passes, time, stepLen) {
         let any = false;
+        // The plugins' standard uniforms (see setEnv).
+        const bpb = state.bpb || 4;
+        const bands = state.bands || {};
+        env.bpm = (state.bps || 2) * 60;
+        env.bass = bands.bass || 0;
+        env.mid = bands.mid || 0;
+        env.high = bands.high || 0;
+        const setEnv = (t, beat) => { env.time = t; env.beat = beat == null ? 0 : beat; env.bar = env.beat / bpb; };
+        setEnv(time, state.beat);
         const list = [];
         // Ping-pong: who asks for a cache this frame (they share the budget), and
         // caches nobody has asked for in a while go.
@@ -1773,8 +1992,19 @@ ${body}
           o.ppCap = !!(c && s.show && s.pp.capture);
           const cached = c && s.show && s.pp.show != null ? ppNearest(c, s.pp.show, true) : null;
           o.fromCache = !!cached;
+          o.genNow = false;
           if (cached) {
             adjustPass(o.adj, cached.tex, ONE, s);
+          } else if (v && v.mvGen) {
+            // A generator plugin on the pad (plugins.js): its shader is the picture.
+            sizeObj(o, v.videoWidth / v.videoHeight);
+            const gp = plugs.get(v.mvGen);
+            if (gp && gp.def.kind === 'generator') {
+              if (!o.genT || o.genT.w !== o.size.w || o.genT.h !== o.size.h) { dropTarget(o.genT); o.genT = makeTarget(false, gl.CLAMP_TO_EDGE, o.size.w, o.size.h); }
+              o.genTex = plugRun(gp, o.id + ':gen', null, o.size, o.genT, s.gen ? s.gen.p : null, passes === 0, v.currentTime);
+              o.hasFrame = true;
+              o.genNow = true;
+            }
           } else if (v && v.readyState >= 2 && v.videoWidth) {
             sizeObj(o, v.videoWidth / v.videoHeight);
             upload(o.srcTex, v, o.scale, o.size.w / o.size.h);
@@ -1786,7 +2016,7 @@ ${body}
             if (c2 && s.pp.capture && !v.seeking) ppCapture(o, c2, v.currentTime, asked);
           }
           const fv = s.show && o.fading ? o.fadeVideo : null;
-          if (fv && fv.readyState >= 2 && fv.videoWidth && o.size) {
+          if (fv && !fv.mvGen && fv.readyState >= 2 && fv.videoWidth && o.size) {
             if (!o.fadeTex) o.fadeTex = sourceTexture();
             upload(o.fadeTex, fv, o.fadeScale, o.size.w / o.size.h);
             o.fadeHasFrame = true;
@@ -1796,7 +2026,7 @@ ${body}
           wake(s.chain || [], o.live, o.size || MIX_SIZE);
           if (!o.live) { o.ext = null; ran[s.id] = []; continue; }
           any = true;
-          if (has && !cached) adjustPass(o.adj, o.srcTex, o.scale, s);
+          if (has && !cached) adjustPass(o.adj, o.genNow ? o.genTex : o.srcTex, o.genNow ? ONE : o.scale, s);
           o.pic = o.adj.tex;
           if (o.fading) {
             if (o.fadeVideo && o.fadeHasFrame) adjustPass(o.prev, o.fadeTex, o.fadeScale, s);
@@ -1828,6 +2058,7 @@ ${body}
           const t = time + k * stepLen;
           const beat = state.beat == null ? null : state.beat + k * stepLen * (state.bps || 2);
           const hold = passes === 0;
+          setEnv(t, beat);
           for (const { o, s } of list) {
             o.out = runChain(s.chain || [], o.pic, o.scratch, t, hold, (ran[s.id] = []), beat, o.size);
           }

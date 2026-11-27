@@ -57,6 +57,10 @@
     return [c + x * x * k, x * y * k - z * s, x * z * k + y * s, y * x * k + z * s, c + y * y * k, y * z * k - x * s, z * x * k - y * s, z * y * k + x * s, c + z * z * k];
   }
   // Back to params: R = Ry(ry) · Rx(rx) · Rz(rz) (space.js rot3), angles in degrees.
+  // A group's blend: a mode's index, or a blend plugin's 'plugin:<id>' (and its settings).
+  function blendOf(id) { const b = P.opt(id + '.blend', 0); return typeof b === 'string' ? b : b | 0; }
+  function blendPlug(id) { const b = P.opt(id + '.blend', 0); return typeof b === 'string' && MV.plugins ? MV.plugins.values(b.slice(7)) : null; }
+
   function stateOf(T) {
     const R = T.R;
     const sp = P.clamp(-R[5], -1, 1);
@@ -127,7 +131,7 @@
   // or opacity under 100%.
   function flattened(g, get) {
     get = get || ((id) => P.values[id]);
-    if ((P.opt(g + '.blend', 0) | 0) !== 0) return true;
+    if (P.opt(g + '.blend', 0) !== 0) return true; // any mode but Normal, a plugin's too
     if (get(g + '.opacity') < 0.999) return true;
     return MV.effects.chain(g).some((x) => MV.effects.isOn(x));
   }
@@ -135,7 +139,7 @@
   function flattenWhy(g) {
     const why = [];
     if (MV.effects.chain(g).some((x) => MV.effects.isOn(x))) why.push('effects');
-    if ((P.opt(g + '.blend', 0) | 0) !== 0) why.push('its blend');
+    if (P.opt(g + '.blend', 0) !== 0) why.push('its blend');
     if (P.values[g + '.opacity'] < 0.999) why.push('its opacity');
     return why.length ? why : null;
   }
@@ -187,7 +191,7 @@
           if (walk(mem, c, into, out, get)) any = true;
         } else {
           const card = d3g ? compose(ctx.L3, G3) : compose(ctx.L2, G2);
-          const node = { group: id, d3: d3g, state: stateOf(card), alpha: get(id + '.opacity'), mode: P.opt(id + '.blend', 0) | 0, children: [] };
+          const node = { group: id, d3: d3g, state: stateOf(card), alpha: get(id + '.opacity'), mode: blendOf(id), bpp: blendPlug(id), children: [] };
           const c = d3g
             ? { P2: compose(ctx.P3, G3), P3: compose(ctx.P3, G3), cam2: ctx.cam3, cam3: ctx.cam3, L2: I(), L3: I(), top: false, depth: ctx.depth + 1 }
             : { P2: compose(ctx.P2, G2), P3: compose(ctx.P3, G2), cam2: ctx.cam2, cam3: ctx.cam3, L2: I(), L3: I(), top: false, depth: ctx.depth + 1 };

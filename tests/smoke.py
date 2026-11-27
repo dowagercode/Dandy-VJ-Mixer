@@ -2091,6 +2091,153 @@ window.sev = (type, x, y, o, target) => { const t = target || document.getElemen
 """
 
 
+# Plugins (src/plugins.js, docs/PLUGINS.md): the examples in plugins/examples are
+# loaded from their text as dropped files would be (window._plug holds them, see
+# PLUGIN_HELPERS). Two clips go on pads 9 and 10 for the blend and frame checks.
+PLUGIN_DIR = os.path.join(ROOT, "plugins", "examples")
+PLUGIN_SRC = {os.path.basename(f)[:-len(".mvplug.json")]: open(os.path.join(PLUGIN_DIR, f), encoding="utf-8").read()
+              for f in sorted(os.listdir(PLUGIN_DIR)) if f.endswith(".mvplug.json")}
+PLUGIN_HELPERS = "window._plug = " + json.dumps(PLUGIN_SRC) + ";" + r"""
+window.plugFile = (name, text) => new File([text || _plug[name]], name + '.mvplug.json', { type: 'application/json' });
+window.plugErr = (m) => { try { MV.plugins.load(typeof m === 'string' ? m : JSON.stringify(m)); return 'loaded'; } catch (e) { return e.message; } };
+window.okPlug = (o) => Object.assign({ format: 1, id: 'xtest', name: 'X test', version: '1.0.0', kind: 'effect', glsl: 'vec4 effect(vec2 uv) { return texture(uSrc, uv); }' }, o);
+window.pxAt = (x, y) => { const c = document.getElementById('out'); const gl = c.getContext('webgl2');
+  MV.mixer.fx.draw(); const px = new Uint8Array(4); gl.readPixels(Math.round(x), Math.round(y), 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px); return [px[0], px[1], px[2]]; };
+window.fxRun = (chain, passes) => { const fx = MV.mixer.fx; const objs = MV.clips.state().map(s => Object.assign({}, s, { chain: [], show: false }));
+  fx.frame({ objects: objs, chain, order: [], beat: 0, bps: 2 }, passes == null ? 1 : passes, 3.3, 1 / 60); return fx.pixels(); };
+window.close3 = (a, b, t) => a.every((v, i) => Math.abs(v - b[i]) <= (t || 3));
+"""
+HELPERS += PLUGIN_HELPERS
+
+PLUGIN_CHECKS = [
+    ("plugins: Wave, Mirror and Tile are built-in plugins, loaded through the plugin path", """(() => { const T = MV.effects.TYPES;
+        return [MV.plugins.list().filter(p => p.builtin).map(p => p.id + '@' + p.major), ['wave', 'mirror', 'tile'].map(t => T[t].plugin), ['wave', 'mirror', 'tile'].every(t => MV.mixer.fx.hasPlugin(t)),
+          MV.plugins.list().filter(p => p.error).length, MV.effects.MENU.slice(0, 6)]; })()""",
+     [["mirror@1", "tile@1", "wave@1"], ["wave@1", "mirror@1", "tile@1"], True, 0, ["transform", "feedback", "kaleido", "mirror", "tile", "wave"]]),
+    ("  ...the bundle matches plugins/builtin/*.mvplug.json", lambda: subprocess.run([sys.executable, os.path.join(ROOT, "tools", "bundle_plugins.py"), "--check"], capture_output=True).returncode == 0, True),
+    ("bad manifests are refused, each with a message saying why", """[
+        plugErr('{not json'), plugErr(okPlug({format: 2})), plugErr(okPlug({id: 'Bad-Id'})), plugErr(okPlug({id: 'swirl2'})), plugErr(okPlug({extra: 1})),
+        plugErr(okPlug({params: [{id: 'a', min: 0, max: 1, def: 2}]})), plugErr(okPlug({params: [{id: 'a', type: 'choice', choices: ['x']}]})),
+        plugErr(okPlug({glsl: 'void main() { }'})), plugErr(okPlug({glsl: 'vec4 other(vec2 uv) { return vec4(1.0); }'})),
+        plugErr(okPlug({glsl: '#version 300 es\\nvec4 effect(vec2 uv) { return vec4(1.0); }'})), plugErr(okPlug({id: 'blur'})), plugErr(okPlug({id: 'wave'})),
+        plugErr(okPlug({glsl: 'x'.repeat(17000)})), plugErr('{"a": "' + 'x'.repeat(70000) + '"}'), plugErr(okPlug({kind: 'blend'})),
+        plugErr(okPlug({feedback: true, kind: 'blend', glsl: 'vec3 blend(vec3 d, vec3 s, float a) { return s; }'})), plugErr(okPlug({params: [{id: 'a', min: 0, max: 1, def: 0, unit: 5}]})),
+        MV.plugins.get('xtest')].map(m => m === null ? null : String(m).replace(/:.*$/s, ''))""",
+     ["That file is not JSON", "\"format\" must be 1 (this page reads plugin format 1).", "\"id\" must be lowercase letters, digits and _, start with a letter, not end with a digit, at most 32 long.",
+      "\"id\" must be lowercase letters, digits and _, start with a letter, not end with a digit, at most 32 long.", "The plugin", "params[0] (a)", "params[0] (a)", "\"glsl\"", "\"glsl\" must define vec4 effect(vec2 uv).",
+      "\"glsl\"", "\"blur\" is a built-in effect's name; give your plugin another id.", "\"wave\" is a built-in plugin's id; give yours another.", "\"glsl\" is longer than 16000 characters.",
+      "That file is larger than 64 KB", "\"glsl\" must define vec3 blend(vec3 d, vec3 s, float a).", "\"feedback\" is for effects and generators.", "params[0] (a)", None]),
+    ("a GLSL error is reported with the line of the plugin's own code, and nothing is loaded", """(() => {
+        const m = plugErr(okPlug({glsl: ['vec4 effect(vec2 uv) {', '  vec4 c = texture(uSrc, uv);', '  return c * nope;', '}']}));
+        const m2 = plugErr(okPlug({glsl: undefined, passes: [['vec4 effect(vec2 uv) { return texture(uSrc, uv); }'], ['vec4 effect(vec2 uv) {', '  return vec3(1.0);', '}']]}));
+        return [m.split('\\n')[0].replace(/ :.*$/, ''), /3 \\| return c \\* nope;/.test(m), /^GLSL error, pass 2, line 2/.test(m2), MV.plugins.get('xtest'), MV.effects.TYPES.xtest || null]; })()""",
+     ["GLSL error, line 3: 'nope'", True, True, None, None]),
+    ("dropping the example plugin files loads them all", WAIT % """(window._pl1 || (window._pl1 = (MV.mixer.takeFiles(['trails', 'plasma', 'soft_add', 'stripes', 'dot_screen'].map(n => plugFile(n))), 1)),
+        MV.plugins.list().filter(p => !p.builtin).length === 5)""", True),
+    ("  ...listed in Setup with name, kind, version, author and ×; the note says what came", """(() => { const rows = Array.from(document.querySelectorAll('#plugList .plugitem'));
+        const t = rows.find(r => r.dataset.plugin === 'plasma'); return [rows.length, t.querySelector('.dname').textContent, t.querySelector('.hint').textContent, !!t.querySelector('button'),
+          !rows.find(r => r.dataset.plugin === 'wave').querySelector('button'), /Plasma 1\\.0\\.0 loaded \\(generator\\)/.test(document.getElementById('plugNote').textContent),
+          MV.plugins.list().filter(p => p.error).length, !!document.getElementById('p-plug.soft_add.gain')]; })()""",
+     [8, "Plasma", "generator · 1.0.0 · Music Video Engine examples", True, True, True, 0, True]),
+    ("an effect plugin draws what its shader says (an inverter: 255 minus the picture)", """(() => {
+        MV.plugins.load(JSON.stringify(okPlug({id: 'xinv', name: 'X invert', params: [{id: 'k', min: 0, max: 1, def: 1}],
+          glsl: ['vec4 effect(vec2 uv) {', '  vec4 c = texture(uSrc, uv);', '  return vec4(mix(c.rgb, 1.0 - c.rgb, p_k), c.a);', '}']})));
+        const base = fxRun([]), inv = fxRun([{key: 't:xinv', type: 'xinv', on: true, p: {k: 1}}]), half = fxRun([{key: 't:xinv', type: 'xinv', on: true, p: {k: 0}}]);
+        let bad = 0, bright = 0; for (let i = 0; i < base.length; i += 4 * 97) { if (base[i] > 100) bright++; for (let c = 0; c < 3; c++) { if (Math.abs(inv[i + c] - (255 - base[i + c])) > 2 || Math.abs(half[i + c] - base[i + c]) > 2) bad++; } }
+        MV.mixer.fx.forget('t:xinv'); return [bad, bright > 10, MV.mixer.fx.error()]; })()""", [0, True, 0]),
+    ("  ...a two-pass effect with the card's pattern runs (Dot screen), no WebGL errors", FRAMES % """(() => { const i = MV.effects.add('mix', 'dot_screen'); MV.mixer.tick();
+        const r = [MV.mixer.fx.ran('mix').includes('mix:' + i.uid), !!i.patEl, MV.mixer.fx.error(), MV.mixer.fx.probe() > 0]; MV.effects.remove('mix', i.uid); return r; })()""", [True, True, 0, True]),
+    ("a plugin's params are sliders like any effect's: card, MIDI learn, automation, audio bands, palette", """(() => { const i = MV.effects.add('mix', 'trails');
+        MV.mixer.select('mix'); MV.mixer.openCard('mix', i.uid); MV.mixer.tick(); const id = 'trails1.decay';
+        MV.midi.toggleLearn(id); MV.midi.inject('Test Knobs', [0xb0, 33, 64]); const map = MV.midi.describe(id); MV.midi.unmap(id);
+        MV.palette.open(); const box = document.activeElement; box.value = 'trails decay'; box.dispatchEvent(new Event('input')); const pal = MV.palette.labels(); MV.palette.close();
+        return [i.uid, !!document.getElementById('p-' + id), MV.params.target(id).type, map, MV.effects.kindOf(id), MV.arr.label(id), MV.effects.TYPES.trails.params.map(p => p.id),
+          MV.params.specs['trails1.tint'].fmt(2), MV.params.specs['trails1.zoom'].fmt(1.01), Array.from(document.querySelectorAll('#bassTarget option')).some(o => o.value === 'trails.decay'),
+          pal.includes('Mix Trails Decay'), Array.from(document.querySelector('#groups .group[data-target=mix] .addfx select').querySelectorAll('optgroup[label=Plugins] option')).map(o => o.value)]; })()""",
+     ["trails1", True, "slider", "Test Knobs: CC 33 (ch 1)", "slider", "Mix Trails Decay", ["decay", "zoom", "tint", "pulse"], "cold", "×1.010", True, True,
+      ["trails", "dot_screen", "xinv"]]),
+    ("a feedback plugin keeps its picture from step to step (and starts from black when switched on)", """(() => {
+        MV.plugins.load(JSON.stringify(okPlug({id: 'xcount', name: 'X count', feedback: true, glsl: 'vec4 effect(vec2 uv) { return vec4(texture(uPrev, uv).rgb + 0.1, 1.0); }'})));
+        const e = {key: 't:xcount', type: 'xcount', on: true, p: {}}; const at = () => fxRun([e])[0];
+        MV.mixer.fx.frame({objects: [], chain: [Object.assign({}, e, {on: false})], order: []}, 1, 0, 1 / 60);
+        const a = at(), b = at(), c = at(); const held = fxRun([e], 0)[0];
+        MV.mixer.fx.frame({objects: [], chain: [Object.assign({}, e, {on: false})], order: []}, 1, 0, 1 / 60); const again = at();
+        const near = (v, w) => Math.abs(v - w) <= 2; MV.mixer.fx.forget('t:xcount'); MV.plugins.remove('xcount');
+        return [near(a, 26), near(b, 51), near(c, 77), held === c, near(again, 26)] ; })()""", [True, True, True, True, True]),
+    ("a generator goes on a pad from the pad card's Generator menu and shows as an object", WAIT % """(window._pg || (window._pg = (hideAll(), MV.clips.selectPad(8), (() => {
+        const g = document.querySelector('.padcard select.genpick'); g.value = 'plasma'; g.dispatchEvent(new Event('change')); })(), 1)),
+        MV.clips.pads[8] && MV.clips.pads[8].clip === 'gen:plasma' && MV.mixer.fx.drawn().includes(MV.clips.pads[8].obj) && MV.mixer.fx.probe() > 0.05)""", True),
+    ("  ...its object, settings card, label, swatch thumbnail and length", FRAMES % """(() => { const o = oid(8); const a = pxAt(640, 360); MV.mixer.tick();
+        const g = document.querySelector('#groups .group[data-target=' + o + ']'); const card = g && Array.from(g.querySelectorAll('.fxcard')).find(c => c.dataset.uid === 'gen');
+        const modes = Array.from(document.querySelectorAll('.padcard [data-mode]')); window._pga = a;
+        return [MV.clips.clipOf(o), !!card && card.querySelector('.fxhead b').textContent, MV.clips.genParams(o).map(x => x.split('.').pop()), MV.params.target(o + '.gen.speed').type, /^Object \\d+ Scale$/.test(MV.arr.label(o + '.gen.scale')),
+          pad(8).querySelector('.pname').textContent, modes.find(b => b.dataset.mode === 'pingpong').disabled, modes.find(b => b.dataset.mode === 'loop').disabled,
+          Math.round(MV.clips.pool.get('gen:plasma').dur), MV.clips.state().find(s => s.id === o).gen.p.palette, MV.mixer.fx.error()]; })()""",
+     ["gen:plasma", "Generator: Plasma", ["speed", "scale", "palette", "bass", "beat"], "slider", True, "◇ Plasma", True, False, 16, 0, 0]),
+    ("  ...its picture follows its own clock, and its settings change it", FRAMES % """(() => { const o = oid(8), v = obj(8).video; MV.params.setOpt('fx.master', false); MV.params.setOpt('trails1.on', false); MV.mixer.setValue(o + '.gen.beat', 0); const at = (t) => { v.currentTime = t; MV.mixer.tick(); MV.mixer.tick(); return pxAt(400, 300); };
+        const a = at(0), b = at(5); MV.mixer.setValue(o + '.gen.palette', 3); const c = at(0);
+        return [close3(a, b, 6), c[0] === c[1] && c[1] === c[2], !!v.mvGen, v.duration]; })()""", [False, True, True, 16]),
+    ("a blend plugin is in every blend menu under Plugins, and draws its formula (backdrop + layer × gain)", WAIT % """(window._pb || (window._pb = (MV.clips.hide(oid(8)), MV.params.setOpt('trails1.on', false), MV.mixer.takeFiles([vid('cdst')], {pad: 9}), MV.mixer.takeFiles([vid('csrc')], {pad: 10}), 1)),
+        !!obj(9) && !!obj(10) && (shownNow(9) || MV.clips.show(oid(9)), shownNow(10) || (MV.clips.show(oid(10)), MV.layers.toFront(oid(10))), MV.mixer.tick(), obj(10).video.readyState >= 2 && obj(9).video.readyState >= 2 && MV.mixer.fx.drawn().join() === [oid(9), oid(10)].join()))""", True),
+    ("  ...the pixels match", FRAMES % """(() => { const o = oid(10), d0 = oid(9); MV.params.setOpt('fx.master', false); MV.params.setOpt('dither.on', false);
+        MV.clips.selectObject(o); MV.mixer.tick(); const sel = document.getElementById('blend-' + o);
+        const opts = Array.from(sel.querySelectorAll('optgroup[label=Plugins] option')).map(x => x.value + ':' + x.textContent);
+        const s = pxAt(640, 360); MV.clips.hide(o); MV.mixer.tick(); MV.mixer.tick(); const d = pxAt(640, 360); MV.clips.show(o);
+        sel.value = 'plugin:soft_add'; sel.dispatchEvent(new Event('change')); MV.mixer.tick(); MV.mixer.tick(); const got = pxAt(640, 360);
+        const want = d.map((v, i) => Math.min(255, Math.round(v + s[i] * 0.5)));
+        MV.mixer.setValue('plug.soft_add.gain', 1); MV.mixer.tick(); const got1 = pxAt(640, 360); const want1 = d.map((v, i) => Math.min(255, v + s[i]));
+        return [opts, MV.params.opt(o + '.blend'), close3(got, want, 4) || [got, want], close3(got1, want1, 4) || [got1, want1],
+          Array.from(document.querySelector('#layers select.lblend').querySelectorAll('optgroup[label=Plugins] option')).length]; })()""",
+     [["plugin:soft_add:Soft add"], "plugin:soft_add", True, True, 1]),
+    ("a frame plugin is a style in the Frame card and draws its stripes in the border", FRAMES % """(() => { const o = oid(10);
+        MV.mixer.setValue(o + '.scale', 0.5); MV.mixer.setValue(o + '.frame.on', 1); MV.mixer.setValue(o + '.frame.width', 6); MV.mixer.setValue(o + '.frame.style', 0); MV.mixer.tick(); MV.mixer.tick();
+        const row = () => { const out = []; for (let x = 340; x < 940; x += 6) out.push(pxAt(x, 546).join()); return out; };
+        const solid = new Set(row()); const g = document.querySelector('#groups .group[data-target=' + o + ']');
+        const fs = Array.from(g.querySelectorAll('select')).find(s => Array.from(s.options).some(x => x.value === 'stripes'));
+        fs.value = 'stripes'; fs.dispatchEvent(new Event('change')); MV.mixer.tick(); MV.mixer.tick(); const st = new Set(row());
+        return [solid.size, st.size >= 2, MV.params.opt(o + '.frame.plugin'), MV.clips.state().find(s => s.id === o).frame.pp, MV.mixer.fx.error()]; })()""",
+     [1, True, "stripes", {"count": 12, "march": 0}, 0]),
+    ("a removed plugin leaves a placeholder card that keeps its settings and waiting lanes", """(() => { MV.mixer.setValue('trails1.decay', 0.95);
+        MV.arr.load({blocks: [], lanes: {'trails1.decay': [[0, 0.9], [10, 0.95]]}});
+        MV.plugins.remove('trails'); MV.mixer.tick(); const i = MV.effects.find('mix', 'trails1');
+        const saved = MV.params.opt('fx.chain.mix').find(e => e.uid === 'trails1');
+        return [!!i && i.missing, i && i.card.classList.contains('missing'), !!MV.params.specs['trails1.decay'], saved.plugin, saved.held.decay, MV.effects.live('trails1.decay'),
+          !!MV.arr.data.lanes['trails1.decay'], MV.effects.kindOf('trails1.decay'), MV.effects.MENU.includes('trails'), /trails@1/.test(document.getElementById('plugList').textContent)]; })()""",
+     [True, True, False, "trails@1", 0.95, False, True, "slider", False, True]),
+    ("  ...and loading the plugin again brings the effect back with them", FRAMES % """(() => { MV.mixer.takeFiles([plugFile('trails')]); return 1; })()""", 1),
+    ("  ...", WAIT % """(() => { const i = MV.effects.find('mix', 'trails1'); return !!i && !i.missing && MV.mixer.values['trails1.decay'] === 0.95 && MV.effects.live('trails1.decay') && !!document.getElementById('p-trails1.decay') && !!MV.arr.data.lanes['trails1.decay']; })()""", True),
+    ("hot reload: the same id loaded again replaces it live and keeps the settings", FRAMES % """(() => { MV.arr.load({blocks: [], lanes: {}}); const m = JSON.parse(_plug.trails); m.version = '1.1.0'; m.name = 'Trails II';
+        m.params.push({id: 'glow', label: 'Glow', min: 0, max: 1, def: 0.25, unit: '{pct}'}); MV.plugins.load(JSON.stringify(m)); MV.mixer.tick();
+        const i = MV.effects.find('mix', 'trails1'); return [MV.plugins.get('trails').version, i.name, i.card.querySelector('.fxhead b').textContent, MV.mixer.values['trails1.decay'], MV.mixer.values['trails1.glow'],
+          !!document.getElementById('p-trails1.glow'), MV.plugins.list().filter(p => p.id === 'trails').length, MV.mixer.fx.error()]; })()""",
+     ["1.1.0", "Trails II", "Trails II", 0.95, 0.25, True, 1, 0]),
+    ("  ...a version with a GLSL error is refused and the loaded one stays", """(() => { const m = JSON.parse(_plug.trails); m.glsl = ['vec4 effect(vec2 uv) { return oops; }'];
+        return [/^GLSL error, line 1/.test(plugErr(m)), MV.plugins.get('trails').version, MV.mixer.values['trails1.decay']]; })()""", [True, "1.1.0", 0.95]),
+    ("the palette has Reload plugins and Add generator; Reload keeps every setting", """(() => { MV.palette.open(); const box = document.activeElement; box.value = 'plugin'; box.dispatchEvent(new Event('input'));
+        const l = MV.palette.labels(); box.value = 'generator'; box.dispatchEvent(new Event('input')); const g = MV.palette.labels(); MV.palette.close();
+        const errs = MV.mixer.reloadPlugins(); return [l.includes('Reload plugins'), g.some(x => /^Add generator: Plasma to pad/.test(x)), errs, MV.mixer.values['trails1.decay'], MV.params.opt(oid(10) + '.frame.plugin')]; })()""",
+     [True, True, [], 0.95, "stripes"]),
+    ("an arrangement file lists the plugins it uses", "JSON.parse(MV.arr.fileText()).plugins.map(p => p.ref + ' ' + p.kind + ' ' + p.version)",
+     ["plasma@1 generator 1.0.0", "soft_add@1 blend 1.0.0", "stripes@1 frame 1.0.0", "trails@1 effect 1.1.0"]),
+    ("plugins and what uses them come back after a reload", lambda: RELOAD[0](), True),
+    ("  ...the plugins, the effect and its settings, the generator pad, the blend and the frame style", WAIT % """(() => { const o = oid(10);
+        const r = [MV.plugins.list().filter(p => !p.builtin).length === 6, MV.plugins.get('trails').version === '1.1.0', MV.mixer.values['trails1.decay'] === 0.95,
+          !MV.effects.find('mix', 'trails1').missing, MV.clips.pads[8].clip === 'gen:plasma', MV.clips.pool.has('gen:plasma'), MV.params.opt(o + '.blend') === 'plugin:soft_add',
+          MV.params.opt(o + '.frame.plugin') === 'stripes', MV.mixer.values[oid(8) + '.gen.palette'] === 3, MV.mixer.values['plug.soft_add.gain'] === 1]; window._prr = r; return r.every(x => x); })()""", True),
+    ("  ...(which part)", "window._prr", [True] * 10),
+    ("  ...the generator plays after the reload", WAIT % """(window._pr || (window._pr = (hideAll(), MV.clips.showPad(8), 1)), MV.mixer.fx.drawn().includes(oid(8)) && MV.mixer.fx.probe() > 0.05)""", True),
+    ("a plugin missing at load: its effect waits as a placeholder with its settings, and comes back when it is loaded", "(MV.clips.hide(oid(8)), MV.plugins.remove('trails'))", True),
+    ("  ...reload", lambda: RELOAD[0](), True),
+    ("  ...placeholder after the reload", """(() => { const i = MV.effects.find('mix', 'trails1'); return [!!i && i.missing, i && i.held.decay, !!MV.params.specs['trails1.decay'],
+        MV.params.opt('fx.chain.mix').find(e => e.uid === 'trails1').held.decay, /trails@1/.test(document.getElementById('plugList').textContent)]; })()""", [True, 0.95, False, 0.95, True]),
+    ("  ...loaded again", WAIT % """(window._pm || (window._pm = (MV.mixer.takeFiles([plugFile('trails')]), 1)), (() => { const i = MV.effects.find('mix', 'trails1'); return !!i && !i.missing && MV.mixer.values['trails1.decay'] === 0.95; })())""", True),
+    ("  ...tidy", FRAMES % """(() => { for (const id of ['trails1', 'dot_screen1']) MV.effects.remove('mix', id); for (const i of [10, 9, 8]) MV.clips.clearPad(i);
+        for (const p of MV.plugins.list()) MV.plugins.remove(p.id); MV.params.setOpt('fx.master', true); MV.mixer.tick();
+        return [MV.plugins.list().map(p => p.id), MV.effects.chain('mix').map(x => x.uid), JSON.parse(localStorage.getItem('mv.plugins.v1')), MV.mixer.fx.error()]; })()""",
+     [["mirror", "tile", "wave"], ["feedback1", "dither1"], [], 0]),
+]
+
+
 def make_videos(tmp):
     """Two tiny solid-colour clips, base64, or None without ffmpeg."""
     if not shutil.which("ffmpeg"):
@@ -2219,7 +2366,9 @@ try:
         call("Runtime.evaluate", {"expression": "window._vids = " + json.dumps(vids) + ";" + HELPERS})
         return ready and (after == before or "localStorage differs: " + str(before)[:200] + " -> " + str(after)[:200])
     RELOAD[0] = reload
-    checks = CHECKS + (CLIP_CHECKS + BLEND_CHECKS + ARR_CHECKS + PP_CHECKS + OV_CHECKS + MOD_CHECKS + NOSONG_CHECKS if vids else [])
+    checks = CHECKS + (CLIP_CHECKS + BLEND_CHECKS + ARR_CHECKS + PP_CHECKS + OV_CHECKS + MOD_CHECKS + NOSONG_CHECKS + PLUGIN_CHECKS if vids else [])
+    if os.environ.get("CHECK_GROUPS"):  # debugging aid: CHECK_GROUPS=PLUGIN_CHECKS runs just those lists, in order
+        checks = [c for g in os.environ["CHECK_GROUPS"].split(",") for c in globals()[g.strip()]]
     if os.environ.get("CHECKS_FILE"):  # debugging aid: run a JSON list of [name, js, want] instead
         checks = [tuple(c) for c in json.load(open(os.environ["CHECKS_FILE"]))]
     for name, js, want in checks:
