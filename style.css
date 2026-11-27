@@ -936,3 +936,11 @@ body.mode-perform.sized-arr #arrange { height: var(--arr-h); }
 /* A slider's value being typed (params.js editValue): sits where the readout was. */
 .row .valedit { grid-area: value; width: 7ch; justify-self: end; font: inherit; font-size: var(--fs-s); font-variant-numeric: tabular-nums; text-align: right; color: var(--text); background: var(--field); border: 1px solid var(--accent2); border-radius: 3px; padding: 0 4px; }
 .row output { cursor: text; }
+
+/* The load meter, always in the top bar's right corner. */
+#load { display: flex; align-items: center; gap: 6px; flex: none; padding-left: var(--s2); border-left: 1px solid var(--hair); cursor: default; }
+#load #cpu { width: 40px; }
+#load #cpuText { min-width: 9ch; text-align: right; }
+#topbar .btn, #topbar .status { white-space: nowrap; }
+/* Neither side squeezes under its contents (it would slide over the transport); spare room is shared. */
+.tbside, .tbside.right { flex: 1 0 auto; }
