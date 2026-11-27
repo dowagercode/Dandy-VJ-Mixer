@@ -28,6 +28,8 @@
     <div id="tempo"></div>
   </div>
   <div class="tbside right">
+    <button class="status" id="recOut" title="Record output: record the picture as you perform (Shift-R)"><i></i><span>Rec out</span></button>
+    <button class="learn" data-learn="rec.out" aria-label="MIDI learn: record output"></button>
     <button class="status" id="outLight" title="Output window: click to open or close it (O)"><i></i>Output</button>
     <button class="status" id="pushLight" title="Push screen: set it up in Setup"><i></i>Push</button>
     <button class="status" id="liveLight" title="Live: not connected. Click for Setup."><i></i>Live</button>
@@ -144,6 +146,20 @@
       </section>
 
       <section class="sbox">
+        <h2>Record output</h2>
+        <div class="actions">
+          <select id="recAudio" aria-label="Sound for Record output">
+            <option value="song">Song file</option>
+            <option value="input">Audio input…</option>
+            <option value="none">None</option>
+          </select>
+          <select id="recDevice" hidden aria-label="Audio input to record"></select>
+        </div>
+        <p id="recNote" class="hint" aria-live="polite"></p>
+        <p class="hint">The Rec out button in the top bar (Shift-R) records the picture as you perform, whatever the arrangement is doing. For Live's sound, pick an input that carries it (BlackHole or an interface loopback).</p>
+      </section>
+
+      <section class="sbox">
         <h2>Video mixer link</h2>
         <div id="linkSetup"></div>
         <p class="hint">Put the video-mixer-link device (the <code>video-mixer-link</code> folder) on Live's master track; the mixer finds it on this port.</p>
@@ -180,6 +196,7 @@
 <script src="src/dither.js"></script>
 <script src="src/audio.js"></script>
 <script src="src/export.js"></script>
+<script src="src/record.js"></script>
 <script src="src/output.js"></script>
 <script src="src/params.js"></script>
 <script src="src/effects.js"></script>
