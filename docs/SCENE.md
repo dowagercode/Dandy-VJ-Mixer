@@ -134,7 +134,7 @@ On the picture (Perform and Arrange modes):
 
 - Object buffers are as high as the picture (720 px), long side capped at 1280, instead of "about 960": then one 16:9 object filling the picture is drawn pixel for pixel, exactly as a clip was. A buffer only exists while needed (one per object, plus scratch buffers once it has effects, plus the frame buffer while a frame or shadow is on).
 - New objects land *in front*: object n gets z = +0.02·n (capped at 0.5) when created, not −0.02·n; with the camera on +Z, a larger z is nearer. Double-click / Reset puts z back to that value.
-- The frame's pixel grid is in the object's own buffer pixels, so frame pixels get smaller as the object moves away (they are part of the object). Default frame: off; style Bevel, width 3, pixel size = the mix Dither's, colour = the slot's colour.
+- The frame's Pixel size counts *picture* pixels, as the Dither's does: the frame pass turns it into the object's own pixels for where the object stands (depth and scale), so frame pixels are the same size on screen as the mix Dither's and look native at any distance (a turned object's far side gets slightly smaller cells). Default frame: off; style Bevel, width 3, pixel size = the mix Dither's, colour = the slot's colour.
 - Colours: an object takes its pad slot's colour (the four colours cycled by grid column), so it changes colour if Sort A–Z moves it to another column.
 - A first clip dropped shows by itself only while nothing else is showing (so a first drop shows something, but a batch does not fill the picture).
 - One-shot: a press while it plays starts it over; a press while it holds its last frame (End: hold) hides it. End: hide is the default.
@@ -143,6 +143,7 @@ On the picture (Perform and Arrange modes):
 - Shift-press on a pad restarts it (the spec), so "select without playing" moved to the pad's number corner only.
 - Scene ▶ restarts the slots of its row that already show; Shift-▶ adds the row without hiding the others.
 - Show and hide under the arrangement cut (no fade), as layers going blank did.
+- Front / Top / Side look at the orbit point from the current distance, or further back if needed to see every object showing (from right above at the same distance, objects stand edge on and spread in depth, so the view would mostly be empty).
 - The wheel over any object (not only the selected one) moves it in depth, and selects it. Overlay and view buttons show in Perform and Arrange only (not Stage or fullscreen).
 - The map moves only its own card's object (others are drawn faint), so the card never switches under the hand.
 - Tab / Shift-Tab cycle objects only when the focus is on the page or the picture, so Tab still moves between controls.

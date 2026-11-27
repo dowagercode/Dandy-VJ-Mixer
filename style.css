@@ -927,3 +927,4 @@ body.mode-perform.sized-arr #arrange { height: var(--arr-h); }
 .atracks { display: contents; }
 .arow.newtrack { height: 18px; }
 .arow.newtrack .aname { color: var(--faint); font-size: var(--fs-xs); }
+#targetName { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

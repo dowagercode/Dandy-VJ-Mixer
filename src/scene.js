@@ -103,8 +103,17 @@
   function view(which) {
     const c = camNow();
     const t = target(c);
-    const dist = Math.max(0.5, S.len(S.sub(t, c.pos)));
     if (which === 'reset') { resetCamera(); return; }
+    // From the same distance, or further back if that is what it takes to see
+    // every object showing (from above, objects stand edge on and spread in depth).
+    let reach = 0;
+    for (const id of MV.clips.objectIds()) {
+      if (!MV.clips.visible(id)) continue;
+      const o = objState(id);
+      const [hw, hh] = half(id, o);
+      reach = Math.max(reach, S.len(S.sub([o.x, o.y, o.z], t)) + Math.hypot(hw, hh));
+    }
+    const dist = Math.max(0.5, S.len(S.sub(t, c.pos)), (reach * 1.1) / c.tan);
     if (which === 'front') lookAt(t, 0, 0, dist, 0);
     else if (which === 'top') lookAt(t, 0, -90, dist, 0);
     else if (which === 'side') lookAt(t, 90, 0, dist, 0);

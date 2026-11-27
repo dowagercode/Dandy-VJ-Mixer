@@ -879,12 +879,12 @@ CLIP_CHECKS = [
         [MV.clips.shownIds(), MV.clips.pads.length, JSON.stringify(MV.clips.pads.slice(0, 2)) === JSON.stringify(_padsBefore)])""",
      [["o1", "o2"], 16, True]),
     # frames: pixel art from the dither patterns, outside the clip. Red alone at half scale fills 320..960 x 180..540.
-    ("a frame draws a border outside the clip", FRAMES % """(() => { MV.clips.hide('o2'); MV.mixer.setValue('o1.scale', 0.5);
+    ("a frame draws a border outside the clip, its pixel size in picture pixels", FRAMES % """(() => { MV.clips.hide('o2'); MV.mixer.setValue('o1.scale', 0.5);
         ['frame.on', 'frame.style', 'frame.width', 'frame.px', 'frame.light'].forEach((k, i) => MV.mixer.setValue('o1.' + k, [1, 0, 4, 4, 0.5][i])); MV.mixer.tick();
-        const f = rgbAt(640, 720 - 544), out = rgbAt(640, 720 - 560), inside = rgbAt(640, 720 - 536);
+        const f = rgbAt(640, 720 - 548), out = rgbAt(640, 720 - 566), inside = rgbAt(640, 720 - 536);
         return [inside, f.some(v => v > 0) && f.join() !== '255,0,0', out, MV.mixer.fx.extent('o1').hh > 1]; })()""", [[255, 0, 0], True, [0, 0, 0], True]),
     ("  ...bevel: lit along the top, shadowed along the bottom", FRAMES % """(MV.mixer.setValue('o1.frame.style', 1), MV.mixer.tick(),
-        (top => (bot => [top > bot + 60, bot > 0])(rgbAt(640, 720 - 544).reduce((a, b) => a + b)))(rgbAt(640, 720 - 176).reduce((a, b) => a + b)))""", [True, True]),
+        (top => (bot => [top > bot + 60, bot > 0])(rgbAt(640, 720 - 548).reduce((a, b) => a + b)))(rgbAt(640, 720 - 172).reduce((a, b) => a + b)))""", [True, True]),
     ("  ...dither edge: frame cells and empty cells across the band, on a crisp grid", FRAMES % """(() => { MV.mixer.setValue('o1.frame.style', 2); MV.mixer.setValue('o1.frame.width', 8); MV.mixer.tick();
         const px = MV.mixer.fx.pixels(); let lit = 0, dark = 0;
         for (let y = 720 - 572; y < 720 - 542; y++) for (let x = 400; x < 880; x++) { const i = (y * 1280 + x) * 4; if (px[i] + px[i + 1] + px[i + 2] > 30) lit++; else dark++; }
@@ -892,7 +892,7 @@ CLIP_CHECKS = [
     ("  ...a dithered shadow down and to the right of it", FRAMES % """(() => { MV.mixer.setValue('o1.frame.style', 0); MV.mixer.setValue('o1.frame.width', 4); MV.mixer.setValue('o1.frame.shadow', 0.5);
         MV.clips.show('o2'); MV.mixer.setValue('o2.z', -1); MV.mixer.setValue('o2.scale', 2); MV.mixer.tick();
         const px = MV.mixer.fx.pixels(); let blue = 0, black = 0;
-        for (let y = 300; y < 340; y++) for (let x = 969; x < 973; x++) { const i = (y * 1280 + x) * 4; if (px[i + 2] > 200) blue++; else if (px[i + 2] < 30) black++; }
+        for (let y = 300; y < 340; y++) for (let x = 978; x < 987; x++) { const i = (y * 1280 + x) * 4; if (px[i + 2] > 200) blue++; else if (px[i + 2] < 30) black++; }
         return [blue > 20, black > 20, rgbAt(1100, 360)]; })()""", [True, True, [0, 0, 255]]),
     ("  ...the frame is saved and has its own pattern", "(MV.params.setOpt('o1.frame.pat', 'bayer8'), MV.mixer.fillPatterns(), [MV.mixer.values['o1.frame.on'], document.querySelector('[data-target=o1] .patrow select').value])",
      [1, "bayer8"]),
@@ -946,12 +946,12 @@ CLIP_CHECKS = [
         sev('pointerdown', r.left + 20, y); sev('pointermove', r.left + 60, y); sev('pointermove', r.left + 160, y); sev('pointerup', r.left + 160, y); MV.mixer.tick();
         const v = MV.mixer.values; return [Math.round(v['cam.yaw']), Math.round(Math.hypot(v['cam.x'], v['cam.z']) * 1000) / 1000, a, rgbAt(900, 400)]; })()""",
      [-42, 2.747, [255, 0, 0], [0, 0, 0]]),
-    ("  ...the view buttons: Top looks down, Front looks straight on, Reset puts it back", """(() => { const b = (k) => document.querySelector('#stage .viewbtns [data-view=' + k + ']');
+    ("  ...the view buttons: Top looks down, Front looks straight on (far enough back to see every object), Reset puts it back", """(() => { const b = (k) => document.querySelector('#stage .viewbtns [data-view=' + k + ']');
         b('top').click(); const v = MV.mixer.values; const top = [Math.round(v['cam.pitch']), Math.round(v['cam.y'] * 1000) / 1000];
         b('side').click(); const side = [Math.round(v['cam.yaw']), Math.round(v['cam.x'] * 1000) / 1000];
         b('front').click(); const front = [v['cam.yaw'], v['cam.pitch'], Math.round(v['cam.z'] * 1000) / 1000];
         b('reset').click(); return [top, side, front, [v['cam.x'], v['cam.z'].toFixed(3), v['cam.fov']]]; })()""",
-     [[-90, 2.747], [90, 2.747], [0, 0, 2.747], [0, "2.747", 40]]),
+     [[-90, 3.082], [90, 3.082], [0, 0, 3.082], [0, "2.747", 40]]),
     ("  ...right-drag pans, the wheel on empty space dollies", """(() => { const r = document.getElementById('out').getBoundingClientRect(); const x = r.left + 30, y = r.top + 30;
         sev('pointerdown', x, y, {button: 2}); sev('pointermove', x + 50, y, {button: 2}); sev('pointerup', x + 50, y, {button: 2}); const px = MV.mixer.values['cam.x'];
         sev('wheel', x, y, {deltaY: -100}); const z = MV.mixer.values['cam.z']; MV.scene.resetCamera(); return [px < -0.1, z < 2.6, MV.mixer.values['cam.z'].toFixed(3)]; })()""",

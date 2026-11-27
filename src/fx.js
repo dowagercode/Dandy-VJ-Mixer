@@ -207,7 +207,8 @@ void main() {
 
   // The frame pass. The output is the object's picture with uPad pixels added on
   // every side. Inside the clip's own rectangle the picture is kept as it is.
-  // Around it, a border uB pixels wide on a grid of uCell pixels (anchored at the
+  // Around it, a border uB pixels wide on a grid of uCell pixels (the frame's
+  // Pixel size in picture pixels, turned into the object's own; anchored at the
   // border's outer corner, so the clip's edge is a grid line): each cell works out
   // a value for its style and quantises it with the dither pattern's threshold at
   // that cell, so the border is crisp pixel art. Behind it all, a drop shadow: the
@@ -1005,7 +1006,10 @@ ${body}
     // The frame pass for an object (f: its frame settings), or its chain's picture
     // as it is when it has neither frame nor shadow. Sets o.tex, o.premul, o.pad
     // (pixels added on each side) and o.border (the frame's width in pixels).
-    function framePass(o, f, patKey) {
+    // perPx: the object's buffer pixels per picture pixel where it stands, so the
+    // frame's grid is the same size on the screen as the mix Dither's pixels
+    // (Pixel size counts picture pixels), whatever the object's depth and scale.
+    function framePass(o, f, patKey, perPx) {
       const shadow = f.shadow > 0.004;
       if (!(f.on || shadow)) {
         o.tex = o.out;
@@ -1013,11 +1017,11 @@ ${body}
         o.pad = o.border = 0;
         return;
       }
-      const cell = Math.max(1, Math.round(f.px));
+      const cell = Math.max(0.5, Math.max(1, Math.round(f.px)) * Math.min(40, perPx || 1));
       const width = Math.max(1, Math.round(f.width));
       const B = f.on ? width * cell : 0;
       const off = shadow ? Math.max(2, Math.round(width / 2) + 1) * cell : 0;
-      const P = B + off;
+      const P = Math.ceil(B + off);
       const w = o.size.w + 2 * P;
       const h = o.size.h + 2 * P;
       if (!o.framed || o.framed.w !== w || o.framed.h !== h) {
@@ -1263,8 +1267,9 @@ ${body}
           gl.uniform1f(u.uTime, t);
           gl.uniform1f(u.uAspect, W / H);
           pass(mix);
-          for (const { o, s } of list) {
-            framePass(o, s.frame || {}, s.id + ':frame');
+          for (const { o, s, d } of list) {
+            const perPx = (o.size.h * Math.max(0.05, d) * cam.tan) / (Math.max(0.01, s.scale) * H);
+            framePass(o, s.frame || {}, s.id + ':frame', perPx);
             const ax = o.size.w / o.size.h;
             o.ext = { hw: ax + (2 * o.border) / o.size.h, hh: 1 + (2 * o.border) / o.size.h, aspect: ax };
             if (s.alpha > 0.001 && s.scale > 0) drawQuad(o, s, cam.viewProj);
