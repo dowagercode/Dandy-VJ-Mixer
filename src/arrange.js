@@ -92,8 +92,8 @@
     if (P.specs[id]) return /\.speed$/.test(id) ? null : 'slider';
     const fx = MV.effects.kindOf(id);
     if (fx) return fx;
-    if (/^o\d+\.blend$/.test(id)) return 'choice';
-    if (/^o\d+\.3d$/.test(id)) return 'toggle'; // a layer's 3D switch (layers.js)
+    if (/^[og]\d+\.blend$/.test(id)) return 'choice';
+    if (/^[og]\d+\.3d$/.test(id)) return 'toggle'; // a layer's or group's 3D switch (layers.js)
     return null;
   }
 
@@ -113,6 +113,9 @@
       const what = m[2] === 'blend' ? 'Blend' : m[2] === '3d' ? '3D' : P.specs[id] ? (/^frame\./.test(m[2]) && m[2] !== 'frame.on' ? 'Frame ' : '') + P.specs[id].label : m[2];
       return 'Object ' + m[1] + ' ' + what;
     }
+    // A group of layers (groups.js): its lanes are named "Group 2 X", ...
+    const g = /^g(\d+)\.(.+)$/.exec(id);
+    if (g) return 'Group ' + g[1] + ' ' + (g[2] === 'blend' ? 'Blend' : g[2] === '3d' ? '3D' : P.specs[id] ? P.specs[id].label : g[2]);
     if (/^cam\./.test(id)) return 'Camera ' + (P.specs[id] ? P.specs[id].label : id.slice(4));
     if (id === 'bassAmt') return 'Bass amount';
     if (id === 'midAmt') return 'Mid amount';
@@ -127,6 +130,7 @@
     const ids = Object.keys(P.specs).filter(kind);
     ids.push(...MV.effects.switchIds());
     for (const o of MV.clips.objectIds()) ids.push(o + '.blend', o + '.3d');
+    if (MV.groups) for (const g of MV.groups.ids()) ids.push(g + '.blend', g + '.3d');
     return ids;
   }
 
@@ -891,7 +895,7 @@
     }
     // An object's lanes are kept while it is gone (a cleared pad, brought back by
     // Undo): hidden and silent, as an effect's lanes wait for their effect.
-    for (const id of Object.keys(arr.lanes)) if ((!kind(id) && !/^o\d+\./.test(id)) || !Array.isArray(arr.lanes[id])) delete arr.lanes[id];
+    for (const id of Object.keys(arr.lanes)) if ((!kind(id) && !/^[og]\d+\./.test(id)) || !Array.isArray(arr.lanes[id])) delete arr.lanes[id];
     sel = null;
     hover = null;
     readout = null;

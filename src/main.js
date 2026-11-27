@@ -55,7 +55,7 @@
   // group of its own per object, all under the Object tab; 'obj' is that tab with
   // no object selected). The mix and each object have their own chain of effects
   // (src/effects.js), each effect a card.
-  const TARGETS = [{ key: 'mix' }, { key: 'cam' }, { key: 'obj' }];
+  const TARGETS = [{ key: 'mix' }, { key: 'cam' }, { key: 'obj' }, { key: 'sel' }];
   const targetOf = (key) => TARGETS.find((t) => t.key === key);
 
   const STEP = 1 / 60;
@@ -309,7 +309,7 @@
   // behind 'more'. The others fold to a line with their name, On and a few values.
   // Saved per tab as opt 'ui.open.<tab>': an effect's uid, 'clip' or 'output'.
   const openCard = {};
-  function where(target) { return target === 'mix' ? 'the whole mix' : target === 'cam' ? 'the camera' : 'object ' + target.slice(1); }
+  function where(target) { return target === 'mix' ? 'the whole mix' : target === 'cam' ? 'the camera' : target === 'sel' ? 'the selection' : (target[0] === 'g' ? 'group ' : 'object ') + target.slice(1); }
 
   function selectCard(target, uid) {
     selCard = target && uid ? { target, uid } : null;
@@ -878,6 +878,216 @@
     fx.setPattern(t.key + ':frame', pat);
   }
 
+  // A group's cards (groups.js): a note, Blend and Opacity on top, its Transform
+  // (with the 3D switch, Reset and Ungroup), then its effect chain.
+  function addGroupTarget(id) {
+    if (targetOf(id)) return;
+    const t = { key: id, grp: id };
+    TARGETS.push(t);
+    makeGroup(t, 'mix');
+    const top = (t.topEl = el('div', 'otop'));
+    t.flatNote = el('p', 'hint gnote');
+    const brow = el('div', 'prow');
+    const bl = el('label', '', 'Blend');
+    const blend = (t.blendEl = el('select'));
+    blend.id = 'blend-' + id;
+    bl.htmlFor = blend.id;
+    blend.title = 'How this group is laid over what is under it. Any blend but Normal draws the group as one picture.';
+    MV.clips.fillBlends(blend);
+    blend.value = P.opt(id + '.blend', 0);
+    blend.addEventListener('change', () => P.setOpt(id + '.blend', parseInt(blend.value, 10)));
+    brow.append(bl, blend);
+    top.append(t.flatNote, brow, P.row(id + '.opacity'));
+    t.group.append(top);
+    const XF = XFORM.filter((k) => k !== 'opacity').map((k) => id + '.' + k);
+    const xf = plainCard(t, 'transform', 'Transform', XF, XF);
+    const d3row = el('div', 'd3row');
+    const d3 = (t.d3El = el('button', 'btn sm', '3D'));
+    d3.title = 'Off: a 2D group, its transform flat on the picture (X, Y, Rotate Z, Scale). On: a 3D group, moved and turned in the space.';
+    d3.dataset.map = id + '.3d';
+    d3.addEventListener('click', () => P.target(id + '.3d').fire());
+    t.d3Note = el('span', 'hint', '2D group: turn on 3D to use Z, Rotate X and Rotate Y');
+    d3row.append(d3, P.learnDot(id + '.3d', '3D on or off for ' + where(id)), t.d3Note);
+    xf.insertBefore(d3row, xf.children[1]);
+    for (const k of ['z', 'rx', 'ry']) { const r = P.rowParts(id + '.' + k); if (r) r.row.classList.add('d3only'); }
+    t.xfCard = xf;
+    const tools = el('div', 'xtools');
+    const reset = el('button', 'btn sm', 'Reset');
+    reset.title = 'The group\'s transform back: its layers where they were when it was made';
+    reset.addEventListener('click', () => P.target(id + '.reset').fire());
+    const ung = el('button', 'btn sm', 'Ungroup');
+    ung.title = 'Take the layers out of the group (⇧⌘G), keeping them where they are on the picture';
+    ung.addEventListener('click', () => MV.layers.ungroup(id));
+    tools.append(reset, P.learnDot(id + '.reset', 'reset ' + where(id)), ung);
+    xf.insertBefore(tools, xf.children[2]);
+    t.group.append(xf);
+    addMenu(t);
+    placeCards(t);
+    unfold(t.key, P.opt('ui.open.' + t.key, 'transform'));
+    markDriven();
+  }
+
+  function removeGroupTarget(id) {
+    const t = targetOf(id);
+    if (!t) return;
+    t.group.remove();
+    TARGETS.splice(TARGETS.indexOf(t), 1);
+    P.dropOpt('ui.open.' + id);
+    if (selected === id) select('obj');
+  }
+
+  // The Selection tab (several layers selected): the settings they share, set on
+  // all of them at once. A setting where they differ shows "—" until it is changed.
+  const SEL_LOOK = ['fade', 'bright', 'contrast', 'sat', 'hue', 'speed'];
+  function selIds(objectsOnly) {
+    const out = [];
+    for (const id of MV.layers.selection()) {
+      if (!objectsOnly) out.push(id);
+      else out.push(...MV.layers.objectsOf(id));
+    }
+    return Array.from(new Set(out)).filter((id) => P.specs[id + '.x']);
+  }
+  // A slider row for setting k on every selected layer that has it.
+  function multiRow(t, k, objectsOnly) {
+    const row = el('div', 'mrow');
+    const label = el('label', '', '');
+    const out = el('output');
+    const range = el('input');
+    range.type = 'range';
+    range.min = 0; range.max = 1; range.step = 0.001;
+    range.setAttribute('aria-label', k + ' of the selection');
+    range.addEventListener('input', () => {
+      for (const id of selIds(objectsOnly)) {
+        const pid = id + '.' + k;
+        if (!P.specs[pid]) continue;
+        P.set(pid, P.denorm(pid, parseFloat(range.value)));
+        if (MV.midi) MV.midi.touched(pid);
+      }
+    });
+    range.addEventListener('dblclick', () => { for (const id of selIds(objectsOnly)) if (P.specs[id + '.' + k]) P.reset(id + '.' + k); });
+    row.append(label, out, range);
+    (t.multi = t.multi || []).push({ k, objectsOnly, label, out, range, row });
+    return row;
+  }
+  function multiSelect(t, k, list, objectsOnly, title) {
+    const row = el('div', 'prow');
+    const l = el('label', '', title);
+    const s = el('select');
+    s.id = 'sel-' + k;
+    l.htmlFor = s.id;
+    s.add(new Option('—', ''));
+    for (const [v, name] of list) s.add(new Option(name, v));
+    s.addEventListener('change', () => {
+      if (s.value === '') return;
+      for (const id of selIds(objectsOnly)) {
+        if (k === 'blend') P.setOpt(id + '.blend', parseInt(s.value, 10));
+        else if (P.specs[id + '.' + k]) P.set(id + '.' + k, parseFloat(s.value));
+      }
+    });
+    row.append(l, s);
+    (t.msel = t.msel || []).push({ k, s, objectsOnly });
+    return row;
+  }
+  function buildSelTarget() {
+    const t = targetOf('sel');
+    makeGroup(t, 'mix');
+    const head = (t.headEl = el('p', 'hint selnames'));
+    const tools = el('div', 'xtools');
+    const grp = el('button', 'btn sm', 'Group');
+    grp.title = 'Put the selected layers in a group (⌘G / Ctrl-G)';
+    grp.addEventListener('click', () => P.target('layer.group').fire());
+    const none = el('button', 'btn sm', 'Select none');
+    none.title = 'Let the selection go (Esc on the picture)';
+    none.addEventListener('click', () => MV.layers.select([]));
+    tools.append(grp, none);
+    const top = el('div', 'otop');
+    // Blend: the menu with its groups, plus "—" for mixed.
+    const bsel = multiSelect(t, 'blend', [], false, 'Blend');
+    const bs = bsel.querySelector('select');
+    const tmp = el('select');
+    MV.clips.fillBlends(tmp);
+    for (const child of Array.from(tmp.children)) bs.append(child);
+    top.append(bsel, multiRow(t, 'opacity', false));
+    const d3row = el('div', 'd3row');
+    const d3 = (t.d3El = el('button', 'btn sm', '3D'));
+    d3.title = 'Every selected layer 2D or 3D (lit: all 3D; half: some)';
+    d3.addEventListener('click', () => {
+      const list = selIds(false);
+      const on = !list.every((id) => MV.layers.is3d(id));
+      for (const id of list) MV.layers.set3d(id, on);
+    });
+    d3row.append(d3);
+    top.append(d3row);
+    t.group.append(head, tools, top);
+    // Frame: on / off and style, for the objects in the selection.
+    const fr = el('div', 'fxcard open selcard');
+    const fh = el('div', 'fxhead');
+    fh.append(el('b', '', 'Frame'));
+    const fon = (t.frameOn = el('button', 'btn sm', 'On'));
+    fon.title = 'Every selected object\'s frame on or off';
+    fon.addEventListener('click', () => {
+      const list = selIds(true);
+      const on = !list.every((id) => P.values[id + '.frame.on'] >= 0.5);
+      for (const id of list) P.set(id + '.frame.on', on ? 1 : 0);
+    });
+    fh.append(fon);
+    fr.append(fh, multiSelect(t, 'frame.style', MV.clips.frameStyles.map((n, i) => [String(i), n]), true, 'Style'));
+    const look = el('div', 'fxcard open selcard');
+    const lh = el('div', 'fxhead');
+    lh.append(el('b', '', 'Look'));
+    look.append(lh);
+    for (const k of SEL_LOOK) look.append(multiRow(t, k, true));
+    const mp = el('div', 'fxcard open selcard');
+    const mh = el('div', 'fxhead');
+    mh.append(el('b', '', 'Map'));
+    mp.append(mh, MV.scene.mapFor('sel'));
+    t.group.append(fr, look, mp);
+  }
+  function paintSel(t) {
+    const all = selIds(false);
+    const objs = selIds(true);
+    const names = all.map((id) => (MV.layers.isGroup(id) ? MV.groups.name(id) : (MV.clips.padOf(id) + 1) + ' · ' + (MV.clips.objectName(id).split(' · ')[1] || ''))).join(', ');
+    const txt = all.length + ' layers selected: ' + names + '. Drag, turn and scale them together on the picture; Shift-click to add or take one away.';
+    if (t.headEl.textContent !== txt) t.headEl.textContent = txt;
+    const same = (vals) => vals.length && vals.every((x) => Math.abs(x - vals[0]) < 1e-6);
+    for (const m of t.multi) {
+      const list = (m.objectsOnly ? objs : all).filter((id) => P.specs[id + '.' + m.k]);
+      const sp = list.length ? P.specs[list[0] + '.' + m.k] : null;
+      if (!sp) { m.row.hidden = true; continue; }
+      m.row.hidden = false;
+      if (m.label.textContent !== sp.label) m.label.textContent = sp.label;
+      const vals = list.map((id) => P.values[id + '.' + m.k]);
+      const one = same(vals);
+      const text = one ? sp.fmt(vals[0]) : '—';
+      if (m.out.textContent !== text) m.out.textContent = text;
+      m.row.classList.toggle('mixed', !one);
+      if (document.activeElement !== m.range) {
+        const nv = String(P.norm(list[0] + '.' + m.k, vals[0]));
+        if (m.range.value !== nv) m.range.value = nv;
+      }
+    }
+    for (const m of t.msel) {
+      const list = (m.objectsOnly ? objs : all);
+      const vals = list.map((id) => (m.k === 'blend' ? P.opt(id + '.blend', 0) : Math.round(P.values[id + '.' + m.k])));
+      const v = vals.length && vals.every((x) => x === vals[0]) ? String(vals[0]) : '';
+      if (m.s.value !== v && document.activeElement !== m.s) m.s.value = v;
+    }
+    const d3s = all.map((id) => MV.layers.is3d(id));
+    t.d3El.classList.toggle('on', d3s.length > 0 && d3s.every(Boolean));
+    t.d3El.classList.toggle('mixed', d3s.some(Boolean) && !d3s.every(Boolean));
+    const fr = objs.map((id) => P.values[id + '.frame.on'] >= 0.5);
+    t.frameOn.classList.toggle('on', fr.length > 0 && fr.every(Boolean));
+    t.frameOn.classList.toggle('mixed', fr.some(Boolean) && !fr.every(Boolean));
+  }
+
+  // The selection changed (layers.js): the Object tab shows it.
+  function selectionChanged(ids, prim) {
+    if (ids.length > 1) select('sel');
+    else if (prim && MV.layers.isGroup(prim)) select(prim);
+    else if (prim) { if (selected !== prim) { placeCard(prim); select(prim); } }
+    else select('mix'); // nothing selected: back to the Mix, as a click on empty space always did
+  }
+
   function buildInspector() {
     for (const b of BANDS) P.define(b.spec);
     P.define(FPS);
@@ -915,7 +1125,9 @@
     makeGroup(noneT, 'mix');
     noneT.group.append(el('p', 'hint', 'No object selected. Click an object in the picture, or a pad, to see its settings here.'));
 
+    buildSelTarget();
     for (const id of MV.clips.objectIds()) addObjectTarget(id);
+    for (const id of MV.groups.ids()) addGroupTarget(id);
     FX.onChange(chainChanged);
 
     fillPatterns();
@@ -928,6 +1140,7 @@
       if (!t) return;
       for (const inst of FX.chain(t.key)) FX.reset(t.key, inst.uid);
       if (t.obj) for (const k of XFORM.concat(LOOK_ROWS, FRAME_ROWS)) { if (P.specs[t.key + '.' + k]) P.reset(t.key + '.' + k); }
+      else if (t.grp) for (const k of XFORM) P.reset(t.key + '.' + k);
       else if (t.key === 'cam') MV.scene.resetCamera();
       else if (t.key === 'mix') P.reset(FPS.id);
     });
@@ -976,10 +1189,10 @@
     const t = targetOf(selected);
     if (!t || !t.group) return;
     $('crumb').style.setProperty('--c', MV.colours.css(t.obj ? MV.colours.keyOf(t.obj) : 'mix'));
-    const name = t.obj ? MV.clips.objectName(t.obj) : t.key === 'cam' ? 'Camera' : t.key === 'obj' ? 'Object' : 'Mix';
+    const name = t.obj ? MV.clips.objectName(t.obj) : t.grp ? MV.groups.name(t.grp) : t.key === 'sel' ? 'Selection · ' + MV.layers.selection().length + ' layers' : t.key === 'cam' ? 'Camera' : t.key === 'obj' ? 'Object' : 'Mix';
     if ($('targetName').textContent !== name) { $('targetName').textContent = name; $('targetName').title = name; }
     const c = t.group.querySelector(':scope > .fxcard.open .fxhead b');
-    const card = c ? c.textContent : '';
+    const card = c && t.key !== 'sel' ? c.textContent : '';
     if ($('crumbCard').textContent !== card) $('crumbCard').textContent = card;
     if ($('crumbClip').textContent !== '') $('crumbClip').textContent = '';
   }
@@ -1011,6 +1224,20 @@
         t.d3El.classList.toggle('on', on3);
         t.xfCard.classList.toggle('flat', !on3);
       }
+      if (t.grp && t.key === selected) {
+        const b = String(P.opt(t.key + '.blend', 0));
+        if (t.blendEl.value !== b) t.blendEl.value = b;
+        const on3 = MV.layers.is3d(t.key);
+        t.d3El.classList.toggle('on', on3);
+        t.xfCard.classList.toggle('flat', !on3);
+        const why = MV.groups.flattenWhy(t.key);
+        const n = MV.layers.members(t.key).length;
+        const note = (why ? 'Effects flatten this group: it is drawn as one picture (because of ' + why.join(', ') + '), then laid over what is under it.'
+          : 'Its ' + n + (n === 1 ? ' layer is' : ' layers are') + ' drawn in the scene under the group\'s transform. Effects flatten this group (as do a blend or opacity under 100%).');
+        if (t.flatNote.textContent !== note) t.flatNote.textContent = note;
+        t.flatNote.classList.toggle('on', !!why);
+      }
+      if (t.key === 'sel' && selected === 'sel') paintSel(t);
     }
     for (const k in tabEls) tabEls[k].classList.toggle('lit', lit[k]);
     paintCrumb();
@@ -1136,7 +1363,7 @@
     if (id === 'scene.auto') return !!P.opt(id, false);
     if (/^o\d+\.show$/.test(id)) return MV.clips.visible(id.slice(0, -5));
     if (/^o\d+\.frame\.on$/.test(id)) return P.values[id] >= 0.5;
-    if (/^o\d+\.3d$/.test(id)) return MV.layers.is3d(id.slice(0, -3));
+    if (/^[og]\d+\.3d$/.test(id)) return MV.layers.is3d(id.slice(0, -3));
     if (id === 'arr.rec') return MV.arr.armed;
     if (id === 'rec.out') return MV.recorder.active;
     if (id === 'arr.follow') return MV.arr.following;
@@ -1397,6 +1624,8 @@
     { label: 'Layer: 3D on / off', id: 'layer.3d' },
     { label: 'Layers: all 2D', id: 'layer.all2d' },
     { label: 'Layers: all 3D', id: 'layer.all3d' },
+    { label: 'Group objects', id: 'layer.group', keys: '⌘G' },
+    { label: 'Ungroup', id: 'layer.ungroup', keys: '⇧⌘G' },
   ];
   function paletteItems() {
     const out = [];
@@ -1418,9 +1647,9 @@
     [['stage', 'Stage', '1'], ['perform', 'Perform', '2'], ['arrange', 'Arrange', '3'], ['setup', 'Setup', '4']]
       .forEach(([m, name, k]) => push({ label: 'Mode: ' + name, kind: 'action', keys: k, run: () => setMode(m) }));
     const tab = targetOf(selected);
-    if (tab && (tab.key === 'mix' || tab.obj)) {
+    if (tab && (tab.key === 'mix' || tab.obj || tab.grp)) {
       for (const type of FX.MENU) {
-        push({ label: 'Add effect: ' + TYPES[type].name + ' to ' + (tab.obj ? 'Object ' + tab.obj.slice(1) : 'Mix'), kind: 'action',
+        push({ label: 'Add effect: ' + TYPES[type].name + ' to ' + (tab.obj ? 'Object ' + tab.obj.slice(1) : tab.grp ? MV.groups.name(tab.grp) : 'Mix'), kind: 'action',
           run: () => { if (mode === 'setup' || mode === 'stage') setMode('perform'); if (!panes().inspector) togglePane('inspector', true); addEffect(selected, type); } });
       }
     }
@@ -1550,7 +1779,16 @@
       }
       if (n === MAX_PASSES) acc = 0; // fell behind (slow rate or hidden tab); don't try to catch up
       state.objects = MV.clips.state();
-      for (const s of state.objects) s.chain = chains[s.id] || [];
+      // Groups (groups.js): each object where its groups put it, and the tree to draw.
+      const R = MV.groups.resolve();
+      for (const s of state.objects) {
+        s.chain = chains[s.id] || [];
+        const L = R.local.get(s.id);
+        if (L) { const o = L.state; s.x = o.x; s.y = o.y; s.z = o.z; s.rx = o.rx; s.ry = o.ry; s.rz = o.rz; s.scale = o.scale; s.d3 = L.d3; }
+      }
+      const withChains = (list) => { for (const e of list) if (typeof e !== 'string') { e.chain = chains[e.group] || []; withChains(e.children); } };
+      withChains(R.tree);
+      state.tree = R.tree;
       state.chain = chains.mix;
       state.camera = MV.scene.camera();
       state.order = MV.layers.order();
@@ -1604,12 +1842,20 @@
     $('stage').addEventListener('pointerdown', pickAt, true); // the key's eyedropper, before scene.js
     window.addEventListener('keydown', (e) => { if (e.key === 'Escape' && pickArmed) armPick(null); });
     MV.format.init({ fx, canvas: $('out'), stage: $('stage') });
-    MV.layers.init({ box: $('layers'), onBuilt: () => midiHost.onMaps() });
+    MV.groups.onGroups = (what) => {
+      if (what.added && TARGETS.some((t) => t.key === 'mix' && t.group)) addGroupTarget(what.added);
+      if (what.removed) removeGroupTarget(what.removed);
+      midiHost.onMaps();
+      if (MV.arr && MV.arr.refresh) MV.arr.refresh();
+    };
+    MV.layers.init({ fx, box: $('layers'), onBuilt: () => midiHost.onMaps() });
+    MV.layers.onSelection = selectionChanged;
     // A pad (or a click on an object in the picture) opens the Object tab with the
     // pad's card on top; a click on empty space goes back to the Mix.
     MV.clips.onSelect = (pad, id) => {
       placeCard(id);
-      select(id || 'mix');
+      const many = MV.layers.selection().length > 1;
+      select(many ? 'sel' : id || 'mix');
       midiHost.onMaps();
     };
     // Objects come and go with their pads: their groups follow.
@@ -1676,6 +1922,12 @@
       if ((e.metaKey || e.ctrlKey) && !e.altKey && (e.key === 'k' || e.key === 'K') && !typing(e)) {
         e.preventDefault();
         MV.palette.open();
+        return;
+      }
+      // ⌘G / Ctrl-G groups the selected layers, ⇧⌘G ungroups.
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && (e.key === 'g' || e.key === 'G') && !typing(e)) {
+        e.preventDefault();
+        P.target(e.shiftKey ? 'layer.ungroup' : 'layer.group').fire();
         return;
       }
       if (e.metaKey || e.ctrlKey || e.altKey) return;

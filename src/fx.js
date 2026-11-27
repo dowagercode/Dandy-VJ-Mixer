@@ -256,13 +256,20 @@ vec3 blend(vec3 d, vec3 s, int m) {
   if (m == 26) return setLum(d, lum(s));                  // luminosity
   return s;                                               // normal
 }
+// The backdrop is premultiplied: opaque in the mix, perhaps not in a flattened
+// group's own picture (groups.js). Where it is transparent the layer shows as it
+// is (W3C compositing: Cs' = (1 - ab) Cs + ab B(Cb, Cs), then source-over); over
+// the opaque mix that is exactly mix(d, B, a).
 void main() {
   vec4 c = texture(uTex, vUv);
   if (uPremul < 0.5) c.rgb *= c.a;
-  vec3 d = texture(uDst, gl_FragCoord.xy / uRes).rgb;
+  vec4 D = texture(uDst, gl_FragCoord.xy / uRes);
+  vec3 d = D.a > 0.0 ? D.rgb / D.a : vec3(0.0);
   float a = c.a * uAlpha;
   vec3 s = c.a > 0.0 ? c.rgb / c.a : vec3(0.0);
-  outColor = vec4(mix(d, clamp(blend(d, s, uMode), 0.0, 1.0), a), 1.0);
+  vec3 b = clamp(blend(d, s, uMode), 0.0, 1.0);
+  vec3 x = D.a >= 1.0 ? b : mix(s, b, D.a);
+  outColor = vec4(mix(D.rgb, x, a), a + D.a * (1.0 - a));
 }`;
 
   // Matte layers (Resolve's Alpha, Inverted Alpha, Lum, Inverted Lum): the layer
@@ -519,6 +526,18 @@ in vec2 vUv;
 out vec4 outColor;
 uniform sampler2D uTex;
 void main() { outColor = texture(uTex, vUv); }`;
+
+  // A flattened group's picture (premultiplied) to straight colour, as an
+  // object's chain gets it, for the group's own chain.
+  const UNPREMUL = `#version 300 es
+precision highp float;
+in vec2 vUv;
+out vec4 outColor;
+uniform sampler2D uTex;
+void main() {
+  vec4 c = texture(uTex, vUv);
+  outColor = c.a > 0.0 ? vec4(c.rgb / c.a, c.a) : vec4(0.0);
+}`;
 
   const COPY = `#version 300 es
 precision highp float;
@@ -843,6 +862,7 @@ ${body}
     const dither = program(gl, DITHER);
     const fade = program(gl, FADE);
     const keepProg = program(gl, KEEP);
+    const unpremul = program(gl, UNPREMUL);
     const frameProg = program(gl, FRAME);
     const quadProg = program(gl, QUAD, VERT3D);
     const quadBlend = program(gl, QUADBLEND, VERT3D);
@@ -1415,10 +1435,12 @@ ${body}
     // Draw one object's quad into the mix: normal blend straight in (Foreground and
     // Chroma key too: the key was done before the frame pass), a matte layer into
     // the matte, the other modes through a copy of what is there.
-    function drawQuad(o, s, vp) {
+    function drawQuad(o, s, vp, dst) {
+      dst = dst || mix;
       const ax = o.size.w / o.size.h;
-      const sx = s.scale * (ax + (2 * o.pad) / o.size.h);
-      const sy = s.scale * (1 + (2 * o.pad) / o.size.h);
+      const k = o.base || 1; // a group's card: the picture's own size at z = 0
+      const sx = s.scale * (ax + (2 * o.pad) / o.size.h) * k;
+      const sy = s.scale * (1 + (2 * o.pad) / o.size.h) * k;
       const mvp = S.mul(vp, S.model(s, sx, sy));
       const mode = s.mode | 0;
       if (mode >= BL.MATTE0 && mode <= BL.MATTE1) {
@@ -1458,13 +1480,13 @@ ${body}
         gl.uniformMatrix4fv(u.uMVP, false, mvp);
         gl.enable(gl.BLEND);
         gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-        pass(mix);
+        pass(dst);
         gl.disable(gl.BLEND);
         return;
       }
       if (!mixCopy) mixCopy = makeTarget(false, gl.CLAMP_TO_EDGE);
       gl.useProgram(keepProg.prog);
-      bind(0, mix.tex);
+      bind(0, dst.tex);
       gl.uniform1i(keepProg.uniforms.uTex, 0);
       pass(mixCopy);
       const u = quadBlend.uniforms;
@@ -1478,7 +1500,98 @@ ${body}
       gl.uniform1f(u.uPremul, o.premul ? 1 : 0);
       gl.uniform1i(u.uMode, mode);
       gl.uniformMatrix4fv(u.uMVP, false, mvp);
-      pass(mix);
+      pass(dst);
+    }
+
+    // ---- groups (groups.js) ---------------------------------------------------
+    // A flattened group: a picture-sized buffer its members are composited into
+    // (cleared to transparent), its chain's scratch buffers, and what its card is
+    // drawn with (premultiplied).
+    const groupBufs = new Map();
+    let groupDummy = null;
+    function groupBuf(id) {
+      let g = groupBufs.get(id);
+      if (!g) {
+        if (!groupDummy) groupDummy = sourceTexture();
+        g = { buf: null, scratch: scratch(), o: { group: id, size: { w: W, h: H }, pad: 0, border: 0, premul: true, tex: null, srcTex: groupDummy, base: 1 }, drawn: [] };
+        groupBufs.set(id, g);
+      }
+      if (!g.buf || g.buf.w !== W || g.buf.h !== H) {
+        dropTarget(g.buf);
+        dropScratch(g.scratch);
+        g.buf = makeTarget(false, gl.CLAMP_TO_EDGE);
+      }
+      g.o.size.w = W;
+      g.o.size.h = H;
+      g.o.base = 1 / Math.min(1, W / H);
+      return g;
+    }
+    function dropGroup(id) {
+      const g = groupBufs.get(id);
+      if (!g) return;
+      dropTarget(g.straight);
+      dropTarget(g.buf);
+      dropScratch(g.scratch);
+      groupBufs.delete(id);
+    }
+
+    // Composite a list (the tree's, bottom first: object ids and flattened group
+    // nodes) into dst: the mix (over the background) or a group's buffer (over
+    // transparent). cam3: the camera its 3D layers are seen through. Returns the
+    // objects drawn, back to front.
+    function composite(dst, entries, cam3, isMix, run, byId, order) {
+      const items = [];
+      const ids = [];
+      for (const e of entries) {
+        if (typeof e === 'string') { const it = byId.get(e); if (it) { items.push(it); ids.push(e); } continue; }
+        const g = groupBuf(e.group);
+        // A 3D group's card is in the space; its contents are seen from the front.
+        g.drawn = composite(g.buf, e.children, e.d3 ? flatCam : cam3, false, run, byId, null);
+        if (!g.drawn.length) continue;
+        const chain = e.chain || [];
+        if (run.k === 0) wake(chain, true, MIX_SIZE);
+        if (chain.some((x) => x.on)) {
+          // Effects work on straight colour; what they make is drawn as an object's is.
+          if (!g.straight || g.straight.w !== W || g.straight.h !== H) { dropTarget(g.straight); g.straight = makeTarget(false, gl.CLAMP_TO_EDGE); }
+          gl.useProgram(unpremul.prog);
+          bind(0, g.buf.tex);
+          gl.uniform1i(unpremul.uniforms.uTex, 0);
+          pass(g.straight);
+          g.o.tex = runChain(chain, g.straight.tex, g.scratch, run.t, run.hold, (ran[e.group] = []), run.beat, MIX_SIZE);
+          g.o.premul = false;
+        } else {
+          ran[e.group] = [];
+          g.o.tex = g.buf.tex;
+          g.o.premul = true;
+        }
+        const st = e.state;
+        g.s = Object.assign(g.s || {}, { id: e.group, d3: !!e.d3, x: st.x, y: st.y, z: st.z, rx: st.rx, ry: st.ry, rz: st.rz, scale: st.scale, alpha: e.alpha, mode: e.mode });
+        items.push({ o: g.o, s: g.s, d: 0, g });
+        ids.push(e.group);
+      }
+      stack(items, order || ids, cam3);
+      if (isMix) {
+        const u = back.uniforms;
+        gl.useProgram(back.prog);
+        gl.uniform1f(u.uAny, run.any ? 1 : 0);
+        gl.uniform1f(u.uTime, run.t);
+        gl.uniform1f(u.uAspect, W / H);
+        pass(mix);
+      } else {
+        gl.bindFramebuffer(gl.FRAMEBUFFER, dst.fbo);
+        gl.clearColor(0, 0, 0, 0);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+        gl.clearColor(0, 0, 0, 1);
+      }
+      matteLive = false;
+      const drawn = [];
+      for (const it of items) {
+        const { o, s, t, c } = it;
+        if (it.g) drawn.push(...it.g.drawn); else drawn.push(s.id);
+        const isMatte = (s.mode | 0) >= BL.MATTE0 && (s.mode | 0) <= BL.MATTE1;
+        if ((s.alpha > 0.001 || isMatte) && s.scale > 0) drawQuad(o, t, c.viewProj, dst);
+      }
+      return drawn;
     }
 
     return {
@@ -1571,6 +1684,8 @@ ${body}
 
       // An object is gone (its pad was cleared): let its buffers go.
       drop(id) { dropObj(id); },
+      // A group is gone (ungrouped): its buffers go.
+      dropGroup(id) { dropGroup(id); },
 
       // A crossfade starts on object id: hold what it shows now as the outgoing
       // picture. old: the outgoing clip's player, if it goes on playing during the
@@ -1701,8 +1816,10 @@ ${body}
         const mixChain = state.chain || [];
         wake(mixChain, true, MIX_SIZE);
         const cam = S.camera(state.camera || FLAT_CAM, W / H);
-        stack(list, state.order, cam);
-        drawnIds = list.map((it) => it.s.id);
+        const byId = new Map(list.map((it) => [it.s.id, it]));
+        // The tree (groups.js) when there is one; else every object in the stack's order.
+        const entries = state.tree || list.map((it) => it.s.id);
+        for (const k in ran) if (k[0] === 'g') ran[k] = []; // a group not drawn this frame ran nothing
 
         // With no feedback pass due (a display faster than 60 Hz), the chains still
         // run once, so every slider answers at once, but Feedback does not step.
@@ -1714,23 +1831,17 @@ ${body}
           for (const { o, s } of list) {
             o.out = runChain(s.chain || [], o.pic, o.scratch, t, hold, (ran[s.id] = []), beat, o.size);
           }
-          // The background, then every object over it, back to front.
-          const u = back.uniforms;
-          gl.useProgram(back.prog);
-          gl.uniform1f(u.uAny, any ? 1 : 0);
-          gl.uniform1f(u.uTime, t);
-          gl.uniform1f(u.uAspect, W / H);
-          pass(mix);
-          matteLive = false;
-          for (const { o, s, t, c } of list) {
+          // Each object's own picture: its key, then its frame.
+          for (const { o, s } of list) {
             o.unkeyed = null;
             if (s.key && (s.mode | 0) === BL.CHROMA) keyPass(o, s.key);
             framePass(o, s.frame || {}, s.id + ':frame', o.size.h / Math.min(W, H));
             const ax = o.size.w / o.size.h;
             o.ext = { hw: ax + (2 * o.border) / o.size.h, hh: 1 + (2 * o.border) / o.size.h, aspect: ax };
-            const isMatte = (s.mode | 0) >= BL.MATTE0 && (s.mode | 0) <= BL.MATTE1;
-            if ((s.alpha > 0.001 || isMatte) && s.scale > 0) drawQuad(o, t, c.viewProj);
           }
+          // The background, then every layer over it, back to front.
+          const run = { k, t, beat, hold, any };
+          drawnIds = composite(mix, entries, cam, true, run, byId, state.tree ? null : state.order);
           shown = runChain(mixChain, mix.tex, mixScratch, t, hold, (ran.mix = []), beat, MIX_SIZE);
         }
       },

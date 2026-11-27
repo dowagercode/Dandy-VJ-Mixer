@@ -2036,6 +2036,7 @@
     blends: BLENDS,
     blendGroups: BLEND_GROUPS,
     fillBlends,
+    say,
     chromaKey: CHROMA,
     keyIds: KEY,
     hsv,

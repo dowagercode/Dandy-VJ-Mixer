@@ -710,7 +710,7 @@ LAYER_CHECKS = [
         return [lrows(), MV.layers.order(), !!r.querySelector('select.lblend'), !!r.querySelector('input.lop[data-map="o2.opacity"]'), !!r.querySelector('.learn[data-learn="o2.opacity"]'),
           r.querySelector('.l3d').classList.contains('on'), r.querySelector('.leye').classList.contains('on'), r.querySelector('.lname').textContent, r.classList.contains('picked'),
           Array.from(document.querySelectorAll('#layers .panehead .btn')).map(b => b.textContent)]; })()""",
-     [["o2", "o1"], ["o1", "o2"], True, True, True, False, True, "2 · blue.mp4", True, ["All 2D", "All 3D"]]),
+     [["o2", "o1"], ["o1", "o2"], True, True, True, False, True, "2 · blue.mp4", True, ["All 2D", "All 3D", "Group"]]),
     ("2D layers: the front one covers the back one whatever their depth", FRAMES % """(() => { MV.mixer.setValue('o2.z', -5); MV.mixer.setValue('o1.z', 2); MV.mixer.tick();
         return [rgb(), rgbAt(3, 3), MV.mixer.fx.drawn()]; })()""", [[0, 0, 255], [0, 0, 255], ["o1", "o2"]]),
     ("▲ on red's row brings it forward: red covers blue", FRAMES % """(lrow('o1').querySelector('.lmv').click(), MV.mixer.tick(), [lrows(), MV.layers.order(), rgb(), MV.mixer.fx.drawn(),
@@ -884,6 +884,150 @@ FORMAT_CHECKS = [
         MV.mixer.setValue('o1.z', 15); MV.mixer.setValue('o1.ry', 0); MV.mixer.setValue('o1.scale', 8); MV.mixer.tick(); const big = MV.mixer.fx.error();
         MV.clips.resetTransform('o1'); MV.layers.set3d('o1', false); MV.layers.set3d('o2', false); hideAll(); MV.clips.launchScene(0); MV.mixer.tick();
         return [behind, through, big]; })()""", [[[0, 0, 0], None, None, 0], [0, True], 0]),
+]
+
+
+# Multi-select and groups (layers.js, groups.js, scene.js): red o1 and blue o2 small, apart.
+# gpos() puts them back; sc(id) is an object's centre on screen; g2, g3 are groups made on the way.
+GROUP_CHECKS = [
+    ("multi-select: Shift-click on the picture adds a layer, again takes it away; Shift-click in the Layers list too; the inspector shows the Selection", FRAMES % """(() => {
+        hideAll(); MV.mixer.tick(); MV.layers.select([]);
+        for (const id of ['o1', 'o2']) { MV.clips.resetTransform(id); MV.layers.set3d(id, false); MV.params.setOpt(id + '.blend', 0); }
+        MV.clips.show('o1'); MV.clips.show('o2');
+        window.gpos = () => { for (const [id, x] of [['o1', -0.9], ['o2', 0.9]]) { MV.clips.resetTransform(id); MV.mixer.setValue(id + '.scale', 0.4); MV.mixer.setValue(id + '.x', x); } MV.mixer.tick(); };
+        gpos();
+        window.lrows = () => Array.from(document.querySelectorAll('#layers .lrow')).map(r => r.dataset.obj);
+        window.lrow = (id) => document.querySelector('#layers .lrow[data-obj="' + id + '"]');
+        window.key = window.key || ((k, o) => window.dispatchEvent(new KeyboardEvent('keydown', Object.assign({key: k, bubbles: true}, o))));
+        window.clk = (x, y, o) => { sev('pointerdown', x, y, o); sev('pointerup', x, y, o); };
+        window.sc = (id) => MV.scene.screenOf(id);
+        window.kpx = () => document.getElementById('out').getBoundingClientRect().width / 1280;
+        window.r2 = (x) => Math.round(x * 100) / 100;
+        const a = sc('o1'), b = sc('o2');
+        clk(a.x, a.y); const s1 = MV.layers.selection();
+        clk(b.x, b.y, {shiftKey: true}); MV.mixer.tick(); const s2 = MV.layers.selection(); const tab = MV.mixer.selected; const name = document.getElementById('targetName').textContent;
+        clk(a.x, a.y, {shiftKey: true}); const s3 = MV.layers.selection(); const tab3 = MV.mixer.selected;
+        MV.mixer.tick(); lrow('o1').querySelector('.lname').dispatchEvent(new MouseEvent('click', {bubbles: true, shiftKey: true})); MV.mixer.tick();
+        return [s1, s2, tab, name, s3, tab3, MV.layers.selection(), lrow('o1').classList.contains('picked') && lrow('o2').classList.contains('picked')]; })()""",
+     [["o1"], ["o1", "o2"], "sel", "Selection · 2 layers", ["o2"], "o2", ["o2", "o1"], True]),
+    ("  ...Esc lets it go; Shift-drag a box on empty space selects every layer it meets; a plain drag there still orbits the camera", FRAMES % """(() => {
+        document.activeElement.blur(); key('Escape'); const s0 = MV.layers.selection();
+        const r = document.getElementById('out').getBoundingClientRect();
+        sev('pointerdown', r.left + 4, r.top + 4, {shiftKey: true}); sev('pointermove', r.right - 4, r.bottom - 4, {shiftKey: true}); MV.mixer.tick();
+        const band = MV.scene.overlay.querySelector('.band').style.display !== 'none';
+        sev('pointerup', r.right - 4, r.bottom - 4, {shiftKey: true}); const s1 = MV.layers.selection();
+        const yaw = MV.mixer.values['cam.yaw']; sev('pointerdown', r.left + 4, r.top + 4); sev('pointermove', r.left + 60, r.top + 4); sev('pointerup', r.left + 60, r.top + 4);
+        const orbited = MV.mixer.values['cam.yaw'] !== yaw; MV.scene.resetCamera(); MV.mixer.tick();
+        return [s0, band, s1, orbited, MV.layers.selection()]; })()""", [[], True, ["o1", "o2"], True, ["o1", "o2"]]),
+    ("  ...dragging one moves them all; each has its outline and a dashed box goes round them", FRAMES % """(() => { MV.mixer.tick(); const a = sc('o1'), b = sc('o2'), k = kpx();
+        sev('pointerdown', a.x, a.y); sev('pointermove', a.x + 30 * k, a.y); sev('pointermove', a.x + 72 * k, a.y - 36 * k); sev('pointerup', a.x + 72 * k, a.y - 36 * k); MV.mixer.tick();
+        const a2 = sc('o1'), b2 = sc('o2');
+        const polys = Array.from(MV.scene.overlay.querySelectorAll('polygon')).filter(p => p.style.display !== 'none').map(p => p.getAttribute('class'));
+        return [Math.round((a2.x - a.x) / k), Math.round((a2.y - a.y) / k), Math.round((b2.x - b.x) / k), Math.round((b2.y - b.y) / k), r2(MV.mixer.values['o1.x']), r2(MV.mixer.values['o2.y']),
+          polys, MV.layers.selection()]; })()""", [72, -36, 72, -36, -0.7, 0.1, ["outline", "outline", "outline shared"], ["o1", "o2"]]),
+    ("  ...Alt-drag turns them together about their shared centre", FRAMES % """(() => { gpos(); const c = MV.scene.centre(['o1', 'o2']);
+        sev('pointerdown', c.x + 50, c.y, {altKey: true}); sev('pointermove', c.x + 35, c.y - 35, {altKey: true}); sev('pointermove', c.x, c.y - 50, {altKey: true}); sev('pointerup', c.x, c.y - 50, {altKey: true});
+        const v = MV.mixer.values; return [r2(v['o1.rz']), r2(v['o2.rz']), r2(v['o1.x']), r2(v['o1.y']), r2(v['o2.x']), r2(v['o2.y'])]; })()""", [90, 90, 0, -0.9, 0, 0.9]),
+    ("  ...mixed 2D and 3D: Alt-drag still turns them on the picture; all 3D: a trackball about their centre in the space", FRAMES % """(() => { gpos(); MV.layers.set3d('o1', true);
+        let c = MV.scene.centre(['o1', 'o2']); sev('pointerdown', c.x + 50, c.y, {altKey: true}); sev('pointermove', c.x, c.y - 50, {altKey: true}); sev('pointerup', c.x, c.y - 50, {altKey: true});
+        const v = MV.mixer.values; const mixed = [r2(v['o1.rz']), r2(v['o2.rz']), r2(v['o1.y']), r2(v['o2.y'])];
+        gpos(); MV.layers.set3d('o2', true); c = sc('o1'); sev('pointerdown', c.x, c.y, {altKey: true}); sev('pointermove', c.x + 20, c.y, {altKey: true});
+        sev('pointermove', c.x + 40, c.y, {altKey: true}); sev('pointerup', c.x + 40, c.y, {altKey: true});
+        const ball = [r2(v['o1.ry']), r2(v['o2.ry']), r2(v['o1.x']), r2(v['o1.z']), r2(v['o2.z'])];
+        MV.layers.set3d('o1', false); MV.layers.set3d('o2', false); gpos(); return [mixed, ball]; })()""", [[90, 90, -0.9, 0.9], [20, 20, -0.85, 0.31, -0.31]]),
+    ("  ...a corner of the shared box scales them about it", FRAMES % """(() => { gpos(); MV.mixer.tick(); const c = MV.scene.centre(['o1', 'o2']);
+        const h = MV.scene.overlay.querySelectorAll('.handle')[0]; const hr = h.getBoundingClientRect(); const hx = hr.left + hr.width / 2, hy = hr.top + hr.height / 2;
+        sev('pointerdown', hx, hy, {}, h); sev('pointermove', c.x + 1.5 * (hx - c.x), c.y + 1.5 * (hy - c.y)); sev('pointermove', c.x + 2 * (hx - c.x), c.y + 2 * (hy - c.y));
+        sev('pointerup', c.x + 2 * (hx - c.x), c.y + 2 * (hy - c.y)); const v = MV.mixer.values;
+        return [r2(v['o1.scale']), r2(v['o2.scale']), r2(v['o1.x']), r2(v['o2.x']), r2(v['o1.y'])]; })()""", [0.8, 0.8, -1.8, 1.8, 0]),
+    ("  ...arrow keys nudge them all, [ ] turn them about the centre", """(() => { gpos(); document.activeElement.blur(); key('ArrowUp'); key('ArrowRight', {shiftKey: true}); const v = MV.mixer.values;
+        const a = [r2(v['o1.y']), r2(v['o2.y']), r2(v['o1.x']), r2(v['o2.x'])]; gpos(); key('['); return a.concat([r2(v['o1.rz']), r2(v['o2.rz']), r2(v['o1.y']), r2(v['o2.y'])]); })()""",
+     [0.05, 0.05, -0.4, 1.4, 5, 5, -0.08, 0.08]),
+    ("  ...the Selection tab shows what they share, '—' where they differ, and sets it on all", FRAMES % """(() => { gpos(); MV.mixer.setValue('o1.opacity', 0.5); MV.params.setOpt('o2.blend', 1); MV.mixer.tick();
+        const g = document.querySelector('#groups .group[data-target=sel]'); const row = (l) => Array.from(g.querySelectorAll('.mrow')).find(r => r.querySelector('label').textContent === l);
+        const op = row('Opacity'); const mixed = [op.querySelector('output').textContent, op.classList.contains('mixed'), g.querySelector('#sel-blend').value];
+        const rng = op.querySelector('input'); rng.value = 0.75; rng.dispatchEvent(new Event('input'));
+        const bs = g.querySelector('#sel-blend'); bs.value = '2'; bs.dispatchEvent(new Event('change'));
+        const br = row('Brightness').querySelector('input'); br.value = 0.25; br.dispatchEvent(new Event('input'));
+        Array.from(g.querySelectorAll('.d3row .btn'))[0].click(); const d3 = [MV.layers.is3d('o1'), MV.layers.is3d('o2')];
+        g.querySelector('.selcard .fxhead .btn').click(); const fs = g.querySelector('#sel-frame\\\\.style'); fs.value = '0'; fs.dispatchEvent(new Event('change'));
+        MV.mixer.tick(); const v = MV.mixer.values;
+        const out = [mixed, [v['o1.opacity'], v['o2.opacity'], op.querySelector('output').textContent, op.classList.contains('mixed')], [MV.params.opt('o1.blend'), MV.params.opt('o2.blend'), bs.value],
+          [v['o1.bright'], v['o2.bright']], d3, [v['o1.frame.on'], v['o2.frame.on'], v['o1.frame.style'], v['o2.frame.style']]];
+        for (const id of ['o1', 'o2']) { for (const k of ['opacity', 'bright', 'frame.on', 'frame.style']) MV.params.reset(id + '.' + k); MV.params.setOpt(id + '.blend', 0); MV.layers.set3d(id, false); }
+        return out; })()""",
+     [["—", True, ""], [0.75, 0.75, "75%", False], [2, 2, "2"], [0.5, 0.5], [True, True], [1, 1, 0, 0]]),
+    # groups (groups.js): g1 holds red and blue
+    ("⌘G groups the selection: one layer in the stack, a folder in the Layers list with its members under it, the picture unchanged (pixels)", FRAMES % """(() => { gpos(); MV.mixer.tick(); const a = MV.mixer.fx.pixels();
+        window.dispatchEvent(new KeyboardEvent('keydown', {key: 'g', metaKey: true, bubbles: true, cancelable: true})); MV.mixer.tick(); MV.mixer.tick(); const b = MV.mixer.fx.pixels();
+        let d = 0; for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) d++;
+        const out = [MV.layers.top(), MV.layers.members('g1'), MV.layers.order(), MV.layers.selection(), MV.mixer.selected, document.getElementById('targetName').textContent, d,
+          lrows(), lrow('o1').style.marginLeft, MV.groups.flattened('g1'), MV.mixer.fx.drawn()];
+        lrow('g1').querySelector('.lfold').click(); MV.mixer.tick(); out.push(lrows()); lrow('g1').querySelector('.lfold').click(); MV.mixer.tick(); out.push(lrows()); return out; })()""",
+     [["g1"], ["o1", "o2"], ["o1", "o2"], ["g1"], "g1", "Group 1", 0, ["g1", "o2", "o1"], "14px", False, ["o1", "o2"], ["g1"], ["g1", "o2", "o1"]]),
+    ("  ...its params are sliders (mappable, automatable, named); the inspector says it is not flattened", """(() => { const t = document.querySelector('#groups .group[data-target=g1]');
+        return [MV.params.target('g1.x').type, MV.params.target('g1.3d').type, !!t.querySelector('[data-learn="g1.x"]'), !!t.querySelector('[id="p-g1.rz"]'), MV.arr.label('g1.x'), MV.arr.label('g1.opacity'),
+          /drawn in the scene/.test(t.querySelector('.gnote').textContent), Array.from(t.querySelectorAll(':scope > .fxcard')).map(c => c.querySelector('.fxhead b').textContent)]; })()""",
+     ["slider", "button", True, True, "Group 1 X", "Group 1 Opacity", True, ["Transform"]]),
+    ("  ...moving the group moves its members on the picture, not their own params", FRAMES % """(() => { MV.mixer.tick(); const a = sc('o1'), b = sc('o2'), k = kpx();
+        MV.mixer.setValue('g1.x', MV.mixer.values['g1.x'] + 0.5); MV.mixer.setValue('g1.y', MV.mixer.values['g1.y'] - 0.25); MV.mixer.tick();
+        const out = [Math.round((sc('o1').x - a.x) / k), Math.round((sc('o2').y - b.y) / k), MV.mixer.values['o1.x'], MV.mixer.values['o2.x']];
+        const c = sc('o1'); sev('pointerdown', c.x, c.y); sev('pointermove', c.x + 36 * k, c.y); sev('pointerup', c.x + 36 * k, c.y);
+        return out.concat([MV.layers.selection(), r2(MV.mixer.values['g1.x']), MV.mixer.values['o1.x']]); })()""", [180, 90, -0.9, 0.9, ["g1"], 0.6, -0.9]),
+    ("  ...a click picks the group; double-click goes in to the member, a click then picks among its members; Alt-click picks the object at once; Esc lets go", FRAMES % """(() => {
+        MV.params.reset('g1.x'); MV.params.reset('g1.y'); MV.mixer.tick(); const a = sc('o1'), b = sc('o2'), k = kpx(); const out = [];
+        MV.layers.select([]); clk(b.x, b.y); out.push(MV.layers.selection());
+        clk(b.x, b.y); sev('dblclick', b.x, b.y); out.push(MV.layers.selection(), MV.mixer.selected, MV.mixer.values['o2.scale']);
+        clk(a.x, a.y); out.push(MV.layers.selection());
+        document.activeElement.blur(); key('Escape'); out.push(MV.layers.selection());
+        clk(b.x, b.y, {altKey: true}); out.push(MV.layers.selection());
+        sev('pointerdown', b.x, b.y); sev('pointermove', b.x + 36 * k, b.y); sev('pointerup', b.x + 36 * k, b.y);
+        out.push(r2(MV.mixer.values['o2.x']), MV.mixer.values['o1.x'], r2(MV.mixer.values['g1.x']));
+        MV.mixer.setValue('o2.x', 0.9); clk(b.x, b.y, {shiftKey: true}); out.push(MV.layers.selection()); MV.layers.select(['g1']); return out; })()""",
+     [["g1"], ["o2"], "o2", 0.4, ["o1"], [], ["o2"], 1, -0.9, 0, []]),
+    ("ungroup (⇧⌘G) bakes the group's transform into its members: the picture is the same (pixels)", FRAMES % """(() => {
+        MV.mixer.setValue('g1.x', 0.3); MV.mixer.setValue('g1.y', -0.2); MV.mixer.setValue('g1.rz', 30); MV.mixer.setValue('g1.scale', 0.8); MV.mixer.tick(); MV.mixer.tick(); const a = MV.mixer.fx.pixels();
+        MV.layers.select(['g1']); window.dispatchEvent(new KeyboardEvent('keydown', {key: 'G', shiftKey: true, metaKey: true, bubbles: true, cancelable: true})); MV.mixer.tick(); MV.mixer.tick(); const b = MV.mixer.fx.pixels();
+        let d = 0; for (let i = 0; i < a.length; i += 4) if (Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]) > 30) d++;
+        const v = MV.mixer.values; return [MV.layers.top(), MV.groups.ids(), MV.layers.selection(), d < 40, r2(v['o1.rz']), r2(v['o1.scale']), !!MV.params.specs['g1.x'], !document.querySelector('#groups .group[data-target=g1]')]; })()""",
+     [["o1", "o2"], [], ["o1", "o2"], True, 30, 0.32, False, True]),
+    ("an effect on a group flattens it and applies to its picture alone (pixels); the inspector says so", FRAMES % """(() => { gpos(); MV.layers.select(['o2']); P_fire('layer.group'); MV.mixer.tick();
+        const g = MV.layers.selection()[0]; window.g2 = g; const before = [rgbAt(960, 360), rgbAt(320, 360), rgbAt(640, 360), rgbAt(640, 40)];
+        const fx1 = MV.effects.add(g, 'colour'); MV.mixer.setValue(g + '.' + fx1.uid + '.invert', 1); MV.mixer.tick(); MV.mixer.tick();
+        const t = document.querySelector('#groups .group[data-target=' + g + ']');
+        return [g, MV.layers.top(), before, [rgbAt(960, 360), rgbAt(320, 360), rgbAt(640, 360), rgbAt(640, 40)], MV.groups.flattened(g), MV.mixer.fx.ran(g), MV.mixer.fx.error(),
+          /Effects flatten this group/.test(t.querySelector('.gnote').textContent), MV.arr.label(g + '.' + fx1.uid + '.invert')]; })()""",
+     ["g2", ["o1", "g2"], [[0, 0, 255], [255, 0, 0], [0, 0, 0], [0, 0, 0]], [[255, 255, 0], [255, 0, 0], [0, 0, 0], [0, 0, 0]], True, ["g2:colour1"], 0,
+      True, "Group 2 Colour Invert"]),
+    ("  ...its pad still hides its object, and a group with nothing showing draws nothing", FRAMES % """(() => { MV.clips.hide('o2'); MV.mixer.tick(); MV.mixer.tick();
+        const out = [MV.mixer.fx.drawn(), rgbAt(960, 360), MV.mixer.fx.ran(g2), MV.scene.pick(0.5, 0)]; MV.clips.show('o2'); MV.mixer.tick(); MV.mixer.tick();
+        return out.concat([MV.mixer.fx.drawn(), rgbAt(960, 360)]); })()""", [["o1"], [0, 0, 0], [], None, ["o1", "o2"], [255, 255, 0]]),
+    ("  ...a 3D group's picture is a card in the space: the same with the camera untouched, moved by the camera", FRAMES % """(() => { MV.mixer.setValue('o2.y', 0.013); MV.mixer.tick(); const a = MV.mixer.fx.pixels();
+        MV.layers.set3d(g2, true); MV.mixer.tick(); MV.mixer.tick(); const b = MV.mixer.fx.pixels(); let d = 0; for (let i = 0; i < a.length; i += 4) if (Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]) > 6) d++;
+        MV.mixer.setValue('cam.yaw', 30); MV.mixer.tick(); MV.mixer.tick(); const moved = JSON.stringify(rgbAt(960, 360)) !== JSON.stringify([255, 255, 0]) || JSON.stringify(rgbAt(1180, 360)) !== JSON.stringify([255, 255, 0]);
+        const red = rgbAt(320, 360); MV.scene.resetCamera(); MV.layers.set3d(g2, false); MV.params.reset('o2.y'); MV.mixer.tick(); return [d, moved, red, MV.mixer.fx.error()]; })()""", [0, True, [255, 0, 0], 0]),
+    ("  ...group opacity: the group laid over what is under it at half", FRAMES % """(() => { MV.effects.remove(g2, 'colour1'); MV.mixer.setValue('o2.x', 0.2); MV.mixer.setValue(g2 + '.opacity', 0.5); MV.mixer.tick(); MV.mixer.tick();
+        const over = rgbAt(560, 360), alone = rgbAt(760, 360); const out = [MV.groups.flattened(g2), over[0] > 100 && over[0] < 160 && over[2] > 100 && over[2] < 160, alone[2] > 100 && alone[2] < 160 && alone[0] === 0];
+        MV.params.reset(g2 + '.opacity'); MV.mixer.tick(); return out.concat([MV.groups.flattened(g2), rgbAt(560, 360)]); })()""", [True, True, True, False, [0, 0, 255]]),
+    ("  ...a group's blend works on the flattened picture too: Add over red gives magenta", FRAMES % """(() => { MV.params.setOpt(g2 + '.blend', 1); MV.mixer.tick(); const a = rgbAt(560, 360);
+        MV.params.setOpt(g2 + '.blend', 0); MV.mixer.setValue('o2.x', 0.9); MV.mixer.tick(); return [a, MV.mixer.fx.error()]; })()""", [[255, 0, 255], 0]),
+    ("nested groups: a group in a group; a click picks the outer one, double-clicks go in a level at a time; the picture unchanged", FRAMES % """(() => { MV.mixer.tick(); const a = MV.mixer.fx.pixels();
+        MV.layers.select(['o1', g2]); P_fire('layer.group'); MV.mixer.tick(); MV.mixer.tick(); const b = MV.mixer.fx.pixels(); let d = 0; for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) d++;
+        const g = MV.layers.selection()[0]; window.g3 = g; const out = [g, MV.layers.top(), MV.layers.members(g), MV.layers.members(g2), d, lrows()];
+        const bb = sc('o2'); MV.layers.select([]); clk(bb.x, bb.y); out.push(MV.layers.selection()[0]); clk(bb.x, bb.y); sev('dblclick', bb.x, bb.y); out.push(MV.layers.selection()[0]);
+        clk(bb.x, bb.y); sev('dblclick', bb.x, bb.y); out.push(MV.layers.selection()[0]);
+        MV.mixer.setValue(g3 + '.x', MV.mixer.values[g3 + '.x'] + 0.5); MV.mixer.tick(); out.push(Math.round((sc('o2').x - bb.x) / kpx()));
+        MV.params.reset(g3 + '.x'); return out; })()""",
+     ["g3", ["g3"], ["o1", "g2"], ["o2"], 0, ["g3", "g2", "o2", "o1"], "g3", "g2", "o2", 180]),
+    ("  ...groups go four deep at most", """(() => { let last = g3; const made = []; for (let i = 0; i < 4; i++) { MV.layers.select([last]); const g = MV.layers.group(); if (!g) break; made.push(g); last = g; }
+        const out = [made.length, MV.groups.height(last)]; for (const g of made.reverse()) MV.layers.ungroup(g); return out.concat([MV.layers.top()]); })()""", [2, 4, ["g3"]]),
+    ("a lane on a group's X plays back (the group's own lanes, named after it)", FRAMES % """(() => { MV.arr.load({blocks: [], lanes: {[g3 + '.x']: [[0, -0.5], [100, -0.5]]}}); MV.audio.seek(3); MV.mixer.tick(); MV.mixer.tick();
+        const v = MV.mixer.values[g3 + '.x']; const names = Array.from(document.querySelectorAll('.arow.lane .aname')).map(e => e.textContent);
+        MV.arr.load({blocks: [], lanes: {}}); MV.params.reset(g3 + '.x'); return [v, names]; })()""", [-0.5, ["Group 3 X"]]),
+    ("the groups are saved: tree, params, chain", WAIT % """(() => { const o = JSON.parse(localStorage.getItem('mv.mixer.v1')); return JSON.stringify(o.opts['scene.order']) === JSON.stringify([g3])
+        && JSON.stringify(o.opts['scene.groups'][g3].members) === JSON.stringify(['o1', g2]) && 'g3.x' in o.values && Array.isArray(o.opts['fx.chain.' + g2]); })()""", True),
+    ("  ...tidy: ungroup everything", FRAMES % """(() => { MV.layers.ungroup(g3); MV.layers.ungroup(g2); MV.layers.select([]); gpos(); for (const id of ['o1', 'o2']) MV.clips.resetTransform(id); MV.mixer.tick();
+        return [MV.layers.top(), MV.groups.ids(), MV.mixer.fx.drawn(), rgb()]; })()""", [["o1", "o2"], [], ["o1", "o2"], [0, 0, 255]]),
 ]
 
 
@@ -1271,7 +1415,7 @@ CLIP_CHECKS = [
     ("  ...the map shows 3D layers only, 2D ones listed as flat", FRAMES % """(() => { MV.layers.set3d('o1', false); MV.mixer.tick(); MV.mixer.tick();
         const t = document.querySelector('[data-target=o2] .mapflat').textContent; MV.layers.set3d('o2', false); MV.mixer.tick(); MV.mixer.tick();
         return [t, document.querySelector('[data-target=o2] .mapflat').textContent]; })()""", ["Flat (2D, not on the map): 1", "Flat (2D, not on the map): 1, this one"]),
-] + LAYER_CHECKS + FORMAT_CHECKS + [
+] + LAYER_CHECKS + FORMAT_CHECKS + GROUP_CHECKS + [
     ("every move is a slider: mappable, automatable, named", "[MV.params.target('o2.x').type, MV.arr.label('o2.ry'), MV.arr.label('o2.frame.width'), MV.arr.label('cam.fov'), !!document.querySelector('[data-learn=\"o2.z\"]')]",
      ["slider", "Object 2 Rotate Y", "Object 2 Frame Width", "Camera Field of view", True]),
     ("at most twelve objects show at once: the one shown longest ago hides, with a note", FRAMES % """(() => { const before = JSON.parse(JSON.stringify(MV.clips.pads.slice(0, 2)));
@@ -1787,6 +1931,13 @@ NOSONG_CHECKS = [
     ("a song with no arrangement of its own takes it over", WAIT % "(window._na || (window._na = (MV.mixer.takeFiles([new File([song()], 'other.wav', {type: 'audio/wav'})]), 1)), MV.audio.hasSong && MV.audio.duration > 7)", True),
     ("  ...kept, saved under the song, and the no-song one starts empty", WAIT % "MV.arr.data.blocks.some(b => b.clip === 'red.mp4') && (localStorage.getItem('mv.arr.other.wav') || '').includes('red.mp4') && localStorage.getItem('mv.arr.(no song)') === null", True),
     ("  ...a song with its own arrangement keeps that one", "(window._nl = JSON.stringify(MV.arr.data), MV.mixer.takeFiles([song()]), [JSON.stringify(MV.arr.data) !== _nl, (localStorage.getItem('mv.arr.other.wav') || '').includes('red.mp4')])", [True, True]),
+    ("groups come back after a reload: one with a turn, the 3D switch and an effect", FRAMES % """(() => { const ids = MV.clips.objectIds(); MV.layers.select(ids); window.gr = MV.layers.group();
+        MV.mixer.setValue(gr + '.rz', 12); MV.effects.add(gr, 'mirror'); MV.layers.set3d(gr, true); return [!!gr, MV.layers.members(gr).length === ids.length, ids.length > 0]; })()""", [True, True, True]),
+    ("  ...reload", lambda: RELOAD[0](), True),
+    ("  ...the group, its members, params, 3D switch, chain and inspector are back", """(() => { const g = MV.groups.ids()[0];
+        return [MV.groups.ids().length, MV.layers.top().length, MV.mixer.values[g + '.rz'], MV.layers.is3d(g), MV.effects.chain(g).map(x => x.type),
+          !!document.querySelector('#groups .group[data-target=' + g + ']'), MV.layers.members(g).length === MV.clips.objectIds().length]; })()""", [1, 1, 12, True, ["mirror"], True, True]),
+    ("  ...ungroup", "(MV.layers.ungroup(MV.groups.ids()[0]), [MV.groups.ids().length, MV.layers.top().length === MV.clips.objectIds().length])", [0, True]),
 ]
 
 # Helpers defined in the page before the clip checks: vid(name) makes a File from the
