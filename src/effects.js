@@ -1,16 +1,17 @@
-// Effect chains. The whole mix and each of the four clips have a chain of their
-// own: an ordered list of effect instances, each one a card in the inspector.
+// Effect chains. The whole mix and each object in the scene (a pad's clip) have a
+// chain of their own: an ordered list of effect instances, each one a card in the
+// inspector. Object targets come and go with their pads (addTarget / removeTarget).
 // The picture goes through the chain in order, so Transform before Feedback makes
 // the trails follow the moved clip, and after it moves the whole result.
 //
 //   instance  { uid, type, n, target, key, ids, card }   uid is type + n ('kaleido1')
 //   chain     saved as opt 'fx.chain.<target>': [{ uid, type }, ...]
 //
-// Slider ids are '<prefix><type><n>.<param>' (prefix '' for the mix, 'c2.' for
-// clip 2) and the On switch '<prefix><type><n>.on'. The first Feedback and the
-// first Dither of every target keep the ids they had before chains existed
-// ('zoom', 'c2.fb.zoom', 'fx.master', 'c2.fx', 'dither.cell', 'c2.dither.on', ...),
-// so saved settings, MIDI mappings and automation lanes still find them.
+// Slider ids are '<prefix><type><n>.<param>' (prefix '' for the mix, 'o3.' for
+// object 3) and the On switch '<prefix><type><n>.on'. The mix's first Feedback and
+// first Dither keep the ids they had before chains existed ('zoom', 'fx.master',
+// 'dither.cell', 'dither.on', ...), so saved settings, MIDI mappings and automation
+// lanes still find them. Objects use the plain form throughout ('o3.feedback1.zoom').
 //
 // Sliders are defined when an instance is made and forgotten when it is removed.
 // MIDI mappings and lanes for a removed instance are kept and come back to life
@@ -144,24 +145,19 @@
   const MENU = ['transform', 'feedback', 'kaleido', 'mirror', 'tile', 'wave', 'split', 'blur', 'glow', 'edge', 'colour', 'key', 'dither', 'vhs', 'strobe'];
   const DEFAULT_CHAIN = ['feedback1', 'dither1'];
 
-  const N = MV.clips ? MV.clips.count : 4;
   const TARGETS = ['mix'];
-  for (let n = 1; n <= N; n++) TARGETS.push('c' + n);
+  const isObj = (t) => /^o\d+$/.test(t || '');
   const prefixOf = (target) => (target === 'mix' ? '' : target + '.');
 
-  const chains = {};
-  for (const t of TARGETS) chains[t] = [];
+  const chains = { mix: [] };
   const listeners = [];
 
   // The ids an instance's sliders and switches use (see the top of this file).
   function idsFor(target, type, n) {
     const pre = prefixOf(target);
-    if (type === 'feedback' && n === 1) {
-      return target === 'mix'
-        ? { on: 'fx.master', pat: null, param: (p) => p, base: '' }
-        : { on: target + '.fx', pat: null, param: (p) => pre + 'fb.' + p, base: pre + 'fb.' };
-    }
-    const base = pre + (type === 'dither' && n === 1 ? 'dither' : type + n) + '.';
+    const legacy = target === 'mix' && n === 1;
+    if (legacy && type === 'feedback') return { on: 'fx.master', pat: null, param: (p) => p, base: '' };
+    const base = pre + (legacy && type === 'dither' ? 'dither' : type + n) + '.';
     return { on: base + 'on', pat: TYPES[type].pattern ? base + 'pat' : null, param: (p) => base + p, base };
   }
 
@@ -173,9 +169,8 @@
   // -> { target, type, n, param (spec) | null, on: bool, pat: bool } or null
   function parse(id) {
     if (typeof id !== 'string') return null;
-    const m = /^(c(\d)\.)?(.+)$/.exec(id);
-    const target = m[1] ? 'c' + m[2] : 'mix';
-    if (m[1] && (parseInt(m[2], 10) < 1 || parseInt(m[2], 10) > N)) return null;
+    const m = /^(o(\d+)\.)?(.+)$/.exec(id);
+    const target = m[1] ? 'o' + m[2] : 'mix';
     const rest = m[3];
     const spec = (type, p) => TYPES[type].params.find((s) => s.id === p) || null;
     const out = (type, n, p) => {
@@ -184,16 +179,16 @@
       const s = spec(type, p);
       return s ? { target, type, n, param: s, on: false, pat: false } : null;
     };
-    if (target === 'mix' && rest === 'fx.master') return out('feedback', 1, 'on');
-    if (target !== 'mix' && rest === 'fx') return out('feedback', 1, 'on');
-    if (target !== 'mix' && rest.startsWith('fb.')) return out('feedback', 1, rest.slice(3));
-    if (target === 'mix' && FB.some((s) => s.id === rest)) return out('feedback', 1, rest);
-    if (rest.startsWith('dither.')) return out('dither', 1, rest.slice(7));
+    if (target === 'mix') {
+      if (rest === 'fx.master') return out('feedback', 1, 'on');
+      if (FB.some((s) => s.id === rest)) return out('feedback', 1, rest);
+      if (rest.startsWith('dither.')) return out('dither', 1, rest.slice(7));
+    }
     const k = /^([a-z]+)(\d+)\.([a-z]+)$/.exec(rest);
     if (!k || !TYPES[k[1]]) return null;
     const n = parseInt(k[2], 10);
-    // The first Feedback and Dither only ever use their old ids.
-    if (n < 1 || (n === 1 && (k[1] === 'feedback' || k[1] === 'dither'))) return null;
+    // The mix's first Feedback and Dither only ever use their old ids.
+    if (n < 1 || (target === 'mix' && n === 1 && (k[1] === 'feedback' || k[1] === 'dither'))) return null;
     return out(k[1], n, k[3]);
   }
 
@@ -216,7 +211,6 @@
 
   function toggle(inst) {
     P.setOpt(inst.ids.on, !isOn(inst));
-    if (MV.clips && MV.clips.repaint) MV.clips.repaint(); // a clip's Feedback button on its strip
   }
 
   // Make an instance and define its sliders and switch.
@@ -268,16 +262,35 @@
   MV.effects = {
     TYPES,
     MENU,
-    targets: TARGETS,
+    get targets() { return TARGETS.slice(); },
     prefixOf,
+    isObj,
     parse,
     displayName,
     onDefault,
     isOn,
 
-    // Bring back every chain from the saved opts (default: Feedback, Dither).
+    // Bring back the mix's chain from the saved opts (default: Feedback, Dither).
     init() {
-      for (const t of TARGETS) load(t, P.opt('fx.chain.' + t, DEFAULT_CHAIN));
+      load('mix', P.opt('fx.chain.mix', DEFAULT_CHAIN));
+    },
+
+    // An object came into being (its pad got a clip): its chain, as saved, or
+    // empty, so a fresh clip looks clean.
+    addTarget(key) {
+      if (!isObj(key) || chains[key]) return;
+      chains[key] = [];
+      TARGETS.push(key);
+      load(key, P.opt('fx.chain.' + key, []));
+    },
+
+    // An object is gone (its pad was cleared): its effects and their sliders go.
+    removeTarget(key) {
+      if (!chains[key] || key === 'mix') return;
+      for (const x of chains[key]) { forget(x); changed(key, { removed: x }); }
+      delete chains[key];
+      TARGETS.splice(TARGETS.indexOf(key), 1);
+      P.dropOpt('fx.chain.' + key);
     },
 
     // fn(target, { added | removed | moved }) after a chain changed.
@@ -335,7 +348,7 @@
     // For arrange.js and main.js, given any id:
     //   kindOf  'slider' / 'toggle' for an effect id (in a chain now or not), else null
     //   live    is it in a chain right now
-    //   label   'Mix FB Zoom', 'Layer 3 Kaleidoscope Segments', 'Mix Wave 2 on'
+    //   label   'Mix FB Zoom', 'Object 3 Kaleidoscope Segments', 'Mix Wave 2 on'
     //   switchDefault  an effect On switch's default, null for anything else (or not live)
     kindOf(id) {
       const p = parse(id);
@@ -348,7 +361,7 @@
     label(id) {
       const p = parse(id);
       if (!p || p.pat) return null;
-      const where = p.target === 'mix' ? 'Mix' : 'Layer ' + p.target.slice(1);
+      const where = p.target === 'mix' ? 'Mix' : 'Object ' + p.target.slice(1);
       const t = TYPES[p.type];
       if (p.on) return where + ' ' + displayName(p.type, p.n) + ' on';
       return where + ' ' + (t.short || t.name) + (p.n > 1 ? ' ' + p.n : '') + ' ' + p.param.label;

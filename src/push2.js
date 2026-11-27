@@ -14,7 +14,7 @@
 //             card, or with none selected the first effect of the inspector's tab.
 //             With opt 'push2.picture' on, columns 1 and 2 show the picture instead.
 //             The bottom row is the MIDI diagnostics line (MV.midi.diag()).
-//             Colours come from colours.js, so a channel is the same colour on the
+//             Colours come from colours.js, so an object is the same colour on the
 //             screen, on Push's pads and buttons and in the page.
 //   mirror    a copy of the screen in the page (opt 'push2.mirror'), drawn even
 //             with no Push, so the layout can be checked on screen.
@@ -160,10 +160,10 @@
     { icon: 'pageRight', label: 'PAGE', key: 'mix', id: 'push.pageNext', after: true },
   ];
   const LOWER = [
-    { chip: '1', label: 'LAYER 1', key: '0', id: 'push.tab.c1' },
-    { chip: '2', label: 'LAYER 2', key: '1', id: 'push.tab.c2' },
-    { chip: '3', label: 'LAYER 3', key: '2', id: 'push.tab.c3' },
-    { chip: '4', label: 'LAYER 4', key: '3', id: 'push.tab.c4' },
+    // The Object tab, in the selected object's colour.
+    { chip: 'O', label: 'OBJECT', get key() { const id = MV.clips && MV.clips.selectedObject; return id ? CL.keyOf(id) : 'mix'; }, id: 'push.tab.obj' },
+    { chip: 'C', label: 'CAMERA', key: 'mix', id: 'push.tab.cam' },
+    null, null,
     { chip: 'M', label: 'MIX', key: 'mix', id: 'push.tab.mix' },
     null, null, null,
   ];
@@ -174,7 +174,7 @@
     49: 'push.shift',
     102: 'scene.go', 103: 'scene.next',
     106: 'push.fxPrev', 107: 'push.fxNext', 108: 'push.pagePrev', 109: 'push.pageNext',
-    20: 'push.tab.c1', 21: 'push.tab.c2', 22: 'push.tab.c3', 23: 'push.tab.c4', 24: 'push.tab.mix',
+    20: 'push.tab.obj', 21: 'push.tab.cam', 24: 'push.tab.mix',
   };
   for (let k = 1; k <= 8; k++) CCS[70 + k] = 'push.enc.' + k;
 
@@ -242,7 +242,7 @@
     return { tab, chain, inst, index: inst ? chain.indexOf(inst) : -1, page, count, ids };
   }
 
-  function tabName(key) { return key === 'mix' ? 'Mix' : 'Layer ' + key.slice(1); }
+  function tabName(key) { return key === 'mix' ? 'Mix' : key === 'cam' ? 'Camera' : key === 'obj' ? 'Object' : 'Object ' + key.slice(1); }
 
   function rowHas(r) { return MV.clips.pads.slice(r * 4, r * 4 + 4).some(Boolean); }
 
@@ -291,8 +291,9 @@
       ],
       beat: ((Math.floor(T.beat()) % T.bar) + T.bar) % T.bar,
       scenes,
-      padKey: CL.keyOf(C.padChannel(sel)),
-      padCh: C.padChannel(sel),
+      padKey: C.slotKey(sel),
+      padCh: sel % 4,
+      padShown: !!(p && C.visible(p.obj)),
       tabKey: cur ? CL.keyOf(cur.tab) : 'mix',
       header: cur && cur.inst ? tabName(cur.tab) + ' · ' + cur.inst.name : cur ? tabName(cur.tab) + ' · no effects' : '',
       page: cur && cur.count > 1 ? cur.page + 1 + '/' + cur.count : '',
@@ -417,8 +418,8 @@
         px(c[2], x, Y.sub, 2, CL.css('go'), w);
       } else if (k === 1) {
         big(c[1], x, CL.css(m.padKey));
-        // Which channel the pad plays on: its block in the channel's colour.
-        segments(x, Y.bar, w, 4, (i) => (i === m.padCh ? CL.css(m.padKey) : CL.css(CL.keyOf(i), 0.15)));
+        // Whether the pad's object shows: the bar lit in its colour.
+        segments(x, Y.bar, w, 1, () => CL.css(m.padKey, m.padShown ? 1 : 0.15));
         px(c[3] || c[2], x, Y.sub, 2, CL.css(m.padKey), w);
       } else if (k === 2) {
         big(c[1], x, TEXT);
@@ -854,8 +855,14 @@
       if (id === 'push.fxNext') return button(id, () => selectFx(1));
       if (id === 'push.pagePrev') return button(id, () => turnPage(-1));
       if (id === 'push.pageNext') return button(id, () => turnPage(1));
-      m = /^push\.tab\.(mix|c\d)$/.exec(id);
-      if (m) return button(id, () => { MV.mixer.select(m[1]); show('Inspector: ' + tabName(m[1])); });
+      m = /^push\.tab\.(mix|cam|obj)$/.exec(id);
+      if (m) {
+        return button(id, () => {
+          const key = m[1] === 'obj' ? (MV.clips.selectedObject || 'obj') : m[1];
+          MV.mixer.select(key);
+          show('Inspector: ' + tabName(key));
+        });
+      }
       return null;
     },
 
@@ -863,8 +870,13 @@
     // buttons dim when they can do something, dark when not, bright just as fired.
     light(id) {
       // in the tab's colour (colours.js): 'on.2', 'dim.mix'
-      const m = /^push\.tab\.(mix|c\d)$/.exec(id);
-      if (m) return (MV.mixer && MV.mixer.selected === m[1] ? 'on.' : 'dim.') + CL.keyOf(m[1]);
+      const m = /^push\.tab\.(mix|cam|obj)$/.exec(id);
+      if (m) {
+        const sel = MV.mixer ? MV.mixer.selected : 'mix';
+        const on = m[1] === 'obj' ? /^o/.test(sel) : sel === m[1];
+        return (on ? 'on.' : 'dim.') + (m[1] === 'obj' ? LOWER[0].key : 'mix');
+      }
+
       if (!/^push\.(fx|page)(Prev|Next)$/.test(id)) return null;
       if (performance.now() - (fired[id] || -1e9) < MV.midi.flashMs) return 'on';
       return can(id) ? 'dim' : 'off';

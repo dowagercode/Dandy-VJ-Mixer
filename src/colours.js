@@ -1,9 +1,10 @@
-// The colour of each channel, in one place: the pads and channel strips in the
-// page, the inspector's tabs, the Push screen (push2.js) and Push's pad and button
-// lights (midi.js) all take their colours from here, so a channel is the same
-// colour wherever it shows.
+// The colours, in one place: the pads, the objects' outlines and map lines, the
+// arrangement's tracks, the inspector's tabs, the Push screen (push2.js) and Push's
+// pad and button lights (midi.js) all take their colours from here, so an object is
+// the same colour wherever it shows. Objects take their pad slot's colour: the four
+// colours cycled by grid column.
 //
-//   keys      '0' to '3' the channels (clip 1 to 4), 'mix' the whole mix (white),
+//   keys      '0' to '3' the slot colours, 'mix' the whole mix (white),
 //             'go' Go and Next (the scene buttons above the Push screen).
 //   rgb(key)  [r, g, b], 0 to 255.
 //   css(key, level)  '#rrggbb', level 1 the colour itself, lower darker.
@@ -97,12 +98,12 @@
     table: COLOURS,
     rgb,
     css,
-    // A channel index (0 to 3) or an inspector tab key ('c1' to 'c4', 'mix') to its colour key.
+    // A pad slot's index, an object id ('o3': its pad's slot colour) or an
+    // inspector key ('mix', 'cam') to its colour key.
     keyOf(x) {
-      if (typeof x === 'number') return String(x);
-      if (x === 'mix') return 'mix';
-      const m = /^c(\d)$/.exec(x || '');
-      return m ? String(parseInt(m[1], 10) - 1) : 'mix';
+      if (typeof x === 'number') return String(((x % 4) + 4) % 4);
+      if (/^o\d+$/.test(x || '')) return MV.clips && MV.clips.colourKey ? MV.clips.colourKey(x) : 'mix';
+      return 'mix';
     },
     led,
     pushSlots: PUSH_SLOTS,

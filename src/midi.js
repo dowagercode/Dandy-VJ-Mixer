@@ -31,7 +31,7 @@
 // the Live Port is listened to and lit too (unless unticked in the device list),
 // and, with SysEx allowed, Push 2 is switched to User mode (Push 2 'set MIDI mode'
 // SysEx F0 00 21 1D 01 01 0A 01 F7, per the published spec: 0 Live, 1 User, 2 Dual)
-// and given the channel colours (colours.js). Letting go of the screen, or the page
+// and given the slot colours (colours.js). Letting go of the screen, or the page
 // closing, switches it back to Live mode (mode 0), so Live finds Push as it expects.
 // Lights go to the Push output whose name matches the Push input that last sent
 // something, or to every Push output until one has. diag() says what it all is.
@@ -373,7 +373,7 @@
   }
 
   // Push outputs that have not been switched to User mode yet get the switch and
-  // the channel colours (on every Push output: the spec takes SysEx on either port).
+  // the slot colours (on every Push output: the spec takes SysEx on either port).
   function syncMode() {
     if (!pushOwned || !sysexOn()) return;
     let any = false;
@@ -410,7 +410,7 @@
     return (defaults[name] = list);
   }
 
-  // The custom palette (channel colours) is in Push while it was switched to User mode here.
+  // The custom palette (slot colours) is in Push while it was switched to User mode here.
   const customColours = () => modeSent.size > 0;
 
   function palette(name, kind, num) {
@@ -563,7 +563,7 @@
         access.onstatechange = attach; // fires on plug and unplug
         attach();
       };
-      // SysEx switches Push 2 to User mode and gives it the channel colours; without
+      // SysEx switches Push 2 to User mode and gives it the slot colours; without
       // it everything else still works (lights in Push's fixed colours, and Push
       // listened to on whichever port it sends on).
       navigator.requestMIDIAccess({ sysex: true }).then(got, () =>

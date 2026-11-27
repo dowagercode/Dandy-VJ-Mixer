@@ -120,3 +120,39 @@ On the picture (Perform and Arrange modes):
 3. Moving objects: picture interaction, overlay, Object/Camera inspector, map.
 4. Arrangement on objects + migration; Push/MIDI pages.
 5. README and tests throughout: smoke tests must pass with no page errors at every step.
+
+## Status (2026-11-26, steps 2 and 3)
+
+**Done.**
+
+- Step 2: the four channels are gone. Pads are slots, each with one object (`src/clips.js`); objects are drawn by a WebGL 3D compositor (`src/fx.js`) with the camera and matrices in `src/space.js`. Per object: adjust, its own effect chain (target `o<k>` in `effects.js`, empty to start), the frame pass, then a textured quad through the perspective camera, sorted back to front, premultiplied; non-normal blends ping-pong through a copy. Frames are generated in the frame pass from the dither patterns (five styles, pixel grid, dithered shadow). The mix chain runs after the composite. Render cap 12.
+- Step 3: `src/scene.js` holds the camera sliders, picking, the mouse and keys on the picture, the SVG overlay (outline and corner handles, never in the canvas), the Front / Top / Side / Reset buttons (on the picture and in the Camera card) and each object's top-down map. The inspector's tabs are Mix · Object · Camera.
+- Arrangement (part of step 4, kept working): blocks are keyed by `obj`; a track per object (has blocks, is showing, or had a track this session), in pad order, named "<pad> · <clip>" in the object's colour, plus a "+ track" row to drop a pad on; lanes `o<k>.*` and `cam.*`; a dragged block takes its object's lanes; old `ch` blocks and `cN.*` lanes are migrated / dropped with a note. Clearing a pad removes its blocks and lanes (Undo brings them back; the lanes then wait hidden, as an effect's do).
+- Push 2: pads are slots (Session layout as before), lit bright in their slot's colour while their object shows, dim while hidden. The lower buttons are OBJECT (1), CAMERA (2) and MIX (5).
+
+**Decisions where the spec was silent.**
+
+- Object buffers are as high as the picture (720 px), long side capped at 1280, instead of "about 960": then one 16:9 object filling the picture is drawn pixel for pixel, exactly as a clip was. A buffer only exists while needed (one per object, plus scratch buffers once it has effects, plus the frame buffer while a frame or shadow is on).
+- New objects land *in front*: object n gets z = +0.02·n (capped at 0.5) when created, not −0.02·n; with the camera on +Z, a larger z is nearer. Double-click / Reset puts z back to that value.
+- The frame's Pixel size counts *picture* pixels, as the Dither's does: the frame pass turns it into the object's own pixels for where the object stands (depth and scale), so frame pixels are the same size on screen as the mix Dither's and look native at any distance (a turned object's far side gets slightly smaller cells). Default frame: off; style Bevel, width 3, pixel size = the mix Dither's, colour = the slot's colour.
+- Colours: an object takes its pad slot's colour (the four colours cycled by grid column), so it changes colour if Sort A–Z moves it to another column.
+- A first clip dropped shows by itself only while nothing else is showing (so a first drop shows something, but a batch does not fill the picture).
+- One-shot: a press while it plays starts it over; a press while it holds its last frame (End: hold) hides it. End: hide is the default.
+- Follow actions pick among all pads in reading order (there are no columns any more); "show the next pad and hide this one".
+- Launch quantise: a press waits as before, one per object (`obj.<id>`); whether it shows or hides is decided when it fires.
+- Shift-press on a pad restarts it (the spec), so "select without playing" moved to the pad's number corner only.
+- Scene ▶ restarts the slots of its row that already show; Shift-▶ adds the row without hiding the others.
+- Show and hide under the arrangement cut (no fade), as layers going blank did.
+- Front / Top / Side look at the orbit point from the current distance, or further back if needed to see every object showing (from right above at the same distance, objects stand edge on and spread in depth, so the view would mostly be empty).
+- The wheel over any object (not only the selected one) moves it in depth, and selects it. Overlay and view buttons show in Perform and Arrange only (not Stage or fullscreen).
+- The map moves only its own card's object (others are drawn faint), so the card never switches under the hand.
+- Tab / Shift-Tab cycle objects only when the focus is on the page or the picture, so Tab still moves between controls.
+- The idle three-dots picture still shows whenever no object is drawn.
+
+**TODO.**
+
+- Push 2 encoder page for the selected object (X Y Z RX RY RZ Scale Opacity) with upper buttons 7/8 switching to a "Scene" page; the screen still shows the old Scene / Pad / Tempo / Beat page.
+- Arrangement step 4 proper: block colours per object (blocks still use the clip's hue), "ever recorded" tracks kept in the saved arrangement, moving a block between tracks.
+- Two-finger trackpad pan (right-drag and middle-drag pan now), a view cube.
+- Frame styles are drawn with a rectangle silhouette: a frame and shadow ignore a Luma-keyed object's cut-out shape.
+- Mipmaps for far-away objects (they can shimmer when small).

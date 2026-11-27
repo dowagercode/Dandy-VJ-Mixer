@@ -1,49 +1,50 @@
-// Clip players, laid out as Ableton Live's Session view. Loaded clips sit on a
-// grid of pads; pressing a pad (by mouse or with a MIDI note) plays its clip on
-// one of four layers. Each column of the grid IS a layer, as each column in Live
-// is a track: its header on top (colour, name, what is playing, stacking, Stop),
-// its pads, then its mixer strip right under them. Columns never move.
+// Clip pads as slots, laid out like Ableton Live's Session view: a grid of pads,
+// four across, with a scene button at the end of each row. Every pad that holds a
+// clip owns exactly one object in the 3D scene (docs/SCENE.md): pressing a hidden
+// slot shows its object, playing from its region's start; pressing a showing one
+// hides it; Shift-press starts it over without hiding.
 //
 //   pads      the grid. Each pad holds a clip (by file name), a region (in..out), a
-//             mode (loop, one-shot, gate) and the layer it plays on (its column's,
-//             unless set otherwise; then it wears a tag in that layer's colour).
-//             Pads are saved, so the layout comes back after a reload.
-//   layers    four players (internally "channels": ids c1..c4, ch.i 0..3), each with
-//             its own video, loop region, speed, colour, level, blend mode and
-//             effects. Which one is drawn over which is a stacking order of their
-//             own (opt 'layers.order', bottom first; 1, 2, 3, 4 to start), shown as
-//             a badge in each column header (front, 2, 3, back) with ▲ ▼ Front.
+//             mode (loop, one-shot, gate), a follow action, what a one-shot does at
+//             its end (hide, or hold its last frame) and its object's id. Saved.
+//   objects   one per pad with a clip, by a stable id 'o<k>' (allocated once from a
+//             counter saved with the pads, opt 'objs.next', and stored on the pad as
+//             p.obj, so it travels with the pad's contents on Sort A–Z). Each has its
+//             own video player, its sliders (params 'o<k>.x', '.y', '.z', '.rx',
+//             '.ry', '.rz', '.scale', '.opacity', '.fade', '.bright', '.contrast',
+//             '.sat', '.hue', '.speed', '.frame.on', '.frame.style', '.frame.width',
+//             '.frame.px', '.frame.hue', '.frame.light', '.frame.shadow'), its blend
+//             (opt 'o<k>.blend'), its frame pattern (opt 'o<k>.frame.pat') and its own
+//             effect chain (target 'o<k>' in effects.js). fx.js draws them.
 //   pad card  the inspector card for the selected pad (main.js puts it at the top of
-//             that pad's layer tab).
-//   scenes    each row of the grid is a scene, as in Live's Session view (Resolume calls
-//             it a column): its ▶ launches the whole row at once, its number cues it in
-//             the preview monitor next to the grid, and Go launches what is cued.
+//             the Object tab).
+//   scenes    each row of the grid is a scene: its ▶ shows every slot in the row and
+//             hides the slots showing from other rows (Shift-▶ adds the row without
+//             hiding), its number cues it in the preview, and Go launches what is cued.
 //
-// A clip's effect and colour sliders live in the inspector (main.js); fx.js does
-// the drawing. Every video file that has been loaded stays in a pool, keyed by file
-// name, so the arrangement (arrange.js) can put any of them on any channel at any
-// point in the song. A channel is either played by hand (pads), or told what to show
-// by the arrangement through ch.follow; pads just light up when a channel shows them.
+// Every video file that has been loaded stays in a pool, keyed by file name, so the
+// arrangement (arrange.js) can play any of them. An object is either played by hand
+// (its pad), or told what to show by the arrangement through o.follow.
 //
-// Performing, as in Resolume and Live:
-//   fade        each channel's Fade ('cN.fade', 0 to 4 s): a new clip on the channel
-//               crossfades with the old one over that time instead of cutting (fx.js
-//               mixes them before the channel's effects). Stop fades out the same way.
-//   crossfader  'xfade' (0 = A only, 1 = B only, both full in the middle); each channel
-//               is assigned A, B or neither (opt 'cN.xf': 'A', 'B' or '').
+// Performing:
+//   fade        each object's Fade ('o<k>.fade', 0 to 4 s): showing and hiding ramp
+//               its opacity over that time; a new clip on a showing slot (Load…)
+//               crossfades inside the object (fx.js) over the same time.
 //   follow      a pad can do something after it has played its region N times (a
-//               one-shot: when it reaches its out point): play the next, previous,
-//               a random or the first pad of its column, or the next scene.
+//               one-shot: when it reaches its out point): show the next, previous, a
+//               random or the first pad (and hide this one), or launch the next scene.
 //   autopilot   opt 'scene.auto': Next by itself every N bars or seconds.
 //   quantise    pads, scenes, Go, Next and follow actions go through MV.tempo.queue,
 //               which fires them on the next beat or bar when launch quantise is on.
+//   render cap  at most CAP objects show at once; showing one more hides the one
+//               shown longest ago, with a note in the pane's head.
 (function () {
   const MV = window.MV;
   const P = MV.params;
 
-  const N = 4;
   const COLS = 4;
   const MIN_ROWS = 4;
+  const CAP = 12;
   const BASE_NOTE = 36; // pad 1's note on most pad controllers (the MPC, a keyboard's C1)
   // Push in User mode sends notes 36 to 99 from its bottom-left pad, left to right,
   // then up a row. The grid sits on Push as it would in Live's Session view: grid
@@ -57,9 +58,13 @@
   // Order must match the blend() function in fx.js.
   const BLENDS = ['Normal', 'Add', 'Screen', 'Multiply', 'Difference', 'Lighten', 'Darken'];
   const MODES = [
-    { id: 'loop', label: 'Loop', title: 'Repeat the region until another pad takes the layer' },
-    { id: 'oneshot', label: 'One-shot', title: 'Play the region once and hold the last frame' },
-    { id: 'gate', label: 'Gate', title: 'Play (looping) only while the pad or key is held down' },
+    { id: 'loop', label: 'Loop', title: 'Press shows the object and loops the region; press again hides it' },
+    { id: 'oneshot', label: 'One-shot', title: 'Press shows the object and plays the region once; then it hides (or holds its last frame: End)' },
+    { id: 'gate', label: 'Gate', title: 'The object shows (looping) only while the pad or key is held down' },
+  ];
+  const ENDS = [
+    { id: 'hide', label: 'hide' },
+    { id: 'hold', label: 'hold last frame' },
   ];
   const FOLLOWS = [
     { id: 'none', label: 'Nothing' },
@@ -69,6 +74,7 @@
     { id: 'first', label: 'First pad' },
     { id: 'scene', label: 'Next scene' },
   ];
+  const FRAME_STYLES = ['Solid', 'Bevel', 'Dither edge', 'Glow edge', 'Double'];
   const MAX_LOOPS = 64;
   const MIN_LOOP = 0.1; // seconds
   const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
@@ -77,23 +83,27 @@
   const PW = 320;
   const PH = 180;
 
-  const chans = [];
-  // file name -> { name, url, error, dur, videos: [one per channel, made when needed] }
+  // file name -> { name, url, error, dur, videos: { object id: its player } }
   const pool = new Map();
+  const objects = new Map(); // object id -> object (see makeObject)
   const blank = document.createElement('video');
-  let pads = [];        // per pad: null (empty) or { clip, in, out, mode, ch }
+  let pads = [];        // per pad: null (empty) or { clip, in, out, mode, after, loops, end, obj }
   let padUi = [];       // per pad: { root, name, bar, thumb, strip (its flipbook), ... }
   let selPad = 0;
+  let selObj = null;    // the object selected (outlined on the picture), or null
   let sceneUi = [];     // per row: { root, go, name }
   let cued = null;      // the row the preview shows and Go launches
   let launched = null;  // the row launched last (Next goes on from here)
-  let litNow = new Map(); // pad index -> progress, for the pads a channel shows right now
+  let litNow = new Map(); // pad index -> progress, for the pads whose object shows right now
   let queuedNow = { pads: new Set(), scenes: new Set() }; // waiting for a launch boundary
+  let showSeq = 0;      // counts shows, for the render cap (oldest first)
   const preview = { players: [] };
   let showing = true;   // is the Clips pane open (thumbnails only play while it is)
   let grid = null;
   let fx = null;
   let running = () => true;
+  let noteEl = null;
+  let noteUntil = 0;
   const card = {};
 
   function el(tag, cls, text) {
@@ -112,16 +122,24 @@
 
   function noteName(n) { return NOTE_NAMES[n % 12] + (Math.floor(n / 12) - 2); }
 
-  function dur(ch) {
-    const d = ch.video.duration;
-    return ch.clip && isFinite(d) && d > 0 ? d : 0;
+  // A message in the Clips pane's head for a few seconds.
+  function say(text) {
+    if (!noteEl) return;
+    noteEl.textContent = text;
+    noteEl.title = text;
+    noteUntil = performance.now() + 5000;
   }
 
-  function outPoint(ch) { return ch.out == null ? dur(ch) : ch.out; }
+  function dur(o) {
+    const d = o.video.duration;
+    return o.clip && isFinite(d) && d > 0 ? d : 0;
+  }
+
+  function outPoint(o) { return o.out == null ? dur(o) : o.out; }
 
   // ---- the pool -------------------------------------------------------------
 
-  // Every player of a pool clip (channel, thumbnail, preview) reports its length
+  // Every player of a pool clip (object, thumbnail, preview) reports its length
   // and errors back to the entry.
   function watch(entry, v) {
     v.muted = true;
@@ -141,11 +159,11 @@
     return v;
   }
 
-  // Each channel gets its own player for a clip, so one clip can sit on two
-  // channels at different positions.
-  function videoFor(entry, i) {
-    if (!entry.videos[i]) entry.videos[i] = watch(entry, document.createElement('video'));
-    return entry.videos[i];
+  // Each object gets its own player for a clip, so one clip can be on two pads at
+  // different positions.
+  function videoFor(entry, id) {
+    if (!entry.videos[id]) entry.videos[id] = watch(entry, document.createElement('video'));
+    return entry.videos[id];
   }
 
   function addToPool(file) {
@@ -153,131 +171,243 @@
     if (entry) {
       // Same name loaded again: the new file replaces the old one everywhere.
       // Thumbnails and the preview notice the new url on their own.
-      for (const v of entry.videos) if (v) { v.pause(); v.removeAttribute('src'); v.load(); }
+      for (const v of Object.values(entry.videos)) if (v) { v.pause(); v.removeAttribute('src'); v.load(); }
       URL.revokeObjectURL(entry.url);
       entry.url = URL.createObjectURL(file);
       entry.error = '';
       entry.dur = 0;
-      entry.videos = [];
-      for (const ch of chans) {
-        if (ch.clip === entry) { ch.clip = null; show(ch, entry); }
+      entry.videos = {};
+      for (const o of objects.values()) {
+        if (o.clip === entry) { o.clip = null; setClip(o, entry); }
       }
     } else {
-      entry = { name: file.name, url: URL.createObjectURL(file), error: '', dur: 0, videos: [] };
+      entry = { name: file.name, url: URL.createObjectURL(file), error: '', dur: 0, videos: {} };
       pool.set(file.name, entry);
     }
     return entry;
   }
 
-  // Put a pool clip (or nothing) on a channel. The old clip keeps playing if a
+  // Put a pool clip (or nothing) on an object. The old clip keeps playing if a
   // crossfade is showing it.
-  function show(ch, entry) {
-    if (ch.clip === entry) return;
-    if (ch.clip && ch.video !== ch.fadeVideo) ch.video.pause();
-    ch.clip = entry;
-    ch.video = entry ? videoFor(entry, ch.i) : blank;
-    fx.setVideo(ch.i, entry ? ch.video : null);
-    paint(ch);
+  function setClip(o, entry) {
+    if (o.clip === entry) return;
+    if (o.clip && o.video !== o.fadeVideo) o.video.pause();
+    o.clip = entry;
+    o.video = entry ? videoFor(entry, o.id) : blank;
+    fx.setVideo(o.id, entry ? o.video : null);
   }
 
-  // ---- crossfades ----------------------------------------------------------
+  // ---- objects --------------------------------------------------------------
 
-  // How far the channel's crossfade has gone, 0..1 (1: none going on).
-  function fadeT(ch) {
-    if (!(ch.fadeLen > 0)) return 1;
-    return P.clamp((MV.tempo.now() - ch.fadeAt) / (ch.fadeLen * 1000), 0, 1);
+  const pct = (v) => Math.round(v * 100) + '%';
+  const deg = (v) => v.toFixed(1) + '°';
+  const units = (v) => (v > 0 ? '+' : '') + v.toFixed(2);
+  // The transform's sliders (the Transform card, the map, the picture's handles).
+  const XFORM = ['x', 'y', 'z', 'rx', 'ry', 'rz', 'scale', 'opacity'];
+  const LOOK = ['fade', 'bright', 'contrast', 'sat', 'hue', 'speed'];
+  const FRAME = ['frame.on', 'frame.style', 'frame.width', 'frame.px', 'frame.hue', 'frame.light', 'frame.shadow'];
+
+  // The colour key (colours.js) of a pad slot: the four colours, cycled by column.
+  function slotKey(i) { return String(((i % COLS) + COLS) % COLS); }
+  function padIndexOf(id) { return pads.findIndex((p) => p && p.obj === id); }
+  function colourKeyOf(id) { const i = padIndexOf(id); return i < 0 ? 'mix' : slotKey(i); }
+
+  // A colour key's hue (0..1), for an object's frame colour to start in its slot's colour.
+  function keyHue(key) {
+    const [r, g, b] = MV.colours.rgb(key).map((v) => v / 255);
+    const mx = Math.max(r, g, b), mn = Math.min(r, g, b);
+    if (mx === mn) return 0;
+    const d = mx - mn;
+    let h = mx === r ? (g - b) / d + (g < b ? 6 : 0) : mx === g ? (b - r) / d + 2 : (r - g) / d + 4;
+    return h / 6;
   }
 
-  // The channel is about to show `entry` (or nothing) instead of what it shows
-  // now: with a fade time set, the old picture fades out as the new one fades in.
-  // A different clip goes on playing through the fade; the same clip (another
-  // region) or a fade begun in the middle of another holds its last picture.
-  function fadeFrom(ch, entry) {
-    const len = P.values[ch.id + '.fade'];
-    if (!(len > 0)) { endFade(ch); return; }
-    const mid = fadeT(ch) < 1;
-    const keep = !mid && ch.clip && entry !== ch.clip ? ch.video : null;
-    const was = ch.fadeVideo;
-    if (was && was !== keep && was !== (entry ? videoFor(entry, ch.i) : null)) was.pause();
-    fx.beginFade(ch.i, keep);
-    ch.fadeVideo = keep;
-    ch.fadeAt = MV.tempo.now();
-    ch.fadeLen = len;
+  // The next object id from the saved counter.
+  function allocId() {
+    let n = P.opt('objs.next', 1);
+    if (!Number.isInteger(n) || n < 1) n = 1;
+    // Never hand out an id a pad already has (a counter lost with old saves).
+    const used = new Set(pads.filter(Boolean).map((p) => p.obj));
+    while (used.has('o' + n) || objects.has('o' + n)) n++;
+    P.setOpt('objs.next', n + 1);
+    return 'o' + n;
   }
 
-  function endFade(ch) {
-    const v = ch.fadeVideo;
-    if (v && v !== ch.video) v.pause();
-    ch.fadeVideo = null;
-    ch.fadeLen = 0;
-    fx.endFade(ch.i);
+  // An object's sliders, switches, chain and player. Saved values come back (params.js).
+  function makeObject(id, padIndex) {
+    if (objects.has(id)) return objects.get(id);
+    const n = parseInt(id.slice(1), 10);
+    const key = padIndex == null ? '0' : slotKey(padIndex);
+    // New objects land a little in front of the ones before, so nothing z-fights.
+    const zDef = Math.min(0.5, 0.02 * objects.size);
+    const def = (s) => P.define(Object.assign({}, s, { id: id + '.' + s.id }));
+    def({ id: 'x', label: 'X', min: -8, max: 8, def: 0, anchor: 0, curve: 1.6, fmt: units });
+    def({ id: 'y', label: 'Y', min: -8, max: 8, def: 0, anchor: 0, curve: 1.6, fmt: units });
+    def({ id: 'z', label: 'Z (depth)', min: -30, max: 2.5, def: zDef, anchor: 0, curve: 1.8, fmt: units });
+    def({ id: 'rx', label: 'Rotate X', min: -180, max: 180, def: 0, anchor: 0, curve: 1.4, fmt: deg });
+    def({ id: 'ry', label: 'Rotate Y', min: -180, max: 180, def: 0, anchor: 0, curve: 1.4, fmt: deg });
+    def({ id: 'rz', label: 'Rotate Z', min: -180, max: 180, def: 0, anchor: 0, curve: 1.4, fmt: deg });
+    def({ id: 'scale', label: 'Scale', min: 0.05, max: 8, def: 1, anchor: 1, curve: 2, fmt: (v) => '×' + v.toFixed(2) });
+    def({ id: 'opacity', label: 'Opacity', min: 0, max: 1, def: 1, fmt: pct });
+    def({ id: 'fade', label: 'Fade', min: 0, max: 4, def: 0, anchor: 0, curve: 2, fmt: (v) => (v < 0.005 ? 'cut' : v.toFixed(2) + ' s') });
+    def({ id: 'bright', label: 'Brightness', min: 0, max: 2, def: 1, fmt: pct });
+    def({ id: 'contrast', label: 'Contrast', min: 0, max: 2, def: 1, fmt: pct });
+    def({ id: 'sat', label: 'Saturation', min: 0, max: 2, def: 1, fmt: pct });
+    def({ id: 'hue', label: 'Hue', min: -0.5, max: 0.5, def: 0, fmt: (v) => Math.round(v * 360) + '°' });
+    def({ id: 'speed', label: 'Speed', min: -2, max: 2, def: 0, fmt: (v) => '×' + Math.pow(2, v).toFixed(2) });
+    def({ id: 'frame.on', label: 'Frame', min: 0, max: 1, def: 0, fmt: (v) => (v >= 0.5 ? 'on' : 'off') });
+    def({ id: 'frame.style', label: 'Style', min: 0, max: FRAME_STYLES.length - 1, def: 1, fmt: (v) => FRAME_STYLES[Math.round(v)] });
+    def({ id: 'frame.width', label: 'Width', min: 1, max: 16, def: 3, fmt: (v) => Math.round(v) + (Math.round(v) === 1 ? ' pixel' : ' pixels') });
+    const cell = P.values['dither.cell'];
+    def({ id: 'frame.px', label: 'Pixel size', min: 1, max: 16, def: cell ? Math.round(cell) : 4, fmt: (v) => Math.round(v) + ' px' });
+    def({ id: 'frame.hue', label: 'Colour', min: 0, max: 1, def: Math.round(keyHue(key) * 1000) / 1000, fmt: (v) => Math.round(v * 360) + '°' });
+    def({ id: 'frame.light', label: 'Lightness', min: 0, max: 1, def: 0.62, fmt: pct });
+    def({ id: 'frame.shadow', label: 'Shadow', min: 0, max: 1, def: 0, fmt: pct });
+    P.button(id + '.show', () => { const o = objects.get(id); if (o) toggleObj(o); });
+    P.button(id + '.reset', () => resetTransform(id));
+    const o = {
+      id, n, clip: null, video: blank, playing: false, in: 0, out: null, follow: null, blank: false, loops: 0,
+      fadeVideo: null, fadeAt: 0, fadeLen: 0,
+      shown: false, vis: { from: 0, to: 0, at: 0, len: 0 }, seq: 0, holding: false,
+      state: { id, frame: { col: [1, 1, 1] } },
+      get name() { return this.clip ? this.clip.name : ''; },
+      get error() { return this.clip ? this.clip.error : ''; },
+    };
+    objects.set(id, o);
+    MV.effects.addTarget(id);
+    if (MV.clips.onObjects) MV.clips.onObjects({ added: id });
+    return o;
   }
 
-  // ---- channel actions ------------------------------------------------------
-
-  // A person did something to this clip player; the arrangement records from here on.
-  function touch(ch) {
-    if (MV.clips.onTouch) MV.clips.onTouch(ch.i);
+  // A pad was cleared: its object's sliders, switches, chain and lanes go.
+  function forgetObject(id) {
+    const o = objects.get(id);
+    if (!o) return;
+    if (o.clip) o.video.pause();
+    if (o.fadeVideo) o.fadeVideo.pause();
+    for (const k of XFORM.concat(LOOK, FRAME)) P.undefine(id + '.' + k);
+    P.unbutton(id + '.show');
+    P.unbutton(id + '.reset');
+    P.dropOpt(id + '.blend');
+    P.dropOpt(id + '.frame.pat');
+    MV.effects.removeTarget(id);
+    fx.drop(id);
+    fx.forget(id + ':frame');
+    objects.delete(id);
+    if (selObj === id) selObj = null;
+    if (MV.arr && MV.arr.forgetObject) MV.arr.forgetObject(id);
+    if (MV.clips.onObjects) MV.clips.onObjects({ removed: id });
   }
 
-  // Stop: the channel goes blank (fading out, with a fade time set).
-  function stop(ch) {
-    if (ch.clip) fadeFrom(ch, null);
-    show(ch, null);
-    ch.playing = false;
-    ch.in = 0;
-    ch.out = null;
-    ch.pad = null;
-    touch(ch);
-    paint(ch);
+  // Its transform back to the defaults (double-click on the picture).
+  function resetTransform(id) {
+    for (const k of XFORM) if (P.specs[id + '.' + k]) { P.reset(id + '.' + k); }
   }
 
-  function restart(ch) {
-    if (!dur(ch)) return;
-    ch.video.currentTime = ch.in;
-    touch(ch);
+  // ---- showing and hiding ---------------------------------------------------
+
+  // How visible an object is now, 0..1: the show / hide ramp over its fade time.
+  function visValue(o) {
+    const r = o.vis;
+    if (!(r.len > 0)) return r.to;
+    const k = P.clamp((MV.tempo.now() - r.at) / (r.len * 1000), 0, 1);
+    return r.from + (r.to - r.from) * k;
   }
 
-  function togglePlay(ch) {
-    if (!ch.clip) return;
-    ch.playing = !ch.playing;
-    // Pressing Play on a clip that ran to its end starts it over.
-    if (ch.playing && dur(ch) && (ch.video.ended || ch.video.currentTime >= outPoint(ch) - 0.02)) ch.video.currentTime = ch.in;
-    touch(ch);
-    paint(ch);
+  function setVis(o, on, cut) {
+    const now = visValue(o);
+    const len = cut ? 0 : P.values[o.id + '.fade'] || 0;
+    o.vis = { from: now, to: on ? 1 : 0, at: MV.tempo.now(), len };
+    if (on && !o.shown) o.seq = ++showSeq;
+    o.shown = on;
   }
 
-  function setLoop(ch, on) {
-    if (!!P.opt(ch.id + '.loop', true) !== on) P.setOpt(ch.id + '.loop', on);
+  // A person did something to this object's player; the arrangement records from here on.
+  function touch(o) {
+    if (MV.clips.onTouch) MV.clips.onTouch(o.id);
   }
 
-  function toggleOpt(ch, name, def) {
-    P.setOpt(ch.id + '.' + name, !P.opt(ch.id + '.' + name, def));
-    if (name === 'loop') touch(ch);
-    if (name === 'solo') for (const c of chans) paint(c); // soloing one silences the others
-    else paint(ch);
+  // Show pad p's object, playing from the start of its region. A showing one
+  // starts over. A different clip on a showing object (the pad was given another
+  // file) crossfades inside it.
+  function showPad(i, opts) {
+    const p = pads[i];
+    const entry = padEntry(p);
+    if (!entry || entry.error) return;
+    const o = objectOf(p);
+    if (!o) return;
+    if (o.clip !== entry) {
+      if (o.shown && o.clip) fadeFrom(o, entry);
+      setClip(o, entry);
+    }
+    o.loops = 0;
+    o.in = p.in;
+    o.out = p.out;
+    o.playing = true;
+    o.holding = false;
+    o.video.currentTime = p.in;
+    if (!o.shown) setVis(o, true, opts && opts.cut);
+    capShown(o);
+    touch(o);
   }
 
-  // Bypass takes a channel out of the mix without moving its level; while any
-  // channel is soloed, only soloed ones show. Both only change what fx.js is sent.
-  function silenced(ch) {
-    if (P.opt(ch.id + '.bypass', false)) return true;
-    return !P.opt(ch.id + '.solo', false) && chans.some((c) => P.opt(c.id + '.solo', false));
+  function hideObj(o, cut) {
+    if (!o.shown) return;
+    setVis(o, false, cut);
+    o.holding = false;
+    touch(o);
   }
 
-  function rate(ch) { return Math.pow(2, P.values[ch.id + '.speed']); }
-
-  // The crossfader's gain for a channel: side A is full from 0 to the middle and
-  // falls away to nothing at 1 on a quarter cosine (B the other way round), so the
-  // middle has both at full and the travel near the ends is smooth.
-  function xfSide(ch) { const v = P.opt(ch.id + '.xf', ''); return v === 'A' || v === 'B' ? v : ''; }
-  function xfGain(ch) {
-    const side = xfSide(ch);
-    if (!side) return 1;
-    const x = P.values.xfade;
-    const away = side === 'A' ? x - 0.5 : 0.5 - x; // how far the fader is towards the other side
-    return away <= 0 ? 1 : Math.max(0, Math.cos(away * Math.PI));
+  // At most CAP objects at once: showing one more hides the one shown longest ago.
+  function capShown(keep) {
+    const on = Array.from(objects.values()).filter((o) => o.shown);
+    if (on.length <= CAP) return;
+    on.sort((a, b) => a.seq - b.seq);
+    const out = on.filter((o) => o !== keep).slice(0, on.length - CAP);
+    for (const o of out) hideObj(o, true);
+    say('At most ' + CAP + ' objects show at once: hid ' + out.map((o) => 'pad ' + (padIndexOf(o.id) + 1)).join(', ') + '.');
   }
+
+  function toggleObj(o) {
+    const i = padIndexOf(o.id);
+    if (o.shown) hideObj(o);
+    else if (i >= 0) showPad(i);
+  }
+
+  // ---- crossfades inside an object -------------------------------------------
+
+  // How far the object's crossfade has gone, 0..1 (1: none going on).
+  function fadeT(o) {
+    if (!(o.fadeLen > 0)) return 1;
+    return P.clamp((MV.tempo.now() - o.fadeAt) / (o.fadeLen * 1000), 0, 1);
+  }
+
+  // The object is about to show `entry` instead of what it shows now: with a fade
+  // time set, the old picture fades out as the new one fades in. A different clip
+  // goes on playing through the fade; a fade begun in the middle of another holds
+  // its last picture.
+  function fadeFrom(o, entry) {
+    const len = P.values[o.id + '.fade'];
+    if (!(len > 0)) { endFade(o); return; }
+    const mid = fadeT(o) < 1;
+    const keep = !mid && o.clip && entry !== o.clip ? o.video : null;
+    const was = o.fadeVideo;
+    if (was && was !== keep && was !== (entry ? videoFor(entry, o.id) : null)) was.pause();
+    fx.beginFade(o.id, keep);
+    o.fadeVideo = keep;
+    o.fadeAt = MV.tempo.now();
+    o.fadeLen = len;
+  }
+
+  function endFade(o) {
+    const v = o.fadeVideo;
+    if (v && v !== o.video) v.pause();
+    o.fadeVideo = null;
+    o.fadeLen = 0;
+    fx.endFade(o.id);
+  }
+
+  function rate(o) { return Math.pow(2, P.values[o.id + '.speed']); }
 
   // ---- pads -----------------------------------------------------------------
 
@@ -285,61 +415,62 @@
   function padDur(p) { const e = padEntry(p); return e && !e.error ? e.dur : 0; }
   function padOut(p) { return p.out == null ? padDur(p) : p.out; }
   function padOf(i) { return pads[i] || null; }
-  function channelOf(i) { const p = pads[i]; return p ? p.ch : i % COLS; }
+  function objectOf(p) { return p && p.obj ? objects.get(p.obj) || null : null; }
+  function playable(p) { const e = padEntry(p); return !!e && !e.error && !!objectOf(p); }
 
   function savePads() {
-    P.setOpt('pads', pads.map((p) => p && { clip: p.clip, in: p.in, out: p.out, mode: p.mode, ch: p.ch, after: p.after, loops: p.loops }));
+    P.setOpt('pads', pads.map((p) => p && { clip: p.clip, in: p.in, out: p.out, mode: p.mode, after: p.after, loops: p.loops, end: p.end, obj: p.obj }));
   }
 
-  // Is the channel showing this pad's clip and region?
-  function shows(ch, p) {
-    if (!p || ch.blank || !ch.clip || ch.clip.name !== p.clip) return false;
-    if (Math.abs(ch.in - p.in) > 0.01) return false;
-    return p.out == null ? ch.out == null : ch.out != null && Math.abs(ch.out - p.out) < 0.01;
+  // Is the object showing this pad's clip and region (played by hand or by the arrangement)?
+  function shows(o, p) {
+    if (!p || !o || o.blank || !o.clip || o.clip.name !== p.clip) return false;
+    if (!(o.follow ? !o.follow.blank : o.shown)) return false;
+    if (Math.abs(o.in - p.in) > 0.01) return false;
+    return p.out == null ? o.out == null : o.out != null && Math.abs(o.out - p.out) < 0.01;
   }
 
-  // The channel this pad is playing on by hand right now, if any.
-  function liveChannel(p) {
-    for (const ch of chans) if (ch.pad === p && !ch.follow && ch.clip && ch.clip.name === p.clip) return ch;
-    return null;
+  // The object this pad plays by hand right now, if it shows.
+  function liveObject(p) {
+    const o = objectOf(p);
+    return o && o.shown && !o.follow && o.clip && o.clip.name === p.clip ? o : null;
   }
 
-  // Press a pad: its clip plays from the start of its region on its channel,
-  // replacing whatever was there. Pressing it again starts it over.
-  function trigger(i) {
+  // What a press does to a slot, decided as it fires (so a waiting press sees the
+  // object as it is then). restart: Shift-press, starts it over without hiding.
+  function act(i, restart) {
     const p = pads[i];
-    const entry = padEntry(p);
-    if (!entry || entry.error) return;
-    const ch = chans[p.ch];
-    if (ch.pad !== p || ch.clip !== entry) fadeFrom(ch, entry); // pressing the same pad again starts it over, with no fade
-    show(ch, entry);
-    ch.pad = p;
-    ch.loops = 0;
-    ch.in = p.in;
-    ch.out = p.out;
-    ch.playing = true;
-    setLoop(ch, p.mode !== 'oneshot');
-    ch.video.currentTime = p.in;
-    touch(ch);
-    paint(ch);
+    const o = objectOf(p);
+    if (!o || !playable(p)) return;
+    if (restart || !o.shown) { showPad(i); return; }
+    // A one-shot still playing starts over; one holding its last frame (or a loop) hides.
+    if (p.mode === 'oneshot' && !o.holding) { showPad(i); return; }
+    hideObj(o);
   }
 
   // A hand (or a controller, or a follow action) on a pad: with launch quantise on
-  // it waits for the next beat or bar, one waiting pad per channel. Gate pads are
+  // it waits for the next beat or bar, one waiting press per object. Gate pads are
   // played live and never wait.
-  function press(i) {
+  function press(i, restart) {
     const p = pads[i];
     if (!playable(p)) return;
-    if (p.mode === 'gate') { trigger(i); return; }
-    MV.tempo.queue('ch' + p.ch, () => trigger(i), { pad: i });
+    if (p.mode === 'gate') { showPad(i); return; }
+    MV.tempo.queue('obj.' + p.obj, () => act(i, restart), { pad: i });
   }
 
-  // The pad a follow action plays after pad i: among the pads of its column that
-  // have a clip that can play. Random picks one of the others if there are any.
+  // Let go of a pad: a gate pad hides its object.
+  function release(i) {
+    const p = pads[i];
+    if (!p || p.mode !== 'gate') return;
+    const o = liveObject(p);
+    if (o) hideObj(o);
+  }
+
+  // The pad a follow action shows after pad i: among the pads with a clip that can
+  // play, in reading order. Random picks one of the others if there are any.
   function followTarget(i, what) {
-    const col = i % COLS;
     const list = [];
-    for (let k = col; k < pads.length; k += COLS) if (playable(pads[k])) list.push(k);
+    for (let k = 0; k < pads.length; k++) if (playable(pads[k])) list.push(k);
     if (!list.length) return null;
     if (what === 'first') return list[0];
     if (what === 'random') {
@@ -352,55 +483,51 @@
     return null;
   }
 
-  // Pad p has played its region its number of times (or a one-shot reached its end).
+  // Pad p has played its region its number of times (or a one-shot reached its
+  // end): show the pad it follows on with, and hide this one; or the next scene.
+  // Returns true if it did something.
   function followAction(p) {
     const i = pads.indexOf(p);
-    if (i < 0 || !p.after || p.after === 'none') return;
-    if (p.after === 'scene') { launchNext(); return; }
+    if (i < 0 || !p.after || p.after === 'none') return false;
+    if (p.after === 'scene') { launchNext(); return true; }
     const j = followTarget(i, p.after);
-    if (j != null) press(j);
+    if (j == null) return false;
+    const o = objectOf(p);
+    MV.tempo.queue('obj.' + pads[j].obj, () => {
+      showPad(j);
+      if (j !== i && o) hideObj(o);
+    }, { pad: j });
+    return true;
   }
 
-  // The channel's pad went once round its region.
-  function looped(ch) {
-    const p = ch.pad;
+  // The object's pad went once round its region.
+  function looped(o) {
+    const p = pads[padIndexOf(o.id)];
     if (!p || !p.after || p.after === 'none') return;
-    ch.loops = (ch.loops || 0) + 1;
-    if (ch.loops >= (p.loops || 1)) {
-      ch.loops = 0;
+    o.loops = (o.loops || 0) + 1;
+    if (o.loops >= (p.loops || 1)) {
+      o.loops = 0;
       followAction(p);
     }
-  }
-
-  // Let go of a pad: a gate pad stops its channel.
-  function release(i) {
-    const p = pads[i];
-    if (!p || p.mode !== 'gate') return;
-    const ch = liveChannel(p);
-    if (ch) stop(ch);
   }
 
   // ---- scenes ---------------------------------------------------------------
 
   function rows() { return pads.length / COLS; }
   function rowHas(r) { return pads.slice(r * COLS, r * COLS + COLS).some(Boolean); }
-  function playable(p) { const e = padEntry(p); return !!e && !e.error; }
 
-  // Launch a row, as Live's scene launch and Resolume's column trigger do: each
-  // pad in it plays on its channel (a gate pad keeps looping, as nothing holds it),
-  // and a channel whose cell in the row is empty stops. It goes through the same
-  // trigger and stop as a hand on the pads, so the arrangement records it as usual.
-  function launchScene(r) {
+  // Launch a row, as Live's scene launch does: every slot in it shows (from its
+  // region's start; a gate pad keeps looping, as nothing holds it), and the slots
+  // showing from other rows hide, unless add (Shift-▶) keeps them. It goes through
+  // the same show and hide as a hand on the pads, so the arrangement records it.
+  function launchScene(r, add) {
     if (r == null || r < 0 || r >= rows()) return;
-    const played = new Set();
+    const mine = new Set();
     for (let c = 0; c < COLS; c++) {
       const i = r * COLS + c;
-      if (playable(pads[i])) { trigger(i); played.add(pads[i].ch); }
+      if (playable(pads[i])) { showPad(i); mine.add(pads[i].obj); }
     }
-    for (let c = 0; c < COLS; c++) {
-      if (playable(pads[r * COLS + c]) || played.has(c)) continue;
-      if (chans[c].clip) stop(chans[c]);
-    }
+    if (!add) for (const o of objects.values()) if (o.shown && !mine.has(o.id)) hideObj(o);
     launched = r;
     paintScenes();
   }
@@ -421,12 +548,12 @@
   }
 
   // The quantised ways in (the scene buttons, Go, Next, autopilot's fallback):
-  // one scene waits at a time, and it takes the place of pads waiting on its channels.
+  // one scene waits at a time, and it takes the place of presses waiting on its slots.
   function queueScene(fn, r) {
-    for (let c = 0; c < N; c++) MV.tempo.cancel('ch' + c);
+    if (r != null) for (let c = 0; c < COLS; c++) { const p = pads[r * COLS + c]; if (p) MV.tempo.cancel('obj.' + p.obj); }
     MV.tempo.queue('scene', fn, { scene: r });
   }
-  function launch(r) { queueScene(() => launchScene(r), r); }
+  function launch(r, add) { queueScene(() => launchScene(r, add), r); }
   function launchGo() { queueScene(go, cued != null ? cued : nextRow(launched == null ? -1 : launched)); }
   function launchNext() { queueScene(next, nextRow(launched == null ? -1 : launched)); }
 
@@ -444,43 +571,47 @@
     if (r != null) launchScene(r);
   }
 
+  // Stop all: every object hides.
   function stopAll() {
     MV.tempo.cancelAll(); // nothing waiting goes off after Stop all
-    for (const ch of chans) if (ch.clip) stop(ch);
+    for (const o of objects.values()) hideObj(o);
     launched = null;
     paintScenes();
   }
 
-  // The pad's region or mode changed: save it, and if it is playing, the channel follows.
+  // The pad's region or mode changed: save it, and if it is showing, its object follows.
   function padChanged(p) {
     savePads();
-    const ch = liveChannel(p);
-    if (ch) {
-      ch.in = p.in;
-      ch.out = p.out;
-      setLoop(ch, p.mode !== 'oneshot');
-      touch(ch);
-      paint(ch);
+    const o = liveObject(p);
+    if (o) {
+      o.in = p.in;
+      o.out = p.out;
+      touch(o);
     }
     paintPads();
     paintCard();
   }
 
-  // Put a clip on pad i. A pad keeps its mode and channel when its clip is replaced.
-  function place(i, entry, ch) {
+  // Put a clip on pad i. A pad keeps its object (and so its place in the scene),
+  // mode and follow action when its clip is replaced; a showing one crossfades to
+  // the new clip. A first clip shows straight away while nothing else shows.
+  function place(i, entry, opts) {
     const old = pads[i];
     const p = (pads[i] = {
       clip: entry.name, in: 0, out: null,
       mode: old ? old.mode : 'loop',
-      ch: ch != null ? ch : old ? old.ch : i % COLS,
       after: old ? old.after : 'none',
       loops: old ? old.loops : 1,
+      end: old ? old.end : 'hide',
+      obj: old && old.obj ? old.obj : allocId(),
     });
-    const was = old && liveChannel(old);
-    if (was) was.pad = null;
-    // A pad that was playing goes on playing its new clip; a channel with nothing
-    // on it gets the clip straight away, so a first drop shows something.
-    if (was || ch != null || !chans[p.ch].clip) trigger(i);
+    const o = makeObject(p.obj, i);
+    if (o.shown || (opts && opts.show) || !anyShown()) showPad(i);
+  }
+
+  function anyShown() {
+    for (const o of objects.values()) if (o.shown) return true;
+    return false;
   }
 
   // The next empty pad at or after pad `from`. When there is none the grid grows
@@ -522,12 +653,13 @@
     }
   }
 
+  // Empty a pad: its object goes, with its settings, chain and lanes (Undo in
+  // the arrangement brings the lanes back).
   function clearPad(i) {
     const p = pads[i];
     if (!p) return;
-    const ch = liveChannel(p);
-    if (ch) stop(ch);
     pads[i] = null;
+    forgetObject(p.obj);
     shrink();
     savePads();
     paintPads();
@@ -537,25 +669,39 @@
   function selectPad(i, quiet) {
     if (i == null || i < 0 || i >= pads.length) return;
     selPad = i;
+    selObj = pads[i] ? pads[i].obj : null;
     P.setOpt('ui.pad', i);
     paintPads();
     paintCard();
-    if (!quiet && MV.clips.onSelect) MV.clips.onSelect(channelOf(i), i);
+    if (!quiet && MV.clips.onSelect) MV.clips.onSelect(i, selObj);
+  }
+
+  // Select an object (a click on it in the picture): its pad is selected too.
+  function selectObject(id, quiet) {
+    if (id == null) { selObj = null; paintPads(); if (!quiet && MV.clips.onSelect) MV.clips.onSelect(null, null); return; }
+    const i = padIndexOf(id);
+    if (i < 0) return;
+    selectPad(i, quiet);
   }
 
   // Saved pads, checked over: anything odd in them is dropped rather than trusted.
+  // Pads saved before objects existed (with a layer 'ch' and no 'obj') get objects.
   function readPads(list) {
     const ok = (v) => typeof v === 'number' && isFinite(v) && v >= 0;
+    const seen = new Set();
     return (Array.isArray(list) ? list : []).map((p) => {
       if (!p || typeof p.clip !== 'string' || !p.clip) return null;
+      const obj = typeof p.obj === 'string' && /^o\d+$/.test(p.obj) && !seen.has(p.obj) ? p.obj : null;
+      if (obj) seen.add(obj);
       return {
         clip: p.clip,
         in: ok(p.in) ? p.in : 0,
         out: ok(p.out) && p.out > (ok(p.in) ? p.in : 0) ? p.out : null,
         mode: MODES.some((m) => m.id === p.mode) ? p.mode : 'loop',
-        ch: Number.isInteger(p.ch) && p.ch >= 0 && p.ch < N ? p.ch : 0,
         after: FOLLOWS.some((f) => f.id === p.after) ? p.after : 'none',
         loops: Number.isInteger(p.loops) && p.loops >= 1 && p.loops <= MAX_LOOPS ? p.loops : 1,
+        end: ENDS.some((e) => e.id === p.end) ? p.end : 'hide',
+        obj,
       };
     });
   }
@@ -568,9 +714,17 @@
     cued = null;
     launched = null;
     pads = readPads(list);
-    for (const ch of chans) ch.pad = null;
+    // Pads without an object (saved before objects existed) get one; objects of
+    // pads no longer there go.
+    const keep = new Set(pads.filter((p) => p && p.obj).map((p) => p.obj));
+    for (const p of pads) if (p && !p.obj) p.obj = allocId();
     growTo(pads.length);
+    for (const id of Array.from(objects.keys())) if (!keep.has(id)) forgetObject(id);
+    pads.forEach((p, i) => { if (p) makeObject(p.obj, i); });
+
     if (selPad >= pads.length) selPad = 0;
+    selObj = pads[selPad] ? pads[selPad].obj : null;
+    savePads(); // the layout shown is the one kept (and new objects' ids with it)
     paintPads();
     paintCard();
   }
@@ -584,17 +738,17 @@
     // Placed by row and column, so each row's scene button can sit at its end.
     root.style.gridRow = String(Math.floor(i / COLS) + 1);
     root.style.gridColumn = String((i % COLS) + 1);
+    root.style.setProperty('--c', MV.colours.css(slotKey(i)));
     const num = el('span', 'pnum', String(i + 1));
-    num.title = 'Select this pad without playing it (Shift-click works too)';
+    num.title = 'Select this pad without showing or hiding it';
     const name = el('span', 'pname');
-    // A pad set to play on another layer than its column's wears that layer's tag.
-    const tag = el('span', 'ptag');
-    tag.hidden = true;
     // Along the bottom: the region (a lighter span where it is less than the whole
-    // clip), filling with the layer's colour as it plays.
+    // clip), filling with the slot's colour as it plays.
     const reg = el('i', 'preg');
     const bar = el('i', 'pbar');
     reg.append(bar);
+    const eye = el('span', 'peye');
+    eye.title = 'This pad\'s object is showing';
     const thumb = el('canvas', 'thumb');
     thumb.width = TW;
     thumb.height = TH;
@@ -602,28 +756,28 @@
     const strip = el('canvas');
     strip.width = TW * FLIPS;
     strip.height = TH;
-    root.append(thumb, num, name, tag, reg);
+    root.append(thumb, num, name, eye, reg);
 
-    // Press plays (and selects) at once, on pointerdown; Shift or the number corner
-    // only selects. A gate pad captures the pointer so it hears the release even
-    // off the pad; the others do not, so a native drag (to the arrangement) can
-    // still start from them.
+    // Press shows or hides (and selects) at once, on pointerdown; Shift-press
+    // starts it over; the number corner only selects. A gate pad captures the
+    // pointer so it hears the release even off the pad; the others do not, so a
+    // native drag (to the arrangement) can still start from them.
     let held = false;
     root.addEventListener('pointerdown', (e) => {
       if (e.button) return;
       selectPad(i);
-      if (e.shiftKey || e.target === num || !pads[i]) return;
+      if (e.target === num || !pads[i]) return;
       held = true;
       if (pads[i].mode === 'gate') {
         try { root.setPointerCapture(e.pointerId); } catch (err) { /* synthetic event */ }
       }
-      press(i);
+      press(i, e.shiftKey);
     });
     const up = () => { if (held) { held = false; release(i); } };
     root.addEventListener('pointerup', up);
     root.addEventListener('pointercancel', up);
 
-    // Drag a pad out (to the arrangement): its clip, region, mode and layer.
+    // Drag a pad out (to the arrangement): its clip, region, mode and object.
     root.draggable = true;
     root.addEventListener('dragstart', (e) => {
       const data = MV.clips.dragData(i);
@@ -636,7 +790,7 @@
     });
     root.addEventListener('dragend', () => root.classList.remove('dragging'));
     grid.append(root);
-    return { root, name, tag, reg, bar, thumb, strip, key: '', ready: 0, len: 1, shown: -1, lit: false };
+    return { root, name, reg, bar, thumb, strip, key: '', ready: 0, len: 1, shown: -1, lit: false };
   }
 
   // The region bar along a pad's bottom: where its region lies in the clip.
@@ -662,17 +816,17 @@
     root.dataset.row = r;
     root.style.gridRow = String(r + 1);
     root.style.gridColumn = String(COLS + 1);
-    const launch = el('button', 'slaunch', '▶');
-    launch.title = 'Launch scene ' + (r + 1) + ': every pad in this row plays; a layer with nothing in this row stops';
-    launch.setAttribute('aria-label', 'Launch scene ' + (r + 1));
-    launch.addEventListener('click', () => MV.clips.launch(r));
+    const launchBtn = el('button', 'slaunch', '▶');
+    launchBtn.title = 'Launch scene ' + (r + 1) + ': every slot in this row shows, the others hide. Shift-click adds the row without hiding the others.';
+    launchBtn.setAttribute('aria-label', 'Launch scene ' + (r + 1));
+    launchBtn.addEventListener('click', (e) => MV.clips.launch(r, e.shiftKey));
     const name = el('button', 'sname', String(r + 1));
     name.title = 'Cue scene ' + (r + 1) + ': the preview shows it and Go launches it. Click again to uncue.';
     name.addEventListener('click', () => cue(cued === r ? null : r));
     // The learn dot follows ▶, so MIDI map mode (main.js) outlines ▶ as what it maps.
-    root.append(launch, P.learnDot('scene.' + (r + 1), 'launch scene ' + (r + 1)), name);
+    root.append(launchBtn, P.learnDot('scene.' + (r + 1), 'launch scene ' + (r + 1)), name);
     grid.append(root);
-    return { root, launch, name };
+    return { root, launch: launchBtn, name };
   }
 
   function paintScenes() {
@@ -686,11 +840,12 @@
 
   // ---- preview monitor --------------------------------------------------------
 
-  // A small picture of what the cued scene would look like, drawn without
-  // effects: one hidden player per column of the cued row loops that pad's region,
-  // stacked by channel with the channel's level and blend. The players only run
-  // while a scene is cued and the Clips pane is open (more decoding players make
-  // the song clock stutter). With nothing cued it shows the selected pad's flipbook.
+  // A small picture of what the cued scene would look like, drawn flat without
+  // effects or depth: one hidden player per slot of the cued row loops that pad's
+  // region, laid over each other in pad order with each object's opacity and
+  // blend. The players only run while a scene is cued and the Clips pane is open
+  // (more decoding players make the song clock stutter). With nothing cued it
+  // shows the selected pad's flipbook.
   function buildPreview(box) {
     preview.label = el('div', 'pvlabel', 'Preview');
     const c = (preview.canvas = el('canvas'));
@@ -698,9 +853,9 @@
     c.height = PH;
     preview.g = c.getContext('2d');
     const btns = el('div', 'pvbtns');
-    const go = el('button', 'btn sm', 'Go');
-    go.title = 'Launch the cued scene and cue the next one (Enter)';
-    go.addEventListener('click', () => P.target('scene.go').fire());
+    const goBtn = el('button', 'btn sm', 'Go');
+    goBtn.title = 'Launch the cued scene and cue the next one (Enter)';
+    goBtn.addEventListener('click', () => P.target('scene.go').fire());
     const nx = el('button', 'btn sm', 'Next');
     nx.title = 'Launch the scene after the one launched last';
     nx.addEventListener('click', () => P.target('scene.next').fire());
@@ -710,7 +865,7 @@
     auto.addEventListener('click', () => P.target('scene.auto').fire());
     preview.count = el('span', 'pvcount');
     preview.count.title = 'Time to the next autopilot launch';
-    btns.append(go, P.learnDot('scene.go', 'go: launch the cued scene'), nx, P.learnDot('scene.next', 'next scene'),
+    btns.append(goBtn, P.learnDot('scene.go', 'go: launch the cued scene'), nx, P.learnDot('scene.next', 'next scene'),
       auto, P.learnDot('scene.auto', 'autopilot'), preview.count);
     const every = el('div', 'pvauto');
     const unit = (preview.unit = el('select'));
@@ -812,9 +967,9 @@
         if (v.ended || v.currentTime >= b - 0.02 || v.currentTime < p.in - 0.05) v.currentTime = p.in;
       }
       if (v.paused) v.play().catch(() => {});
-      if (v.readyState >= 2) layers.push({ v, ch: p.ch });
+      if (v.readyState >= 2) layers.push({ v, id: p.obj });
     }
-    const text = run ? 'Preview · scene ' + (cued + 1) + ' (no effects)' : 'Preview · pad ' + (selPad + 1) + ' (no effects)';
+    const text = run ? 'Preview · scene ' + (cued + 1) + ' (flat, no effects)' : 'Preview · pad ' + (selPad + 1) + ' (no effects)';
     if (preview.label.textContent !== text) preview.label.textContent = text;
     if (!showing || document.hidden) return;
     // Redraw only when there is something new to show: every canvas update costs
@@ -833,12 +988,9 @@
     g.fillStyle = '#000';
     g.fillRect(0, 0, PW, PH);
     if (run) {
-      const o = order();
-      layers.sort((a, b) => o.indexOf(a.ch) - o.indexOf(b.ch)); // in layer order, the back one first
       for (const l of layers) {
-        const id = chans[l.ch].id;
-        g.globalAlpha = P.clamp(P.values[id + '.level'], 0, 1);
-        g.globalCompositeOperation = OPS[P.opt(id + '.blend', 0)] || 'source-over';
+        g.globalAlpha = P.clamp(P.values[l.id + '.opacity'] ?? 1, 0, 1);
+        g.globalCompositeOperation = OPS[P.opt(l.id + '.blend', 0)] || 'source-over';
         cover(g, l.v, l.v.videoWidth, l.v.videoHeight);
       }
       g.globalAlpha = 1;
@@ -937,6 +1089,7 @@
     if (!showing || document.hidden) return;
     for (let i = 0; i < pads.length; i++) {
       const u = padUi[i];
+      if (!u) continue;
       const on = !!u.ready && u.key === thumbKey(pads[i]);
       if (u.thumb.hidden === on) u.thumb.hidden = !on;
       if (!on) continue;
@@ -948,19 +1101,17 @@
     }
   }
 
-  // Which pad each channel is showing, and how far through its region it is.
+  // Which pads' objects show right now, and how far through the region each is.
   function litPads() {
     const lit = new Map();
-    for (const ch of chans) {
-      if (ch.blank || !ch.clip) continue;
-      let k = ch.pad && shows(ch, ch.pad) ? pads.indexOf(ch.pad) : -1;
-      if (k < 0) k = pads.findIndex((p) => p && p.ch === ch.i && shows(ch, p));
-      if (k < 0) k = pads.findIndex((p) => shows(ch, p));
-      if (k < 0 || lit.has(k)) continue;
-      const d = dur(ch);
-      const a = ch.in;
-      const b = outPoint(ch);
-      lit.set(k, d && b > a ? P.clamp((ch.video.currentTime - a) / (b - a), 0, 1) : 0);
+    for (let i = 0; i < pads.length; i++) {
+      const p = pads[i];
+      const o = objectOf(p);
+      if (!o || !shows(o, p)) continue;
+      const d = dur(o);
+      const a = o.in;
+      const b = outPoint(o);
+      lit.set(i, d && b > a ? P.clamp((o.video.currentTime - a) / (b - a), 0, 1) : 0);
     }
     return lit;
   }
@@ -970,40 +1121,33 @@
     for (let i = 0; i < pads.length; i++) {
       const p = pads[i];
       const u = padUi[i];
+      if (!u) continue;
       const e = padEntry(p);
       const missing = !!p && !e;
       const err = !!e && !!e.error;
       u.root.classList.toggle('empty', !p);
       u.root.classList.toggle('missing', missing || err);
       u.root.classList.toggle('selected', i === selPad);
-      // The layer's colour (colours.js): an edge on the pad, its light when playing.
-      const c = p ? MV.colours.css(MV.colours.keyOf(p.ch)) : '';
-      if (u.colour !== c) { u.colour = c; if (c) u.root.style.setProperty('--c', c); else u.root.style.removeProperty('--c'); }
+      u.root.classList.toggle('picked', !!p && p.obj === selObj);
       u.name.textContent = p ? p.clip : '';
-      // Playing on another layer than its column's: a tag says which.
-      const away = !!p && p.ch !== i % COLS;
-      u.tag.hidden = !away;
-      if (away) {
-        u.tag.textContent = '→' + (p.ch + 1);
-        u.tag.title = 'Plays on layer ' + (p.ch + 1) + ', not on this column\'s layer ' + ((i % COLS) + 1);
-      }
       u.root.draggable = !!p;
       u.root.title = !p ? 'Pad ' + (i + 1) + ': empty. Drop a video here.'
         : missing ? p.clip + ' is missing: load the same file again.'
           : err ? e.error
-            : p.clip + ' (' + MODES.find((m) => m.id === p.mode).label.toLowerCase() + ', layer ' + (p.ch + 1) + '). Drag it to the arrangement.';
+            : p.clip + ' (' + MODES.find((m) => m.id === p.mode).label.toLowerCase() + ', object ' + String(p.obj).slice(1) + '). Press to show or hide it, Shift-press to start it over. Drag it to the arrangement.';
       paintPadRegion(i);
     }
     paintScenes();
     grab();
   }
 
-  // Once a frame: lit pads and their progress bars.
+  // Once a frame: lit pads (their object shows) and their progress bars.
   function paintLit() {
     const lit = (litNow = litPads());
     queuedNow = queuedPads();
     for (let i = 0; i < pads.length; i++) {
       const u = padUi[i];
+      if (!u) continue;
       const on = lit.has(i);
       if (on !== u.lit) { u.lit = on; u.root.classList.toggle('lit', on); }
       if (on) u.bar.style.width = (lit.get(i) * 100).toFixed(1) + '%';
@@ -1014,6 +1158,7 @@
       const q = queuedNow.scenes.has(r);
       if (q !== sceneUi[r].queued) { sceneUi[r].queued = q; sceneUi[r].root.classList.toggle('queued', q); }
     }
+    if (noteEl && noteUntil && performance.now() > noteUntil) { noteEl.textContent = ''; noteUntil = 0; }
   }
 
   // The pads and scenes waiting for a launch boundary.
@@ -1032,12 +1177,12 @@
     const root = (card.root = el('div', 'fxcard padcard'));
     const head = el('div', 'fxhead');
     card.title = el('b', '', 'Pad 1');
-    card.clip = el('span', 'name');
     const clear = el('button', 'btn sm', 'Clear');
-    clear.title = 'Empty this pad';
+    clear.title = 'Empty this pad (its object goes, with its settings and effects)';
     clear.addEventListener('click', () => clearPad(selPad));
     card.clear = clear;
     head.append(card.title, clear);
+    card.clip = el('span', 'name');
 
     // A bigger preview of the clip with the region over it: In and Out grips at its
     // edges (drag them), the region shaded between, and a bar under the preview to
@@ -1063,7 +1208,7 @@
     };
 
     // In / Out grips and the move bar: each drag changes the pad's region at once
-    // (a playing pad's layer follows, as any region change does), with the time shown.
+    // (a showing object follows, as any region change does), with the time shown.
     const tipAt = (t, d) => {
       card.tip.hidden = false;
       card.tip.textContent = stamp(t);
@@ -1147,10 +1292,10 @@
           padChanged(p);
         }
       } else {
-        // Scrubbing a playing pad scrubs its channel too, as dragging a strip did.
+        // Scrubbing a showing pad scrubs its object too.
         seekCursor(f * d);
-        const ch = liveChannel(p);
-        if (ch) { ch.video.currentTime = f * d; touch(ch); }
+        const o = liveObject(p);
+        if (o) { o.video.currentTime = f * d; touch(o); }
       }
     };
     view.addEventListener('pointerdown', (e) => {
@@ -1172,7 +1317,8 @@
       btns.append(b);
       return b;
     };
-    card.play = button('Play', 'Play this pad (as pressing it does)', () => press(selPad));
+    card.play = button('Show', 'Show or hide this pad\'s object (as pressing the pad does)', () => press(selPad));
+    card.play.classList.add('show');
     card.setIn = button('In', 'Start the region here', () => setIn(padOf(selPad)));
     card.setOut = button('Out', 'End the region here', () => setOut(padOf(selPad)));
     card.all = button('All', 'The whole clip again', () => wholeClip(padOf(selPad)));
@@ -1184,7 +1330,7 @@
       MV.clips.addFiles(Array.from(file.files), { pad: selPad });
       file.value = '';
     });
-    const load = button('Load…', 'Put another video on this pad', () => file.click());
+    const load = button('Load…', 'Put another video on this pad (its object keeps its place)', () => file.click());
     load.classList.add('load');
     btns.append(file);
 
@@ -1204,24 +1350,23 @@
       modes.append(b);
     }
 
+    // One-shot's end, and the MIDI note.
     const row = el('div', 'prow');
-    const chLabel = el('label', '', 'Layer');
-    const chPick = (card.ch = el('select'));
-    chPick.id = 'padChannel';
-    chLabel.htmlFor = chPick.id;
-    chPick.title = 'The layer this pad plays on (its column\'s, unless set otherwise). Pads on the same layer replace each other.';
-    for (let n = 1; n <= N; n++) chPick.add(new Option('Layer ' + n, n - 1));
-    chPick.addEventListener('change', () => {
+    const eLabel = (card.endLabel = el('label', '', 'End'));
+    const ePick = (card.end = el('select'));
+    ePick.id = 'padEnd';
+    eLabel.htmlFor = ePick.id;
+    ePick.title = 'What a one-shot does when it reaches its end: hide its object, or hold its last frame';
+    for (const x of ENDS) ePick.add(new Option(x.label, x.id));
+    ePick.addEventListener('change', () => {
       const p = padOf(selPad);
       if (!p) return;
-      p.ch = parseInt(chPick.value, 10);
-      savePads();
-      paintPads();
-      selectPad(selPad); // the card moves to that channel's tab
+      p.end = ePick.value;
+      padChanged(p);
     });
     card.note = el('span', 'pnote');
     card.dot = P.learnDot('pad.1', 'pad 1');
-    row.append(chLabel, chPick, el('span', 'grow'), card.note, card.dot);
+    row.append(eLabel, ePick, el('span', 'grow'), card.note, card.dot);
 
     // Follow action: what happens once the pad has played its region N times.
     const frow = el('div', 'prow');
@@ -1229,7 +1374,7 @@
     const fPick = (card.after = el('select'));
     fPick.id = 'padAfter';
     fLabel.htmlFor = fPick.id;
-    fPick.title = 'Follow action: what plays once this pad has played its region the number of times (a one-shot: when it reaches its end). Pads are taken from this pad\'s column.';
+    fPick.title = 'Follow action: once this pad has played its region the number of times (a one-shot: when it reaches its end), show that pad and hide this one, or launch the next scene';
     for (const f of FOLLOWS) fPick.add(new Option(f.label, f.id));
     fPick.addEventListener('change', () => {
       const p = padOf(selPad);
@@ -1262,10 +1407,10 @@
     if (card.video.src && card.video.readyState >= 1) card.video.currentTime = t;
   }
 
-  // Where In and Out mark: the playing channel's position, or the preview's.
+  // Where In and Out mark: the showing object's position, or the preview's.
   function cursor(p) {
-    const ch = liveChannel(p);
-    return ch && dur(ch) ? ch.video.currentTime : card.cursor;
+    const o = liveObject(p);
+    return o && dur(o) ? o.video.currentTime : card.cursor;
   }
 
   function setIn(p) {
@@ -1314,13 +1459,19 @@
     const p = padOf(i);
     const e = padEntry(p);
     const d = padDur(p);
+    card.root.style.setProperty('--c', MV.colours.css(slotKey(i)));
     card.title.textContent = 'Pad ' + (i + 1);
     card.clip.textContent = !p ? 'empty' : !e ? p.clip + ' (missing: load it again)' : e.error || p.clip;
     card.clip.title = p ? p.clip : '';
     card.clip.classList.toggle('on', !!e && !e.error);
     card.root.classList.toggle('empty', !p);
     card.clear.disabled = !p;
-    for (const b of [card.play, card.setIn, card.setOut, card.all]) b.disabled = !d;
+    for (const b of [card.setIn, card.setOut, card.all]) b.disabled = !d;
+    card.play.disabled = !playable(p);
+    const o = objectOf(p);
+    const on = !!o && o.shown;
+    card.play.textContent = on ? 'Hide' : 'Show';
+    card.play.classList.toggle('on', on);
     const url = e && !e.error ? e.url : '';
     if (card.video._url !== url) {
       // A fresh player per clip, so the old one's events cannot reach the new clip's entry.
@@ -1355,8 +1506,9 @@
       b.classList.toggle('on', !!p && b.dataset.mode === p.mode);
       b.disabled = !p;
     }
-    card.ch.value = channelOf(i);
-    card.ch.disabled = !p;
+    card.end.value = p ? p.end : 'hide';
+    card.end.disabled = !p || p.mode !== 'oneshot';
+    card.end.hidden = card.endLabel.hidden = !p || p.mode !== 'oneshot';
     card.after.value = p ? p.after : 'none';
     card.after.disabled = !p;
     if (document.activeElement !== card.loops) card.loops.value = p ? p.loops : 1;
@@ -1378,88 +1530,91 @@
     const d = padDur(p);
     if (!d) { card.head.style.left = '0%'; return; }
     card.head.style.left = (P.clamp(cursor(p) / d, 0, 1) * 100) + '%';
+    const o = objectOf(p);
+    const on = !!o && o.shown;
+    if (card.play.classList.contains('on') !== on) { card.play.classList.toggle('on', on); card.play.textContent = on ? 'Hide' : 'Show'; }
   }
 
   // ---- once per display frame -----------------------------------------------
 
-  function tick(ch) {
-    ch.blank = false;
-    fadeTick(ch);
-    if (ch.follow) { followTick(ch, ch.follow); return; }
-    if (!ch.clip) return;
-    const v = ch.video;
-    const d = dur(ch);
-    const loop = P.opt(ch.id + '.loop', true);
+  function tick(o) {
+    o.blank = false;
+    fadeTick(o);
+    if (o.follow) { followTick(o, o.follow); return; }
+    if (!o.clip) return;
+    const v = o.video;
+    const live = o.shown || visValue(o) > 0;
+    if (!live) { if (!v.paused) v.pause(); return; }
+    const p = pads[padIndexOf(o.id)];
+    const d = dur(o);
+    const loop = !p || p.mode !== 'oneshot';
 
     if (d) {
-      const a = ch.in;
-      const b = outPoint(ch);
-      const whole = a <= 0 && ch.out == null;
+      const a = o.in;
+      const b = outPoint(o);
+      const whole = a <= 0 && o.out == null;
       // The browser loops a whole clip more smoothly than a seek can, but then
       // the loops cannot be counted, so a pad with a follow action loops by seeking.
-      const counting = !!(ch.pad && ch.pad.after && ch.pad.after !== 'none');
+      const counting = !!(p && p.after && p.after !== 'none');
       v.loop = loop && whole && !counting;
       const t = v.currentTime;
       if (loop && (!whole || counting)) {
         if (!v.seeking && (t >= b || t < a - 0.05 || v.ended)) {
           const round = t >= b || v.ended; // not a scrub to before the region
           v.currentTime = a;
-          if (round) looped(ch);
+          if (round) looped(o);
         }
-      } else if (!loop && ch.playing && !v.seeking && (v.ended || (ch.out != null && t >= b))) {
-        ch.playing = false; // played through once: hold the last frame
-        paint(ch);
-        if (ch.pad) followAction(ch.pad);
+      } else if (!loop && o.playing && !v.seeking && (v.ended || (o.out != null && t >= b))) {
+        // Played through once: the follow action, then hide or hold the last frame.
+        o.playing = false;
+        const followed = p ? followAction(p) : false;
+        if (p && p.end === 'hold') o.holding = true;
+        else if (!followed) hideObj(o);
       }
     }
 
-    const r = rate(ch);
+    const r = rate(o);
     if (Math.abs(v.playbackRate - r) > 0.001) v.playbackRate = r;
 
-    const want = ch.playing && running();
+    const want = o.playing && running() && o.shown;
     if (want && v.paused) {
-      if (v.ended) v.currentTime = ch.in;
+      if (v.ended) v.currentTime = o.in;
       v.play().catch(() => {});
     } else if (!want && !v.paused) {
       v.pause();
     }
-
-    ch.ui.strip.classList.toggle('held', ch.playing && !running());
-    ch.ui.strip.classList.remove('following');
-    paintHead(ch);
   }
 
   // A crossfade that has run its time lets the old clip go. While it runs, the
-  // old clip plays and pauses with the transport like the channel's own.
-  function fadeTick(ch) {
-    if (!ch.fadeLen) return;
-    if (fadeT(ch) >= 1) { endFade(ch); return; }
-    const v = ch.fadeVideo;
-    if (!v || v === ch.video) return;
+  // old clip plays and pauses with the transport like the object's own.
+  function fadeTick(o) {
+    if (!o.fadeLen) return;
+    if (fadeT(o) >= 1) { endFade(o); return; }
+    const v = o.fadeVideo;
+    if (!v || v === o.video) return;
     if (running() && v.paused) v.play().catch(() => {});
     else if (!running() && !v.paused) v.pause();
   }
 
-  // The arrangement says what this channel shows right now:
+  // The arrangement says what this object shows right now:
   //   { blank } or { entry, in, out, loop, rate, pos, run }
-  function followTick(ch, f) {
-    ch.ui.strip.classList.add('following');
-    ch.ui.strip.classList.remove('held');
+  // Showing and hiding under the arrangement cut (no fade).
+  function followTick(o, f) {
     if (f.blank) {
-      ch.blank = true;
-      if (ch.clip && !ch.video.paused) ch.video.pause();
+      o.blank = true;
+      if (o.shown) setVis(o, false, true);
+      if (o.clip && !o.video.paused) o.video.pause();
       return;
     }
-    if (f.entry !== ch.clip) fadeFrom(ch, f.entry); // a block with another clip crossfades as a pad would
-    show(ch, f.entry);
-    const v = ch.video;
-    const d = dur(ch);
+    if (f.entry !== o.clip) { if (o.shown) fadeFrom(o, f.entry); setClip(o, f.entry); }
+    if (!o.shown) setVis(o, true, true);
+    const v = o.video;
+    const d = dur(o);
     if (!d) return;
     const out = f.out >= d - 0.02 ? null : f.out;
-    if (ch.in !== f.in || ch.out !== out) {
-      ch.in = f.in;
-      ch.out = out;
-      paint(ch);
+    if (o.in !== f.in || o.out !== out) {
+      o.in = f.in;
+      o.out = out;
     }
     const whole = f.loop && f.in <= 0 && out == null;
     v.loop = whole;
@@ -1470,234 +1625,15 @@
     if (!v.seeking && off > (want ? 0.15 : 0.03)) v.currentTime = f.pos;
     if (want && v.paused) v.play().catch(() => {});
     else if (!want && !v.paused) v.pause();
-    paintHead(ch);
   }
 
-  function paintHead(ch) {
-    const d = dur(ch);
-    if (!d) return;
-    ch.ui.head.style.left = (ch.video.currentTime / d) * 100 + '%';
-    ch.ui.time.textContent = stamp(ch.video.currentTime);
-  }
-
-  // Redraw the parts of a channel strip that only change on a click.
-  function paint(ch) {
-    const ui = ch.ui;
-    const d = dur(ch);
-    ui.strip.classList.toggle('empty', !ch.clip);
-    ui.name.textContent = ch.error || ch.name || 'empty';
-    ui.name.title = ch.error || ch.name || '';
-    ui.name.classList.toggle('err', !!ch.error);
-    ui.fx.classList.toggle('on', P.opt(ch.id + '.fx', false));
-    // The strip's Feedback button is the switch of the clip's first Feedback; with
-    // that taken out of the chain there is nothing for it to switch.
-    ui.fx.hidden = ui.fxDot.hidden = !(MV.effects && MV.effects.has(ch.id, 'feedback1'));
-    ui.bypass.classList.toggle('on', P.opt(ch.id + '.bypass', false));
-    ui.solo.classList.toggle('on', P.opt(ch.id + '.solo', false));
-    ui.strip.classList.toggle('muted', silenced(ch));
-    ui.top.classList.toggle('empty', !ch.clip);
-    ui.top.classList.toggle('muted', silenced(ch));
-    for (const b of ui.xf.children) b.classList.toggle('on', b.dataset.side === xfSide(ch));
-    ui.blend.value = P.opt(ch.id + '.blend', 0);
-    const whole = ch.in <= 0 && ch.out == null;
-    ui.region.hidden = whole || !d;
-    if (d && !whole) {
-      ui.region.style.left = (ch.in / d) * 100 + '%';
-      ui.region.style.width = ((outPoint(ch) - ch.in) / d) * 100 + '%';
-    }
-    if (!d) {
-      ui.head.style.left = '0%';
-      ui.time.textContent = ch.clip && !ch.error ? 'loading…' : '';
-    }
-  }
-
-  // ---- stacking order -------------------------------------------------------
-
-  // Which layer lies on which: layer indices bottom first. Saved, not automated
-  // (the arrangement does not record it).
-  function order() {
-    const o = P.opt('layers.order', null);
-    const ok = Array.isArray(o) && o.length === N && o.slice().sort().every((v, k) => v === k);
-    return ok ? o.slice() : [0, 1, 2, 3].slice(0, N);
-  }
-
-  // Put layer i at place pos in the stack (0 the bottom).
-  function restack(i, pos) {
-    const o = order();
-    pos = P.clamp(pos, 0, N - 1);
-    if (o.indexOf(i) === pos) return;
-    o.splice(o.indexOf(i), 1);
-    o.splice(pos, 0, i);
-    P.setOpt('layers.order', o);
-    paintOrder();
-  }
-
-  // The columns stay where they are; each header's badge says where its layer is
-  // in the stack, counted from the front: front, 2, 3, back.
-  function paintOrder() {
-    const o = order();
-    o.forEach((i, k) => {
-      const ui = chans[i].ui;
-      const fromFront = N - k;
-      const text = k === N - 1 ? 'front' : k === 0 ? 'back' : String(fromFront);
-      if (ui.place.textContent !== text) ui.place.textContent = text;
-      ui.place.title = 'Stacking: ' + (k === N - 1 ? 'the front layer, drawn over all the others'
-        : k === 0 ? 'the back layer, under all the others' : 'number ' + fromFront + ' from the front')
-        + '. ▲ brings it forward, ▼ sends it back.';
-      ui.place.dataset.pos = text;
-      ui.back.disabled = k === 0;
-      ui.fwd.disabled = k === N - 1;
-      ui.front.disabled = k === N - 1;
-    });
-  }
-
-  // ---- layers: header over each column, mixer strip under it ----------------
-
-  function build(i, heads, pane) {
-    const n = i + 1;
-    const id = 'c' + n;
-
-    const ch = {
-      i, id, clip: null, video: blank, playing: false, in: 0, out: null, follow: null, blank: false, pad: null, ui: {}, state: {},
-      loops: 0, fadeVideo: null, fadeAt: 0, fadeLen: 0,
-      get loaded() { return !!this.clip; },
-      get name() { return this.clip ? this.clip.name : ''; },
-      get error() { return this.clip ? this.clip.error : ''; },
-    };
-
-    const pct = (v) => Math.round(v * 100) + '%';
-    P.define({ id: id + '.level', label: 'Level', min: 0, max: 1, def: n === 1 ? 1 : 0.5, fmt: pct });
-    P.define({ id: id + '.speed', label: 'Speed', min: -2, max: 2, def: 0, fmt: (v) => '×' + Math.pow(2, v).toFixed(2) });
-    P.define({ id: id + '.bright', label: 'Brightness', min: 0, max: 2, def: 1, fmt: pct });
-    P.define({ id: id + '.contrast', label: 'Contrast', min: 0, max: 2, def: 1, fmt: pct });
-    P.define({ id: id + '.sat', label: 'Saturation', min: 0, max: 2, def: 1, fmt: pct });
-    P.define({ id: id + '.hue', label: 'Hue', min: -0.5, max: 0.5, def: 0, fmt: (v) => Math.round(v * 360) + '°' });
-    P.define({ id: id + '.fade', label: 'Fade', min: 0, max: 4, def: 0, anchor: 0, curve: 2,
-      fmt: (v) => (v < 0.005 ? 'cut' : v.toFixed(2) + ' s') });
-
-    // Play, Start and Loop no longer have buttons of their own (pads do that job),
-    // but controllers mapped to them before keep working.
-    P.button(id + '.play', () => togglePlay(ch));
-    P.button(id + '.restart', () => restart(ch));
-    P.button(id + '.loop', () => toggleOpt(ch, 'loop', true));
-    P.button(id + '.stop', () => stop(ch));
-    P.button(id + '.front', () => restack(i, N - 1));
-    P.button(id + '.bypass', () => toggleOpt(ch, 'bypass', false));
-    P.button(id + '.solo', () => toggleOpt(ch, 'solo', false));
-
-    const ui = ch.ui;
-    const colour = MV.colours.css(MV.colours.keyOf(i));
-    const small = (text, cls, title) => {
-      const b = el('button', 'btn sm' + (cls ? ' ' + cls : ''), text);
-      if (title) b.title = title;
-      return b;
-    };
-
-    // The header: colour and name, stacking badge, what is playing, ▲ ▼ Front, Stop.
-    const top = (ui.top = el('div', 'lhead empty'));
-    top.dataset.ch = i;
-    top.style.setProperty('--c', colour);
-    const title = el('div', 'ltitle');
-    const lname = el('span', 'lname', 'Layer ' + n);
-    lname.title = 'Layer ' + n + ': the pads in this column play here. Its effects are in the inspector\'s ' + n + ' tab.';
-    ui.place = el('span', 'splace');
-    title.append(lname, ui.place);
-    ui.name = el('div', 'name lclip', 'empty');
-    const ctl = el('div', 'lctl');
-    ui.fwd = small('▲', 'lfwd', 'Forward: one place nearer the front of the picture');
-    ui.fwd.setAttribute('aria-label', 'Layer ' + n + ' forward');
-    ui.fwd.addEventListener('click', () => restack(i, order().indexOf(i) + 1));
-    ui.back = small('▼', 'lback', 'Back: one place further behind');
-    ui.back.setAttribute('aria-label', 'Layer ' + n + ' back');
-    ui.back.addEventListener('click', () => restack(i, order().indexOf(i) - 1));
-    ui.front = small('Front', 'lfront', 'Bring this layer to the front, over all the others');
-    ui.front.addEventListener('click', () => P.target(id + '.front').fire());
-    const stopBtn = small('■', 'lstop', 'Stop this layer: it goes blank until a pad plays on it');
-    stopBtn.setAttribute('aria-label', 'Stop layer ' + n);
-    stopBtn.addEventListener('click', () => stop(ch));
-    ctl.append(ui.fwd, ui.back, ui.front, P.learnDot(id + '.front', 'bring layer ' + n + ' to the front'),
-      el('span', 'grow'), stopBtn, P.learnDot(id + '.stop', 'stop layer ' + n));
-    top.append(title, ui.name, ctl);
-    heads.append(top);
-
-    // The mixer strip under the column.
-    const strip = (ui.strip = el('div', 'chan empty'));
-    strip.dataset.ch = i;
-    strip.style.setProperty('--c', colour);
-
-    // thin position bar, drag to scrub, with the time beside it
-    const pos = el('div', 'spos');
-    const scrub = el('div', 'scrub');
-    scrub.title = 'Where layer ' + n + ' is in its clip: drag to scrub';
-    ui.region = el('i', 'region');
-    ui.region.hidden = true;
-    ui.head = el('i', 'head');
-    scrub.append(ui.region, ui.head);
-    ui.time = el('span', 'stime');
-    pos.append(scrub, ui.time);
-    let drag = false;
-    const move = (e) => {
-      const d = dur(ch);
-      if (!d) return;
-      const r = scrub.getBoundingClientRect();
-      ch.video.currentTime = P.clamp((e.clientX - r.left) / r.width, 0, 1) * d;
-      touch(ch);
-    };
-    scrub.addEventListener('pointerdown', (e) => {
-      if (!dur(ch)) return;
-      try { scrub.setPointerCapture(e.pointerId); } catch (err) { /* synthetic event */ }
-      drag = true;
-      move(e);
-    });
-    scrub.addEventListener('pointermove', (e) => { if (drag) move(e); });
-    scrub.addEventListener('pointerup', () => { drag = false; });
-    scrub.addEventListener('pointercancel', () => { drag = false; });
-
-    // into the mix
-    const blend = el('select');
-    blend.title = 'Blend: how this layer is laid over the layers behind it';
-    blend.setAttribute('aria-label', 'Layer ' + n + ' blend mode');
-    BLENDS.forEach((name, k) => blend.add(new Option(name, k)));
-    blend.addEventListener('change', () => P.setOpt(id + '.blend', parseInt(blend.value, 10)));
-    ui.blend = blend;
-    const route = el('div', 'sroute');
-    ui.fx = small('Feedback', 'fxbtn', 'Switch this layer\'s own Feedback effect on or off. Its settings are in the inspector.');
-    ui.fx.addEventListener('click', () => { const t = P.target(id + '.fx'); if (t) t.fire(); });
-    ui.fxDot = P.learnDot(id + '.fx', 'layer ' + n + ' feedback');
-    ui.bypass = small('B', 'sb', 'Bypass: take this layer out of the mix without moving its level');
-    ui.solo = small('S', 'ss', 'Solo: while any layer is soloed, only soloed layers show');
-    ui.bypass.addEventListener('click', () => toggleOpt(ch, 'bypass', false));
-    ui.solo.addEventListener('click', () => toggleOpt(ch, 'solo', false));
-    route.append(ui.fx, ui.fxDot, ui.bypass, P.learnDot(id + '.bypass', 'bypass layer ' + n), ui.solo, P.learnDot(id + '.solo', 'solo layer ' + n));
-
-    // Which side of the crossfader the layer is on: A, B or neither (—).
-    const xf = el('div', 'sxf');
-    xf.title = 'Crossfader side: A, B or not on it (—)';
-    const sides = (ui.xf = el('div', 'seg'));
-    sides.setAttribute('role', 'group');
-    sides.setAttribute('aria-label', 'Layer ' + n + ' crossfader side');
-    for (const [side, label, tip] of [['A', 'A', 'Side A of the crossfader'], ['B', 'B', 'Side B of the crossfader'], ['', '—', 'Not on the crossfader']]) {
-      const b = el('button', 'btn sm', label);
-      b.dataset.side = side;
-      b.title = tip;
-      b.addEventListener('click', () => { P.setOpt(id + '.xf', side); paint(ch); });
-      sides.append(b);
-    }
-    xf.append(el('span', 'sxlabel', 'X-fade'), sides);
-
-    strip.append(pos, blend, route, xf, P.row(id + '.level'), P.row(id + '.fade'));
-    pane.append(strip);
-
-    // Clicking anywhere on a column's header or strip opens that layer in the
-    // inspector. main.js marks the strip selected; the header follows it.
-    const pick = () => { if (MV.clips.onSelect) MV.clips.onSelect(i, null); };
-    top.addEventListener('pointerdown', pick, true);
-    strip.addEventListener('pointerdown', pick, true);
-    new MutationObserver(() => top.classList.toggle('selected', strip.classList.contains('selected')))
-      .observe(strip, { attributes: true, attributeFilter: ['class'] });
-
-    paint(ch);
-    return ch;
+  // HSL to rgb 0..1, for the frame colour.
+  function hsl(h, l) {
+    const s = 0.78;
+    const k = (n) => (n + h * 12) % 12;
+    const a = s * Math.min(l, 1 - l);
+    const f = (n) => l - a * Math.max(-1, Math.min(k(n) - 3, Math.min(9 - k(n), 1)));
+    return [f(0), f(8), f(4)];
   }
 
   // ---- sorting and batches --------------------------------------------------
@@ -1705,25 +1641,22 @@
   const byName = (a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' });
 
   // Move pad objects to new places: moves is [[from, to], ...], every `to` empty
-  // (or being moved away) afterwards. A pad that played on its column's layer
-  // goes on playing on its new column's; one set to another layer keeps it. A
-  // learned MIDI note goes with its pad, as do its region, mode and follow action.
+  // (or being moved away) afterwards. A learned MIDI note goes with its pad, as do
+  // its region, mode, follow action and object.
   function movePads(moves) {
     const objs = moves.map(([from]) => pads[from]);
     for (const [from] of moves) pads[from] = null;
     const notes = {};
     moves.forEach(([from, to], k) => {
-      const p = objs[k];
-      if (p.ch === from % COLS) p.ch = to % COLS;
-      pads[to] = p;
+      pads[to] = objs[k];
       if (from !== to) notes['pad.' + (from + 1)] = 'pad.' + (to + 1);
     });
     if (Object.keys(notes).length && MV.midi && MV.midi.retarget) MV.midi.retarget(notes);
   }
 
   // Sort A–Z: every pad's contents in name order (numbers as numbers), packed
-  // from pad 1, row by row. Each pad keeps its settings; the selected pad follows
-  // its clip.
+  // from pad 1, row by row. Each pad keeps its settings and object; the selected
+  // pad follows its clip.
   function sortPads() {
     const list = [];
     pads.forEach((p, k) => { if (p) list.push(k); });
@@ -1737,14 +1670,15 @@
     paintCard();
     if (sel) selectPad(selPad, true);
     gridChanged();
+    if (MV.clips.onObjects) MV.clips.onObjects({ moved: true });
   }
 
-  // Several files dropped on the page at once (not on a pad or a layer): the
-  // whole batch is laid out in name order, so an old order remembered from an
-  // earlier drop cannot come back. Files already on pads keep those pads'
-  // settings. The batch fills, in reading order, the empty pads and the batch's
-  // own pads from the first of the batch's pads (or the first empty pad, if
-  // none of them is on a pad yet); other pads stay where they are.
+  // Several files dropped on the page at once (not on a pad): the whole batch is
+  // laid out in name order, so an old order remembered from an earlier drop cannot
+  // come back. Files already on pads keep those pads' settings. The batch fills,
+  // in reading order, the empty pads and the batch's own pads from the first of
+  // the batch's pads (or the first empty pad, if none of them is on a pad yet);
+  // other pads stay where they are.
   function layOutBatch(files) {
     const byClip = new Map();
     for (const f of files) byClip.set(f.name, f); // the same name twice: the last one
@@ -1769,41 +1703,38 @@
     const moves = [];
     names.forEach((nm, k) => { if (had.has(nm)) moves.push([had.get(nm), slots[k]]); });
     movePads(moves);
-    // In name order: a new clip goes on its pad (and plays if its layer shows
-    // nothing, as place() does); a pad that came back plays if its layer is empty.
+    // In name order: a new clip goes on its pad (the first shows if nothing shows).
     names.forEach((nm, k) => {
       const i = slots[k];
       if (!had.has(nm)) place(i, entries.get(nm), null);
-      else if (playable(pads[i]) && !chans[pads[i].ch].clip) trigger(i);
+      else if (playable(pads[i]) && !anyShown()) showPad(i);
     });
     if (sel && pads.indexOf(sel) >= 0) selPad = pads.indexOf(sel);
     shrink();
+    if (moves.length && MV.clips.onObjects) MV.clips.onObjects({ moved: true });
     return slots[slots.length - 1];
   }
 
   MV.clips = {
-    count: N,
     blends: BLENDS,
+    frameStyles: FRAME_STYLES,
+    cap: CAP,
     pool,
-    onTouch: null,  // (channel index) a person operated that clip player
-    onSelect: null, // (channel index, pad index or null) a pad or a channel strip was clicked
-    onGrid: null,   // the grid grew or shrank by a row
+    xform: XFORM,
+    look: LOOK,
+    frameIds: FRAME,
+    onTouch: null,   // (object id) a person operated that object's player
+    onSelect: null,  // (pad index or null, object id or null) a pad or an object was selected
+    onGrid: null,    // the grid grew or shrank by a row
+    onObjects: null, // ({ added | removed: id, moved }) objects came, went or changed pads
 
-    // opts: { fx, pads, chans, heads, preview, xfade, running() } — the grid, the
-    // layer strips and headers (under and over the grid's columns) and the preview
-    // containers; running() says whether the transport lets clips run.
+    // opts: { fx, pads, preview, note, running() } — the grid, the preview's box and
+    // the pane head's note; running() says whether the transport lets clips run.
     init(opts) {
       fx = opts.fx;
       running = opts.running;
       grid = opts.pads;
-      const heads = opts.heads || document.getElementById('lheads');
-      for (let i = 0; i < N; i++) chans.push(build(i, heads, opts.chans));
-      // The corners over and under the scene column.
-      const corner = el('div', 'lcorner', 'Scene');
-      corner.title = 'Each row is a scene: ▶ launches the row, its number cues it';
-      heads.append(corner);
-      opts.chans.append(el('div', 'lcorner'));
-      paintOrder();
+      noteEl = opts.note || null;
       P.button('scene.go', launchGo);
       P.button('scene.next', launchNext);
       P.button('clips.stop', stopAll);
@@ -1816,32 +1747,26 @@
       });
       P.define({ id: 'scene.autoEvery', label: 'Every', min: 1, max: 64, def: 8,
         fmt: (v) => Math.round(v) + (autoUnit() === 'bars' ? (Math.round(v) === 1 ? ' bar' : ' bars') : ' s') });
-      P.define({ id: 'xfade', label: 'Crossfader', min: 0, max: 1, def: 0.5,
-        fmt: (v) => (Math.abs(v - 0.5) < 0.005 ? 'A + B' : v < 0.5 ? 'A ' + Math.round((0.5 - v) * 200) + '%' : 'B ' + Math.round((v - 0.5) * 200) + '%') });
-      if (opts.xfade) opts.xfade.append(P.row('xfade'));
       buildCard();
       if (opts.preview) buildPreview(opts.preview);
       restorePads(P.opt('pads', []));
       const was = P.opt('ui.pad', 0);
       selPad = Number.isInteger(was) && was < pads.length ? was : 0;
+      selObj = pads[selPad] ? pads[selPad].obj : null;
       paintPads();
       paintCard();
     },
 
-    any() { return chans.some((c) => c.clip); },
-
-    // Stacking order, bottom first (see restack). Columns never move; dragging
-    // stays null (layers are not dragged any more; main.js still asks).
-    order,
-    restack,
-    dragging: null,
-    front(i) { restack(i, N - 1); },
+    // Is anything loaded on a pad.
+    any() { return pads.some((p) => playable(p)); },
+    // Is any object showing.
+    anyShown,
 
     // Put video files on pads, in name order (numbers counted as numbers, so
     // "clip 10" follows "clip 9").
-    //   at { pad }  the first one goes on that pad (replacing it), the others on
-    //               the following empty pads (a file already on a pad goes back there).
-    //   at { ch }   dropped on a layer: down that layer's column, on its empty pads.
+    //   at { pad }  the first one goes on that pad (replacing its clip, keeping its
+    //               object), the others on the following empty pads (a file already
+    //               on a pad goes back there).
     //   no at       one file: back on its pad if it has one, else the first empty
     //               pad. Several: the batch is laid out in name order (layOutBatch).
     addFiles(files, at) {
@@ -1850,15 +1775,6 @@
       let last = null;
       if (!at && files.length > 1) {
         last = layOutBatch(files);
-      } else if (at && at.ch != null) {
-        const col = P.clamp(at.ch | 0, 0, N - 1);
-        for (const file of files) {
-          const entry = addToPool(file);
-          let i = pads.findIndex((p, k) => !p && k % COLS === col);
-          if (i < 0) { i = pads.length + col; growTo(pads.length + COLS); }
-          place(i, entry, last == null ? col : null); // the first one plays at once
-          last = i;
-        }
       } else {
         let first = true;
         let from = 0;
@@ -1869,7 +1785,7 @@
           if (i < 0) {
             i = pads.findIndex((p) => p && p.clip === file.name);
             if (i >= 0) {
-              if (!chans[pads[i].ch].clip) trigger(i);
+              if (!anyShown()) showPad(i);
               last = i;
               continue;
             }
@@ -1890,17 +1806,17 @@
     sortPads,
 
     // What a pad carries when it is dragged out (to the arrangement), or null for
-    // an empty pad: { clip, in, out, mode: 'loop'|'oneshot'|'gate', ch: 0..3, pad }.
+    // an empty pad: { clip, in, out, mode: 'loop'|'oneshot'|'gate', obj, pad }.
     // out is in seconds (the clip's length for a whole clip, null while unknown).
     dragData(i) {
       const p = pads[i];
       if (!p) return null;
       const d = padDur(p);
-      return { clip: p.clip, in: p.in, out: p.out != null ? p.out : d || null, mode: p.mode, ch: p.ch, pad: i };
+      return { clip: p.clip, in: p.in, out: p.out != null ? p.out : d || null, mode: p.mode, obj: p.obj, pad: i };
     },
 
     tick() {
-      for (const ch of chans) tick(ch);
+      for (const o of objects.values()) tick(o);
       autoTick();
       thumbs(performance.now());
       paintLit();
@@ -1911,50 +1827,70 @@
     // The Clips pane was opened or closed (thumbnails stop while it is closed).
     setShowing(on) { showing = !!on; },
 
-    // What fx.frame() needs for each channel.
+    // What fx.frame() needs for every object (main.js adds each one's chain).
     state() {
-      return chans.map((ch) => {
-        const s = ch.state;
-        const v = P.values;
-        s.level = ch.blank || silenced(ch) ? 0 : v[ch.id + '.level'] * xfGain(ch);
-        s.fade = fadeT(ch);
-        s.mode = P.opt(ch.id + '.blend', 0);
-        s.bright = v[ch.id + '.bright'];
-        s.contrast = v[ch.id + '.contrast'];
-        s.sat = v[ch.id + '.sat'];
-        s.hue = v[ch.id + '.hue'];
-        return s;
-      });
+      const v = P.values;
+      const out = [];
+      for (const o of objects.values()) {
+        const s = o.state;
+        const id = o.id;
+        const vis = o.blank ? 0 : visValue(o);
+        s.show = !!o.clip && vis > 0.0005;
+        s.alpha = vis * v[id + '.opacity'];
+        s.fade = fadeT(o);
+        s.mode = P.opt(id + '.blend', 0);
+        s.bright = v[id + '.bright'];
+        s.contrast = v[id + '.contrast'];
+        s.sat = v[id + '.sat'];
+        s.hue = v[id + '.hue'];
+        s.x = v[id + '.x'];
+        s.y = v[id + '.y'];
+        s.z = v[id + '.z'];
+        s.rx = v[id + '.rx'];
+        s.ry = v[id + '.ry'];
+        s.rz = v[id + '.rz'];
+        s.scale = v[id + '.scale'];
+        const f = s.frame;
+        f.on = v[id + '.frame.on'] >= 0.5;
+        f.style = v[id + '.frame.style'];
+        f.width = v[id + '.frame.width'];
+        f.px = v[id + '.frame.px'];
+        f.shadow = v[id + '.frame.shadow'];
+        f.col = hsl(v[id + '.frame.hue'], v[id + '.frame.light']);
+        out.push(s);
+      }
+      return out;
     },
 
-    // What a channel is doing right now, in the terms the arrangement records.
-    // rate 0 means paused. ready is false until the clip's length is known.
-    describe(i) {
-      const ch = chans[i];
-      const d = dur(ch);
-      if (!d || ch.error) return { ready: false };
+    // What an object is doing right now, in the terms the arrangement records.
+    // rate 0 means paused. ready is false until the clip's length is known, and
+    // while the object is hidden (a gap in its track).
+    describe(id) {
+      const o = objects.get(id);
+      if (!o) return { ready: false };
+      const d = dur(o);
+      if (!d || o.error || !o.shown) return { ready: false };
+      const p = pads[padIndexOf(id)];
       return {
         ready: true,
-        clip: ch.name,
-        rate: ch.playing ? rate(ch) : 0,
-        loop: !!P.opt(ch.id + '.loop', true),
-        in: ch.in,
-        out: outPoint(ch),
-        time: ch.video.currentTime,
-        seeking: ch.video.seeking,
+        clip: o.name,
+        rate: o.playing ? rate(o) : 0,
+        loop: !p || p.mode !== 'oneshot',
+        in: o.in,
+        out: outPoint(o),
+        time: o.video.currentTime,
+        seeking: o.video.seeking,
       };
     },
 
-    // Get a clip's player for a channel loading ahead of the moment it is needed.
-    prepare(name, i, time) {
+    // Get a clip's player for an object loading ahead of the moment it is needed.
+    prepare(name, id, time) {
       const entry = pool.get(name);
-      if (!entry || entry.error || entry.videos[i]) return;
-      videoFor(entry, i).currentTime = time;
+      if (!entry || entry.error || entry.videos[id] || !objects.has(id)) return;
+      videoFor(entry, id).currentTime = time;
     },
 
     repaint() {
-      for (const ch of chans) paint(ch);
-      paintOrder();
       paintPads();
       paintCard();
     },
@@ -1997,7 +1933,8 @@
     },
 
     // How a pad's or scene's light on a controller should look (see midi.js). A
-    // pad's state carries its channel's colour key ('playing.2', colours.js).
+    // pad's state carries its slot's colour key ('playing.2', colours.js): bright
+    // while its object shows, dim while it is hidden.
     light(id) {
       let m = /^pad\.(\d+)$/.exec(id);
       if (m) {
@@ -2005,7 +1942,7 @@
         const p = pads[i];
         if (!p) return 'empty';
         if (!playable(p)) return 'missing';
-        const ck = '.' + MV.colours.keyOf(p.ch);
+        const ck = '.' + slotKey(i);
         if (queuedNow.pads.has(i)) return 'queued' + ck;
         return (litNow.has(i) ? 'playing' : 'loaded') + ck;
       }
@@ -2030,7 +1967,6 @@
     launchGo,
     launchNext,
     followTarget,
-    xfGain(i) { return xfGain(chans[i]); },
     get autoDue() { return autoState.due; },
     get cued() { return cued; },
     get launched() { return launched; },
@@ -2039,15 +1975,40 @@
 
     card: () => card.root,
     get selectedPad() { return selPad; },
-    padChannel: channelOf,
+    get selectedObject() { return selObj; },
     selectPad,
-    channel(i) { return chans[i]; },
-    eject(i) { stop(chans[i]); },
+    selectObject,
+
+    // Objects: by id, the one of a pad, the pad of one, every one in pad order.
+    object(id) { return objects.get(id) || null; },
+    objectAt(i) { return objectOf(pads[i]); },
+    padOf: padIndexOf,
+    colourKey: colourKeyOf,
+    slotKey,
+    objectIds() {
+      return pads.map((p) => p && p.obj).filter((id) => id && objects.has(id));
+    },
+    // Is the object showing (or still fading out).
+    visible(id) { const o = objects.get(id); return !!o && !!o.clip && !o.blank && visValue(o) > 0.0005; },
+    shownIds() { return Array.from(objects.values()).filter((o) => o.shown).map((o) => o.id); },
+    // A label for an object: 'Object 3 · clip.mp4'.
+    objectName(id) {
+      const o = objects.get(id);
+      const i = padIndexOf(id);
+      const clip = i >= 0 && pads[i] ? pads[i].clip : o ? o.name : '';
+      return 'Object ' + String(id).slice(1) + (clip ? ' · ' + clip : '');
+    },
+    show(id) { const i = padIndexOf(id); if (i >= 0) showPad(i); },
+    hide(id) { const o = objects.get(id); if (o) hideObj(o); },
+    toggle(id) { const o = objects.get(id); if (o) toggleObj(o); },
+    resetTransform,
+
     // For tests.
     get pads() { return pads; },
-    trigger,
+    showPad,
     release,
     restorePads,
     clearPad,
+    act,
   };
 })();

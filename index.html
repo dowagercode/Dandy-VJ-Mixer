@@ -11,12 +11,12 @@
   <div class="tbside">
     <div class="seg" id="modes" role="group" aria-label="Mode">
       <button class="btn sm" data-mode="stage" title="Picture only (1)">Stage</button>
-      <button class="btn sm" data-mode="perform" title="Pads and layers, inspector and picture (2)">Perform</button>
+      <button class="btn sm" data-mode="perform" title="Pads, inspector and picture (2)">Perform</button>
       <button class="btn sm" data-mode="arrange" title="Arrangement, inspector and picture (3)">Arrange</button>
       <button class="btn sm" data-mode="setup" title="Controllers, Push screen, output window, tempo, patterns and audio routing (4)">Setup</button>
     </div>
     <div class="seg icons" id="panes" role="group" aria-label="Panes">
-      <button class="btn sm" data-pane="clips" title="Show or hide the clip pads and layers" aria-label="Clips pane">▦</button>
+      <button class="btn sm" data-pane="clips" title="Show or hide the clip pads" aria-label="Clips pane">▦</button>
       <button class="btn sm" data-pane="arrange" title="Show or hide the arrangement" aria-label="Arrangement pane">☰</button>
       <button class="btn sm" data-pane="inspector" title="Show or hide the inspector" aria-label="Inspector pane">◧</button>
     </div>
@@ -59,21 +59,18 @@
 <div id="work">
   <section id="clips">
     <div class="panehead">
-      <h2 title="Like Live's Session view: each column is a layer of the picture. Its pads play on it, its header says what is playing and where it is stacked, its mixer strip is under the pads. Shift-click a pad (or its number) to select it without playing. ▶ launches a row as a scene; its number cues it. MIDI notes 36 up (Push: Session layout), or learn one in the pad's card.">Clips</h2>
-      <span class="hint">each column is a layer</span>
-      <button id="sortPads" class="btn sm" title="Sort every pad by file name (numbers as numbers: clip 2 before clip 10), packed from pad 1 row by row. Each pad keeps its settings.">Sort A–Z</button>
-      <button id="stopAll" class="btn sm" title="Stop every layer">Stop all</button>
+      <h2 title="Like Live's Session view: each pad is a slot holding one object of the scene. Press a pad to show its object, again to hide it; Shift-press starts it over. Click a pad's number to select it without showing or hiding. ▶ launches a row as a scene; its number cues it. MIDI notes 36 up (Push: Session layout), or learn one in the pad's card.">Clips</h2>
+      <span class="hint" id="clipsNote" aria-live="polite"></span>
+      <button id="sortPads" class="btn sm" title="Sort every pad by file name (numbers as numbers: clip 2 before clip 10), packed from pad 1 row by row. Each pad keeps its settings and its object.">Sort A–Z</button>
+      <button id="stopAll" class="btn sm" title="Hide every object">Stop all</button>
       <button class="learn" data-learn="clips.stop" aria-label="MIDI learn: stop all"></button>
     </div>
     <div id="session">
-      <div id="lheads" class="cols"></div>
       <div id="pads" class="cols"></div>
-      <div id="chans" class="cols"></div>
     </div>
     <div id="clipsfoot">
       <div id="preview"></div>
       <div id="mixfoot">
-        <div id="xfade" title="Crossfader: 0 is side A only, 1 side B only, the middle both at full. Each layer picks its side (A, B or —) in its strip."></div>
         <div id="audioStrip">
           <div class="panehead"><h2 title="How much each band pushes its setting. The settings and meters are in Setup.">Audio</h2></div>
           <div id="bandAmts"></div>
@@ -192,6 +189,7 @@
 </div>
 
 <script src="src/colours.js"></script>
+<script src="src/space.js"></script>
 <script src="src/fx.js"></script>
 <script src="src/dither.js"></script>
 <script src="src/audio.js"></script>
@@ -205,6 +203,8 @@
 <script src="src/tempo.js"></script>
 <script src="src/link.js"></script>
 <script src="src/clips.js"></script>
+<script src="src/scene.js"></script>
+
 <script src="src/push2.js"></script>
 <script src="src/arrange.js"></script>
 <script src="src/palette.js"></script>

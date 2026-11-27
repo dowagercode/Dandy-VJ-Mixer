@@ -1,26 +1,32 @@
 // Arrangement: a timeline that follows the song.
 //
-//   blocks  what each of the four video channels shows, and when:
-//           { ch, start, end, clip, offset, rate, loop, in, out }
+//   blocks  when each object of the scene shows, and what its clip does then
+//           (gaps: it is hidden):
+//           { obj, start, end, clip, offset, rate, loop, in, out }   obj: 'o3'
 //           At song time t the clip is at offset + (t - start) * rate, wrapped into
 //           in..out if it loops. rate 0 is a held frame.
 //   lanes   automation, one per slider or switch: [[time, value], ...]
 //
-// Record writes down what you do while the song plays: which clip is on which
-// channel and how it is playing (blocks), and every slider and switch you move
-// (lanes). Only what you touch is rewritten; everything else keeps playing back.
-// With Follow on, the arrangement drives the clip players and the sliders.
+// Record writes down what you do while the song plays: when each object shows
+// and how its clip is playing (blocks), and every slider and switch you move
+// (lanes, the objects' 'o<k>.…' and the camera's 'cam.…' among them). Only what
+// you touch is rewritten; everything else keeps playing back. With Follow on, the
+// arrangement drives the objects and the sliders.
+//
+// Tracks: one per object that has blocks or is showing, in pad order, named
+// "<pad> · <clip>" in the object's colour. Arrangements saved before objects
+// existed (blocks on channels 0 to 3, 'ch') are moved onto the object of the first
+// pad holding the block's clip; their old layer lanes ('c<n>.…') are dropped.
 (function () {
   const MV = window.MV;
   const P = MV.params;
-  const N = 4;
   const LS = 'mv.arr.';
   const MAX_UNDO = 30;
 
   let arr = { blocks: [], lanes: {} };
   let follow = true;
   let armed = false;
-  let pass = null;      // while recording: { live: [per channel], open: [block per channel], latch: { id: { at, v } } }
+  let pass = null;      // while recording: { live, open, at: by object id; latch: { id: { at, v } } }
   let lastT = null;
   let lastNow = 0;
   let fileHandle = null; // the file Save writes back to, where the browser allows that
@@ -36,16 +42,18 @@
   let repaintPage = () => {};
   const laneRows = new Map();
   // Dragging clips onto the tracks. A pad, or a chip in the clip bin, carries
-  // CLIP_TYPE = JSON { clip, in, out, mode: 'loop'|'oneshot'|'gate', ch, pad }.
+  // CLIP_TYPE = JSON { clip, in, out, mode: 'loop'|'oneshot'|'gate', obj, pad }
+  // (obj: the pad's object; null for a bin chip, which goes on the track it is dropped on).
   const CLIP_TYPE = 'application/x-mv-clip';
   let dragInfo = null;  // that data, read at dragstart (dragover cannot read it)
-  let ghost = null;     // { ch, start, end, clip } where a drop would land
+  let ghost = null;     // { ch, start, end, clip } where a drop would land (ch: the object id)
   let hover = null;     // { ch, b, edge: 'l'|'r'|'loop' } the handle under the pointer
   let readout = null;   // { ch, t, text } loop length shown while its handle is dragged
   const MIN_LEN = 0.1;  // shortest block a trim leaves
   const MIN_LOOP = 0.05;
-  const followState = [];
-  for (let i = 0; i < N; i++) followState.push({});
+  const followState = {}; // object id -> what it is told to show
+  let trackIds = [];      // the objects with a track, in pad order
+  let trackKey = '';
 
   function el(tag, cls, text) {
     const e = document.createElement(tag);
@@ -63,8 +71,7 @@
     if (P.specs[id]) return /\.speed$/.test(id) ? null : 'slider';
     const fx = MV.effects.kindOf(id);
     if (fx) return fx;
-    if (/^c\d\.(bypass|solo)$/.test(id)) return 'toggle';
-    if (/^c\d\.blend$/.test(id)) return 'choice';
+    if (/^o\d+\.blend$/.test(id)) return 'choice';
     return null;
   }
 
@@ -79,16 +86,17 @@
   function label(id) {
     const fx = MV.effects.label(id);
     if (fx) return fx;
-    const m = /^c(\d)\.(.+)$/.exec(id);
+    const m = /^o(\d+)\.(.+)$/.exec(id);
     if (m) {
-      const what = m[2] === 'blend' ? 'Blend' : m[2] === 'bypass' ? 'Bypass' : m[2] === 'solo' ? 'Solo' : P.specs[id] ? P.specs[id].label : m[2];
-      return 'Layer ' + m[1] + ' ' + what;
+      const what = m[2] === 'blend' ? 'Blend' : P.specs[id] ? (/^frame\./.test(m[2]) && m[2] !== 'frame.on' ? 'Frame ' : '') + P.specs[id].label : m[2];
+      return 'Object ' + m[1] + ' ' + what;
     }
+    if (/^cam\./.test(id)) return 'Camera ' + (P.specs[id] ? P.specs[id].label : id.slice(4));
     if (id === 'bassAmt') return 'Bass amount';
     if (id === 'midAmt') return 'Mid amount';
     if (id === 'highAmt') return 'High amount';
     if (id === 'out.fps') return 'Frame rate';
-    if (id === 'xfade') return 'Crossfader';
+
     if (id === 'scene.autoEvery') return 'Autopilot every';
     return P.specs[id] ? P.specs[id].label : id;
   }
@@ -96,7 +104,7 @@
   function allIds() {
     const ids = Object.keys(P.specs).filter(kind);
     ids.push(...MV.effects.switchIds());
-    for (let n = 1; n <= N; n++) ids.push('c' + n + '.bypass', 'c' + n + '.solo', 'c' + n + '.blend');
+    for (const o of MV.clips.objectIds()) ids.push(o + '.blend');
     return ids;
   }
 
@@ -239,16 +247,16 @@
   }
 
   function blockAt(ch, t) {
-    for (const b of arr.blocks) if (b.ch === ch && b.start <= t && t < b.end) return b;
+    for (const b of arr.blocks) if (b.obj === ch && b.start <= t && t < b.end) return b;
     return null;
   }
 
-  // Clear the time a..b on a channel, trimming or splitting whatever is there.
+  // Clear the time a..b on an object's track, trimming or splitting whatever is there.
   function cut(ch, a, b, except) {
     if (b <= a) return;
     const out = [];
     for (const k of arr.blocks) {
-      if (k === except || k.ch !== ch || k.end <= a || k.start >= b) { out.push(k); continue; }
+      if (k === except || k.obj !== ch || k.end <= a || k.start >= b) { out.push(k); continue; }
       if (k.start < a) out.push(Object.assign({}, k, { end: a }));
       if (k.end > b) out.push(Object.assign({}, k, { start: b, offset: pos(k, b) }));
       if (sel === k) sel = null;
@@ -256,12 +264,12 @@
     arr.blocks = out;
   }
 
-  // Move the automation of one channel (lanes 'c<n>.…') from the time a..b by d
+  // Move the automation of one object (lanes 'o<k>.…') from the time a..b by d
   // seconds, so a block that is dragged takes its moves with it. What was at the
   // new place is replaced; values either side of it are pinned so they stay as they were.
   function moveLanes(ch, a, b, d) {
     if (!d) return;
-    const prefix = 'c' + (ch + 1) + '.';
+    const prefix = ch + '.';
     for (const id of Object.keys(arr.lanes)) {
       if (!id.startsWith(prefix)) continue;
       const lane = arr.lanes[id];
@@ -289,8 +297,8 @@
   // A block was dragged from oldStart to where it is now.
   function dropBlock(b, oldStart, alone) {
     const len = b.end - b.start;
-    cut(b.ch, b.start, b.end, b); // it replaces whatever it was dropped on
-    if (!alone) moveLanes(b.ch, oldStart, oldStart + len, b.start - oldStart);
+    cut(b.obj, b.start, b.end, b); // it replaces whatever it was dropped on
+    if (!alone) moveLanes(b.obj, oldStart, oldStart + len, b.start - oldStart);
     save();
   }
 
@@ -323,7 +331,7 @@
     return one + Math.round((t - one) / step) * step;
   }
 
-  function trackWidth() { return ui && ui.tracks[0] ? ui.tracks[0].clientWidth : 0; }
+  function trackWidth() { return ui ? ui.ruler.clientWidth : 0; }
 
   function clipDur(name) {
     const e = MV.clips.pool.get(name);
@@ -352,15 +360,17 @@
     return Math.max(L, g ? g.bar : 2);
   }
 
-  // A clip dropped on track ch at song time t (already snapped). It replaces what
-  // it lands on, is selected and saved; Undo takes it back.
+  // A clip dropped at song time t (already snapped): on its pad's object's track
+  // (d.obj), or for a bin chip on track ch. It replaces what it lands on, is
+  // selected and saved; Undo takes it back.
   function place(ch, t, d) {
     if (pass) return null;
     if (!MV.audio.loaded) { say('Load a song first: the arrangement runs on song time.'); return null; }
     const r = regionOf(d);
-    if (!r || ch < 0 || ch >= N) return null;
+    if (d && typeof d.obj === 'string' && MV.clips.object(d.obj)) ch = d.obj;
+    if (!r || typeof ch !== 'string' || !MV.clips.object(ch)) return null;
     const start = P.clamp(t, 0, Math.max(0, songLength() - MIN_LEN));
-    const b = { ch, start, end: start + blockLen(r), clip: r.clip, offset: r.in, rate: 1, loop: r.loop, in: r.in, out: r.out };
+    const b = { obj: ch, start, end: start + blockLen(r), clip: r.clip, offset: r.in, rate: 1, loop: r.loop, in: r.in, out: r.out };
     snapshot();
     cut(ch, b.start, b.end);
     arr.blocks.push(b);
@@ -423,7 +433,7 @@
 
   // A trim was let go: a block grown over a neighbour cuts it.
   function endTrim(b, edge) {
-    if (edge === 'l' || edge === 'r') cut(b.ch, b.start, b.end, b);
+    if (edge === 'l' || edge === 'r') cut(b.obj, b.start, b.end, b);
     save();
   }
 
@@ -433,7 +443,7 @@
     let best = null;
     let bd = Infinity;
     for (const b of arr.blocks) {
-      if (b.ch !== ch) continue;
+      if (b.obj !== ch) continue;
       const x1 = X(b.start, w);
       const x2 = X(b.end, w);
       if (x < x1 - 6 || x > x2 + 6) continue;
@@ -463,7 +473,10 @@
     const go = () => {
       const e = MV.clips.pool.get(vid.name);
       if (e && (e.dur > 0 || e.error || performance.now() - t0 > 5000)) {
-        if (place(ch, t, { clip: vid.name, in: 0, out: e.dur || 0, mode: 'loop' })) say('Placed ' + vid.name + ' on layer ' + (ch + 1) + '.');
+        // The video's own pad's object, if it has one now.
+        const pi = MV.clips.pads.findIndex((p) => p && p.clip === vid.name);
+        const obj = pi >= 0 ? MV.clips.pads[pi].obj : ch;
+        if (place(obj, t, { clip: vid.name, in: 0, out: e.dur || 0, mode: 'loop', obj })) say('Placed ' + vid.name + ' on ' + MV.clips.objectName(obj) + '.');
         fillBin();
         return;
       }
@@ -520,14 +533,14 @@
     bin.textContent = '';
     const entries = Array.from(MV.clips.pool.values()).sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
     if (!entries.length) {
-      bin.append(el('span', 'hint', 'Clips: drop videos on the page, then drag them (or pads) onto a layer.'));
+      bin.append(el('span', 'hint', 'Clips: drop videos on the page, then drag pads onto the tracks (or a clip from here onto an object\'s track).'));
       return;
     }
     for (const e of entries) {
       const chip = el('div', 'achip' + (e.error ? ' missing' : ''));
       chip.draggable = !e.error;
       chip.dataset.clip = e.name;
-      chip.title = e.name + (e.error ? ' (could not be read)' : '. Drag onto a layer: the whole clip, looping.');
+      chip.title = e.name + (e.error ? ' (could not be read)' : '. Drag onto an object\'s track: the whole clip, looping.');
       chip.style.setProperty('--hue', hue(e.name));
       const th = el('canvas', 'athumb');
       th.width = 64;
@@ -538,7 +551,7 @@
       if (!e.error) grabThumb(e, (c) => g.drawImage(c, 0, 0, th.width, th.height));
       chip.append(th, el('span', 'aname', e.name));
       chip.addEventListener('dragstart', (ev) => {
-        const data = { clip: e.name, in: 0, out: clipDur(e.name), mode: 'loop', ch: null, pad: null };
+        const data = { clip: e.name, in: 0, out: clipDur(e.name), mode: 'loop', obj: null, pad: null };
         ev.dataTransfer.setData(CLIP_TYPE, JSON.stringify(data));
         ev.dataTransfer.setData('text/plain', e.name);
         ev.dataTransfer.effectAllowed = 'copy';
@@ -573,7 +586,8 @@
     if (b && b.end - b.start < 0.05) arr.blocks = arr.blocks.filter((k) => k !== b);
   }
 
-  // One frame of recording for a channel that is being played by hand.
+  // One frame of recording for an object that is being played by hand: a block
+  // while it shows, a gap while it is hidden.
   function recordChannel(i, t) {
     const d = MV.clips.describe(i);
     let b = pass.open[i];
@@ -593,7 +607,7 @@
     }
     if (!same) {
       closeBlock(i);
-      b = pass.open[i] = { ch: i, start: t, end: t, clip: d.clip, offset: d.time, rate: d.rate, loop: d.loop, in: d.in, out: d.out };
+      b = pass.open[i] = { obj: i, start: t, end: t, clip: d.clip, offset: d.time, rate: d.rate, loop: d.loop, in: d.in, out: d.out };
       arr.blocks.push(b);
     }
     cut(i, pass.at[i], t, b);
@@ -611,19 +625,21 @@
 
   function beginPass(t) {
     snapshot();
-    pass = { live: [], open: [], at: [], latch: {}, before: undo[undo.length - 1] };
-    for (let i = 0; i < N; i++) {
-      // A channel with nothing arranged yet is recorded from the start; one that
-      // already has blocks keeps playing them until you touch its player.
-      pass.live[i] = !arr.blocks.some((b) => b.ch === i);
-      pass.open[i] = null;
-      pass.at[i] = t;
-    }
+    pass = { live: {}, open: {}, at: {}, latch: {}, before: undo[undo.length - 1] };
+    for (const i of MV.clips.objectIds()) passStart(i, t);
+  }
+
+  // An object with nothing arranged yet is recorded from the start; one that
+  // already has blocks keeps playing them until you touch it.
+  function passStart(i, t) {
+    pass.live[i] = !arr.blocks.some((b) => b.obj === i);
+    pass.open[i] = null;
+    pass.at[i] = t;
   }
 
   function endPass() {
     if (!pass) return;
-    for (let i = 0; i < N; i++) closeBlock(i);
+    for (const i of Object.keys(pass.open)) closeBlock(i);
     for (const id in pass.latch) {
       const L = pass.latch[id];
       const lane = arr.lanes[id];
@@ -652,10 +668,37 @@
     }, 300);
   }
 
+  // Arrangements from before objects: a block on channel 0 to 3 ('ch') goes to the
+  // object of the first pad holding its clip (dropped if no pad holds it), and the
+  // old layer lanes ('c<n>.…') are dropped. Returns what was changed, for a note.
+  function migrate(a) {
+    let moved = 0, lost = 0, lanes = 0;
+    a.blocks = a.blocks.filter((b) => {
+      if (!b || typeof b !== 'object' || typeof b.clip !== 'string') { lost++; return false; }
+      if (typeof b.obj === 'string') return true;
+      const pad = MV.clips.pads.find((p) => p && p.clip === b.clip);
+      delete b.ch;
+      if (!pad) { lost++; return false; }
+      b.obj = pad.obj;
+      moved++;
+      return true;
+    });
+    for (const id of Object.keys(a.lanes)) if (/^c\d\./.test(id) || id === 'xfade') { delete a.lanes[id]; lanes++; }
+    return { moved, lost, lanes };
+  }
+
   function adopt(data) {
-    const ok = data && Array.isArray(data.blocks) && data.lanes && typeof data.lanes === 'object';
+
+    const ok = data && Array.isArray(data.blocks) && data.lanes && typeof data.lanes === 'object' && !Array.isArray(data.lanes);
     arr = ok ? { blocks: data.blocks, lanes: data.lanes } : { blocks: [], lanes: {} };
-    for (const id of Object.keys(arr.lanes)) if (!kind(id) || !Array.isArray(arr.lanes[id])) delete arr.lanes[id];
+    const m = migrate(arr);
+    if (m.moved || m.lost || m.lanes) {
+      say('Arrangement from the layer version: ' + [m.moved && m.moved + ' blocks moved onto objects', m.lost && m.lost + ' blocks with no pad left out',
+        m.lanes && m.lanes + ' layer lanes dropped'].filter(Boolean).join(', ') + '.');
+    }
+    // An object's lanes are kept while it is gone (a cleared pad, brought back by
+    // Undo): hidden and silent, as an effect's lanes wait for their effect.
+    for (const id of Object.keys(arr.lanes)) if ((!kind(id) && !/^o\d+\./.test(id)) || !Array.isArray(arr.lanes[id])) delete arr.lanes[id];
     sel = null;
     hover = null;
     readout = null;
@@ -732,12 +775,14 @@
   }
 
   function drawTrack(i) {
-    const { g, w, h } = prep(ui.tracks[i]);
+    const c = ui.tracks.get(i);
+    if (!c) return;
+    const { g, w, h } = prep(c);
     if (!w) return;
     g.font = '11px ui-monospace, Menlo, monospace';
     drawGrid(g, w, h);
     for (const b of arr.blocks) {
-      if (b.ch !== i) continue;
+      if (b.obj !== i) continue;
       const x1 = X(b.start, w);
       const x2 = X(b.end, w);
       if (x2 < 0 || x1 > w) continue;
@@ -862,15 +907,59 @@
     }
   }
 
+  // The tracks: one per object that has blocks, is showing, or had a track before
+  // (so rows do not come and go as you show and hide things), in pad order; then
+  // objects with blocks but no pad any more. Rebuilt when that list changes.
+  const tracked = new Set();
+  function syncTracks() {
+    if (!ui || !ui.wireTrack) return;
+    const objs = MV.clips.objectIds();
+    for (const id of objs) if (MV.clips.visible(id)) tracked.add(id);
+    for (const b of arr.blocks) tracked.add(b.obj);
+    const ids = objs.filter((id) => tracked.has(id));
+    for (const b of arr.blocks) if (!ids.includes(b.obj)) ids.push(b.obj);
+    const key = ids.map((id) => id + ':' + MV.clips.padOf(id) + ':' + MV.clips.objectName(id)).join('|');
+    if (key === trackKey) return;
+    trackKey = key;
+    trackIds = ids;
+    for (const [id, c] of ui.tracks) if (id !== 'new' && !ids.includes(id)) { c.parentElement.remove(); ui.tracks.delete(id); }
+    for (const id of ids) {
+      let c = ui.tracks.get(id);
+      if (!c) {
+        const row = el('div', 'arow track');
+        row.dataset.obj = id;
+        c = el('canvas');
+        c.addEventListener('wheel', onWheel, { passive: false });
+        row.append(el('div', 'agut'), c);
+        ui.tracks.set(id, c);
+        ui.wireTrack(c, id);
+      }
+      // Its pad's number and clip, with a swatch of its colour (colours.js), as on its pad.
+      const gut = c.previousSibling;
+      const pi = MV.clips.padOf(id);
+      const name = pi >= 0 ? (pi + 1) + ' · ' + (MV.clips.pads[pi] ? MV.clips.pads[pi].clip : '') : id + ' (no pad)';
+      gut.textContent = '';
+      const sw = el('i', 'aswatch');
+      sw.style.background = MV.colours.css(MV.colours.keyOf(id));
+      gut.append(sw, el('span', 'aname', name));
+      gut.title = MV.clips.objectName(id) + '. When its blocks are, it shows; between them it is hidden. Drag its pad here, or a clip from the bin.';
+      ui.trackBox.append(c.parentElement); // in order
+    }
+    dirty = true;
+  }
+
   function draw() {
     if (!ui) return;
     if (++binCount % 30 === 0 && !dragInfo && poolSig() !== binSig) fillBin();
+    syncTracks();
     const t = MV.audio.time;
     const w = ui.ruler.clientWidth;
     if (dirty && w) {
       dirty = false;
       drawRuler();
-      for (let i = 0; i < N; i++) drawTrack(i);
+      for (const i of trackIds) drawTrack(i);
+      drawTrack('new');
+
       for (const id of laneRows.keys()) drawLane(id);
     }
     const x = X(t, w);
@@ -1162,17 +1251,20 @@
       return canvas;
     };
     const ruler = mk('', 'ruler');
-    const tracks = [];
-    for (let i = 0; i < N; i++) {
-      const c = mk('', 'track');
-      // The layer's name with a swatch of its colour (colours.js), as on its pads and strip.
-      const gut = c.previousSibling;
-      const sw = el('i', 'aswatch');
-      sw.style.background = MV.colours ? MV.colours.css(String(i)) : '';
-      gut.append(sw, el('span', 'aname', 'Layer ' + (i + 1)));
-      gut.title = 'Layer ' + (i + 1) + '. Drag a pad or a clip from the bin here.';
-      tracks.push(c);
-    }
+    // The tracks (syncTracks makes one per object), then a last row to drop a pad
+    // on for a track of its own.
+    const tracks = new Map();
+    const trackBox = el('div', 'atracks');
+    rows.append(trackBox);
+    const newRow = el('div', 'arow track newtrack');
+    const newGut = el('div', 'agut');
+    newGut.append(el('span', 'aname hint', '+ track'));
+    newGut.title = 'Drop a pad here: its block goes on its object\'s track (made if it has none).';
+    const newCanvas = el('canvas');
+    newCanvas.addEventListener('wheel', onWheel, { passive: false });
+    newRow.append(newGut, newCanvas);
+    rows.append(newRow);
+    tracks.set('new', newCanvas);
     // Automation bar: collapse all lanes, make them thin, or pick which to see.
     const autoBar = el('div', 'abar');
     const autoToggle = button('▾ Automation', 'Collapse or expand the automation lanes (they keep playing)', () => {
@@ -1201,12 +1293,12 @@
     const rangeEl = el('div', 'arange');
     rangeEl.hidden = true;
     rows.append(rangeEl);
-    // The clip bin: every clip in the pool, to drag onto a layer.
+    // The clip bin: every clip in the pool, to drag onto an object's track.
     const bin = el('div', 'abin');
-    bin.title = 'Every loaded clip. Drag one onto a layer; drop videos on the page to add more.';
+    bin.title = 'Every loaded clip. Drag one onto an object\'s track; drop videos on the page to add more.';
     root.append(head, bin, rows, imp);
-    ui = { root, status, rec, follow: fol, add, ruler, tracks, lanes, playhead, range: rangeEl, exportMenu, stopExport,
-      autoBar, autoToggle, autoCount, autoSmall, picker, bin };
+    ui = { root, status, rec, follow: fol, add, ruler, tracks, trackBox, lanes, playhead, range: rangeEl, exportMenu, stopExport,
+      autoBar, autoToggle, autoCount, autoSmall, picker, bin, wireTrack: null };
     fillBin();
 
     // ruler: click or drag to move through the song; Shift-drag to select a part of it
@@ -1236,7 +1328,7 @@
 
     // tracks: click a block to select it, drag to move it in time; drag its edges
     // to trim it, the first loop line to change its loop length; drop clips on them.
-    tracks.forEach((canvas, i) => {
+    const wireTrack = (ui.wireTrack = (canvas, i) => {
       let drag = null;
       const time = (e) => {
         const r = canvas.getBoundingClientRect();
@@ -1320,12 +1412,14 @@
         const t = Math.max(0, snap(time(e), canvas.clientWidth, e));
         const r = what === 'clip' ? regionOf(dragInfo) : null;
         const len = r ? blockLen(r) : grid() ? grid().bar : 2;
-        if (!ghost || ghost.ch !== i || ghost.start !== t || ghost.end !== t + len) {
-          ghost = { ch: i, start: t, end: t + len, clip: r ? r.clip : '' };
+        // A pad's block lands on its own object's track, whichever track it is over.
+        const own = dragInfo && typeof dragInfo.obj === 'string' && trackIds.includes(dragInfo.obj) ? dragInfo.obj : i;
+        if (!ghost || ghost.ch !== own || ghost.start !== t || ghost.end !== t + len) {
+          ghost = { ch: own, start: t, end: t + len, clip: r ? r.clip : '' };
           dirty = true;
         }
       });
-      canvas.addEventListener('dragleave', () => { if (ghost && ghost.ch === i) { ghost = null; dirty = true; } });
+      canvas.addEventListener('dragleave', () => { if (ghost) { ghost = null; dirty = true; } });
       canvas.addEventListener('drop', (e) => {
         const what = accepts(e);
         if (!what) return;
@@ -1341,9 +1435,13 @@
         let d = null;
         try { d = JSON.parse(e.dataTransfer.getData(CLIP_TYPE)); } catch (err) { /* not ours after all */ }
         dragInfo = null;
-        if (place(i, t, d)) say('Placed ' + d.clip + ' on layer ' + (i + 1) + '. Drag its edges to trim it.');
+        const b = place(i, t, d);
+        if (b) say('Placed ' + d.clip + ' on ' + MV.clips.objectName(b.obj) + '. Drag its edges to trim it.');
+        else if (i === 'new' && d && !d.obj) say('Drop a clip from the bin on an object\'s track; drop a pad here.');
       });
     });
+    wireTrack(newCanvas, 'new');
+
     // What is being dragged, read as the drag starts: dragover cannot read the data.
     window.addEventListener('dragstart', (e) => {
       dragInfo = null;
@@ -1458,8 +1556,8 @@
       P.onSet = (id, v) => {
         write(id, v);
         // Changing a clip's speed is operating its player.
-        const m = /^c(\d)\.speed$/.exec(id);
-        if (m && pass) pass.live[m[1] - 1] = true;
+        const m = /^(o\d+)\.speed$/.exec(id);
+        if (m && pass) pass.live[m[1]] = true;
       };
       P.onOpt = (key, v) => write(key, kind(key) === 'toggle' ? (v ? 1 : 0) : v);
       MV.clips.onTouch = (i) => { if (pass) pass.live[i] = true; };
@@ -1501,7 +1599,7 @@
       const dt = lastNow ? (now - lastNow) / 1000 : 0;
       lastNow = now;
       if (!A.loaded) {
-        for (let i = 0; i < N; i++) MV.clips.channel(i).follow = null;
+        for (const i of MV.clips.objectIds()) MV.clips.object(i).follow = null;
         draw();
         return;
       }
@@ -1513,16 +1611,17 @@
       if (pass && (!want || jumped)) endPass(); // a jump in song time starts a fresh pass
       if (!pass && want) beginPass(t);
 
-      for (let i = 0; i < N; i++) {
-        const ch = MV.clips.channel(i);
-        const arranged = arr.blocks.some((b) => b.ch === i);
+      for (const i of MV.clips.objectIds()) {
+        const ch = MV.clips.object(i);
+        if (pass && !(i in pass.live)) passStart(i, t); // an object that came while recording
+        const arranged = arr.blocks.some((b) => b.obj === i);
         const live = pass ? pass.live[i] : !(follow && arranged);
         if (live) {
           ch.follow = null;
           if (pass) recordChannel(i, t);
           continue;
         }
-        const f = followState[i];
+        const f = followState[i] || (followState[i] = {});
         const b = blockAt(i, t);
         const entry = b && MV.clips.pool.get(b.clip);
         if (!b || !entry || entry.error) {
@@ -1542,7 +1641,7 @@
         ch.follow = f;
         // Get the next block's clip loading a couple of seconds early.
         for (const k of arr.blocks) {
-          if (k.ch === i && k.start > t && k.start < t + 2) MV.clips.prepare(k.clip, i, k.offset);
+          if (k.obj === i && k.start > t && k.start < t + 2) MV.clips.prepare(k.clip, i, k.offset);
         }
       }
 
@@ -1618,7 +1717,24 @@
     get data() { return arr; },
     get recording() { return !!pass; },
     // For tests: the block each channel is recording into right now (null where none).
-    get openBlocks() { return pass ? pass.open.slice() : []; },
+    get openBlocks() { return pass ? Object.assign({}, pass.open) : {}; },
+    // For tests: the objects with a track, in order.
+    get tracks() { return trackIds.slice(); },
+    // A pad was cleared: its object's blocks and lanes go (Undo brings them back).
+    forgetObject(id) {
+      if (pass) { endPass(); }
+      const lanes = Object.keys(arr.lanes).filter((k) => k.startsWith(id + '.'));
+      const blocks = arr.blocks.filter((b) => b.obj === id);
+      if (!lanes.length && !blocks.length) return;
+      snapshot();
+      arr.blocks = arr.blocks.filter((b) => b.obj !== id);
+      for (const k of lanes) delete arr.lanes[k];
+      if (sel && sel.obj === id) sel = null;
+      syncLaneRows();
+      save();
+      say('Cleared ' + id.replace(/^o/, 'object ') + ': ' + blocks.length + ' blocks and ' + lanes.length + ' lanes went with it (Undo brings them back).');
+    },
+
     get armed() { return armed; },
     get following() { return follow; },
     // For tests.
