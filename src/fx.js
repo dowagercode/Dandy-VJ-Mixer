@@ -30,7 +30,11 @@
 //
 // Composite: normal blend is GL's premultiplied blending; the other modes copy the
 // composite so far and draw the quad with a shader that reads it (one copy per
-// such object).
+// such object). The blend modes follow DaVinci Resolve's composite modes (see
+// QUADBLEND). Matte layers (Alpha, Inverted Alpha, Lum, Inverted Lum) draw no
+// colour: they write a matte, and the Foreground layers above them are drawn
+// normally with that matte as their transparency (no copy). Chroma key keys the
+// object's picture before its frame pass and then draws it normally.
 //
 // An object can crossfade inside itself: when its clip is replaced with a fade
 // time set, the outgoing picture is kept for that long and mixed with the incoming
@@ -166,22 +170,33 @@ void main() {
 }`;
 
   // Normal blend: the texture (premultiplied, or made so here) times the
-  // object's opacity, into GL's ONE, ONE_MINUS_SRC_ALPHA blending.
+  // object's opacity, into GL's ONE, ONE_MINUS_SRC_ALPHA blending. A Foreground
+  // layer is drawn the same way, its coverage times the matte (uMatte, read at the
+  // pixel) the nearest matte layer under it left.
   const QUAD = `#version 300 es
 precision highp float;
 in vec2 vUv;
 out vec4 outColor;
 uniform sampler2D uTex;
+uniform sampler2D uMatte;
+uniform vec2 uRes;
 uniform float uAlpha;
 uniform float uPremul;
+uniform float uUseMatte;
 void main() {
   vec4 c = texture(uTex, vUv);
   if (uPremul < 0.5) c.rgb *= c.a;
-  outColor = c * uAlpha;
+  float m = uUseMatte > 0.5 ? texture(uMatte, gl_FragCoord.xy / uRes).r : 1.0;
+  outColor = c * (uAlpha * m);
 }`;
 
   // The other blend modes: what is under the quad (a copy of the composite so
-  // far, read at the pixel) blended with the object. Must match BLENDS in clips.js.
+  // far, read at the pixel) blended with the object, then mixed in by the
+  // object's coverage times its opacity. d is the backdrop, s the object (both
+  // straight colour, 0..1). Separable modes are the usual formulas (as in Resolve,
+  // Photoshop and the W3C compositing spec); Hue, Saturation, Color and
+  // Luminosity are the W3C non-separable ones (Rec. 709 luma). The numbers are
+  // the saved indices: BLENDS in clips.js.
   const QUADBLEND = `#version 300 es
 precision highp float;
 in vec2 vUv;
@@ -192,14 +207,54 @@ uniform vec2 uRes;
 uniform float uAlpha;
 uniform float uPremul;
 uniform int uMode;
+float lum(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
+vec3 clipColor(vec3 c) {
+  float l = lum(c), n = min(min(c.r, c.g), c.b), x = max(max(c.r, c.g), c.b);
+  if (n < 0.0) c = l + (c - l) * l / max(l - n, 1e-6);
+  if (x > 1.0) c = l + (c - l) * (1.0 - l) / max(x - l, 1e-6);
+  return c;
+}
+vec3 setLum(vec3 c, float l) { return clipColor(c + (l - lum(c))); }
+float sat(vec3 c) { return max(max(c.r, c.g), c.b) - min(min(c.r, c.g), c.b); }
+vec3 setSat(vec3 c, float s) {
+  float n = min(min(c.r, c.g), c.b), x = max(max(c.r, c.g), c.b);
+  return x > n ? (c - n) * s / (x - n) : vec3(0.0);
+}
+vec3 dodge(vec3 d, vec3 s) { return mix(min(vec3(1.0), d / max(1.0 - s, 1e-6)), vec3(0.0), step(d, vec3(0.0))); }
+vec3 burn(vec3 d, vec3 s) { return mix(1.0 - min(vec3(1.0), (1.0 - d) / max(s, 1e-6)), vec3(1.0), step(1.0, d)); }
+vec3 hardLight(vec3 d, vec3 s) { return mix(2.0 * d * s, 1.0 - 2.0 * (1.0 - d) * (1.0 - s), step(0.5, s)); }
+vec3 softLight(vec3 d, vec3 s) {
+  vec3 g = mix(((16.0 * d - 12.0) * d + 4.0) * d, sqrt(d), step(0.25, d));
+  return mix(d - (1.0 - 2.0 * s) * d * (1.0 - d), d + (2.0 * s - 1.0) * (g - d), step(0.5, s));
+}
+vec3 vivid(vec3 d, vec3 s) { return mix(burn(d, 2.0 * s), dodge(d, 2.0 * s - 1.0), step(0.5, s)); }
 vec3 blend(vec3 d, vec3 s, int m) {
-  if (m == 1) return d + s;                          // add
-  if (m == 2) return 1.0 - (1.0 - d) * (1.0 - s);    // screen
-  if (m == 3) return d * s;                          // multiply
-  if (m == 4) return abs(d - s);                     // difference
-  if (m == 5) return max(d, s);                      // lighten
-  if (m == 6) return min(d, s);                      // darken
-  return s;                                          // normal
+  if (m == 1 || m == 9) return d + s;                     // add, linear dodge (the same sum)
+  if (m == 2) return 1.0 - (1.0 - d) * (1.0 - s);         // screen
+  if (m == 3) return d * s;                               // multiply
+  if (m == 4) return abs(d - s);                          // difference
+  if (m == 5) return max(d, s);                           // lighten
+  if (m == 6) return min(d, s);                           // darken
+  if (m == 7) return lum(s) > lum(d) ? s : d;             // lighter color (whole colour)
+  if (m == 8) return dodge(d, s);                         // color dodge
+  if (m == 10) return lum(s) < lum(d) ? s : d;            // darker color
+  if (m == 11) return burn(d, s);                         // color burn
+  if (m == 12) return d + s - 1.0;                        // linear burn
+  if (m == 13) return hardLight(s, d);                    // overlay (hard light, swapped)
+  if (m == 14) return softLight(d, s);                    // soft light (W3C)
+  if (m == 15) return hardLight(d, s);                    // hard light
+  if (m == 16) return vivid(d, s);                        // vivid light
+  if (m == 17) return d + 2.0 * s - 1.0;                  // linear light
+  if (m == 18) return mix(min(d, 2.0 * s), max(d, 2.0 * s - 1.0), step(0.5, s)); // pin light
+  if (m == 19) return step(1.0, d + s);                   // hard mix
+  if (m == 20) return d + s - 2.0 * d * s;                // exclusion
+  if (m == 21) return d - s;                              // subtract (backdrop minus layer)
+  if (m == 22) return min(vec3(1.0), d / max(s, 1e-6));   // divide (backdrop by layer)
+  if (m == 23) return setLum(setSat(s, sat(d)), lum(d));  // hue
+  if (m == 24) return setLum(setSat(d, sat(s)), lum(d));  // saturation
+  if (m == 25) return setLum(s, lum(d));                  // color
+  if (m == 26) return setLum(d, lum(s));                  // luminosity
+  return s;                                               // normal
 }
 void main() {
   vec4 c = texture(uTex, vUv);
@@ -209,6 +264,76 @@ void main() {
   vec3 s = c.a > 0.0 ? c.rgb / c.a : vec3(0.0);
   outColor = vec4(mix(d, clamp(blend(d, s, uMode), 0.0, 1.0), a), 1.0);
 }`;
+
+  // Matte layers (Resolve's Alpha, Inverted Alpha, Lum, Inverted Lum): the layer
+  // is not drawn; its quad writes a matte instead, which the Foreground layers
+  // above it use as their transparency. uKind: 0 alpha, 1 inverted alpha, 2 lum,
+  // 3 inverted lum. The value is the layer's coverage times its opacity (times its
+  // luma for Lum); inverted is one minus that, and the target is cleared to what
+  // an empty pixel gives (0, or 1 when inverted) before the quad.
+  const MATTE = `#version 300 es
+precision highp float;
+in vec2 vUv;
+out vec4 outColor;
+uniform sampler2D uTex;
+uniform float uAlpha;
+uniform float uPremul;
+uniform int uKind;
+void main() {
+  vec4 c = texture(uTex, vUv);
+  vec3 s = uPremul > 0.5 ? (c.a > 0.0 ? c.rgb / c.a : vec3(0.0)) : c.rgb;
+  float v = c.a * uAlpha;
+  if (uKind >= 2) v *= dot(clamp(s, 0.0, 1.0), vec3(0.2126, 0.7152, 0.0722));
+  if (uKind == 1 || uKind == 3) v = 1.0 - v;
+  outColor = vec4(v);
+}`;
+
+  // Chroma key, on an object's picture after its chain and before the frame pass
+  // (so a frame stays on the clip's rectangle). Colours are compared in the
+  // Rec. 709 CbCr plane, each pixel's chroma taken relative to its brightest
+  // channel (so a shaded green screen matches the key as well as a lit one), the
+  // distance in units of the key's own chroma: 0 is the key colour, 1 as far as
+  // grey. Alpha is 0 up to uSim and ramps to 1 over uSoft. Spill removal takes
+  // the key's direction out of what chroma is left, uSpill of it, keeping luma.
+  const CKEY = `#version 300 es
+precision highp float;
+in vec2 vUv;
+out vec4 outColor;
+uniform sampler2D uSrc;
+uniform vec3 uKey;
+uniform float uSim;
+uniform float uSoft;
+uniform float uSpill;
+vec3 ycc(vec3 c) {
+  float y = dot(c, vec3(0.2126, 0.7152, 0.0722));
+  return vec3(y, (c.b - y) / 1.8556, (c.r - y) / 1.5748);
+}
+void main() {
+  vec4 c = texture(uSrc, vUv);
+  vec3 k = ycc(uKey);
+  vec3 p = ycc(c.rgb);
+  vec2 kn = k.yz / max(max(max(uKey.r, uKey.g), uKey.b), 0.15);
+  float kl = length(kn);
+  if (kl < 1e-4) { outColor = c; return; }
+  vec2 kd = kn / kl;
+  vec2 pn = p.yz / max(max(max(c.r, c.g), c.b), 0.15);
+  float dist = length(pn - kn) / kl;
+  float a = smoothstep(uSim, uSim + max(uSoft, 0.0005), dist);
+  float along = max(dot(p.yz, kd), 0.0);
+  vec2 cc = p.yz - kd * along * uSpill;
+  float r = p.x + 1.5748 * cc.y;
+  float b = p.x + 1.8556 * cc.x;
+  float g = (p.x - 0.2126 * r - 0.0722 * b) / 0.7152;
+  outColor = vec4(clamp(vec3(r, g, b), 0.0, 1.0), c.a * a);
+}`;
+
+  // One texel of a texture at uAt (0..1), for the eyedropper.
+  const SAMPLE = `#version 300 es
+precision highp float;
+out vec4 outColor;
+uniform sampler2D uTex;
+uniform vec2 uAt;
+void main() { outColor = texture(uTex, uAt); }`;
 
   // The frame pass. The output is the object's picture with uPad pixels added on
   // every side. Inside the clip's own rectangle the picture is kept as it is.
@@ -715,6 +840,9 @@ ${body}
     const frameProg = program(gl, FRAME);
     const quadProg = program(gl, QUAD, VERT3D);
     const quadBlend = program(gl, QUADBLEND, VERT3D);
+    const matteProg = program(gl, MATTE, VERT3D);
+    const ckeyProg = program(gl, CKEY);
+    const sampleProg = program(gl, SAMPLE);
     // The other effects' shaders are compiled the first time one is used.
     const progs = {};
     function effectProgram(type) {
@@ -798,7 +926,7 @@ ${body}
           id, video: null, hasFrame: false, scale: [1, 1], srcTex: sourceTexture(), size: null, adj: null,
           scratch: scratch(), out: null, live: false, pic: null,
           fading: false, fadeVideo: null, fadeHasFrame: false, fadeScale: [1, 1], fadeTex: null, prev: null, mixd: null,
-          framed: null, tex: null, premul: false, pad: 0, border: 0, ext: null,
+          framed: null, tex: null, premul: false, pad: 0, border: 0, ext: null, keyed: null, unkeyed: null,
         };
         objs.set(id, o);
       }
@@ -814,6 +942,8 @@ ${body}
       dropTarget(o.adj);
       o.adj = makeTarget(false, gl.CLAMP_TO_EDGE, sz.w, sz.h);
       dropScratch(o.scratch);
+      dropTarget(o.keyed);
+      o.keyed = null;
       if (o.prev) {
         dropTarget(o.prev);
         dropTarget(o.mixd);
@@ -829,7 +959,7 @@ ${body}
       ppFree(o);
       gl.deleteTexture(o.srcTex);
       if (o.fadeTex) gl.deleteTexture(o.fadeTex);
-      for (const t of [o.adj, o.prev, o.mixd, o.framed]) dropTarget(t);
+      for (const t of [o.adj, o.prev, o.mixd, o.framed, o.keyed]) dropTarget(t);
       dropScratch(o.scratch);
       objs.delete(id);
     }
@@ -964,6 +1094,11 @@ ${body}
 
     const mix = makeTarget(false, gl.CLAMP_TO_EDGE);
     let mixCopy = null;
+    // Matte layers (blend modes 28..31) leave their matte here for the Foreground
+    // layers above them (mode 27); matteLive: one has been drawn this composite.
+    let matte = null;
+    let matteLive = false;
+    const BL = { FOREGROUND: 27, MATTE0: 28, MATTE1: 31, CHROMA: 32 };
     const mixScratch = scratch();
     const MIX_SIZE = { w: W, h: H };
 
@@ -1199,6 +1334,40 @@ ${body}
       o.border = B;
     }
 
+    // Chroma key (blend mode Chroma key, k: { col, sim, soft, spill }): the chain's
+    // picture keyed into o.keyed, which then goes on to the frame pass as o.out.
+    // o.unkeyed keeps the picture before it, for the eyedropper.
+    function keyPass(o, k) {
+      if (!o.keyed) o.keyed = makeTarget(false, gl.CLAMP_TO_EDGE, o.size.w, o.size.h);
+      const u = ckeyProg.uniforms;
+      gl.useProgram(ckeyProg.prog);
+      bind(0, o.out);
+      gl.uniform1i(u.uSrc, 0);
+      const c = k.col || [0, 1, 0];
+      gl.uniform3f(u.uKey, c[0], c[1], c[2]);
+      gl.uniform1f(u.uSim, k.sim);
+      gl.uniform1f(u.uSoft, k.soft);
+      gl.uniform1f(u.uSpill, k.spill);
+      pass(o.keyed);
+      o.unkeyed = o.out;
+      o.out = o.keyed.tex;
+    }
+
+    // Read one texel of tex at (x, y) in 0..1: [r, g, b] 0..1.
+    let sampleT = null;
+    function sampleTex(tex, x, y) {
+      if (!sampleT) sampleT = makeTarget(false, gl.CLAMP_TO_EDGE, 1, 1);
+      gl.useProgram(sampleProg.prog);
+      bind(0, tex);
+      gl.uniform1i(sampleProg.uniforms.uTex, 0);
+      gl.uniform2f(sampleProg.uniforms.uAt, x, y);
+      pass(sampleT);
+      const px = new Uint8Array(4);
+      gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      return [px[0] / 255, px[1] / 255, px[2] / 255];
+    }
+
     // The draw order (docs/SCENE.md, "Layers"): the layer stack, bottom first
     // (order: ids; any not in it go on top), then each run of consecutive 3D
     // layers sorted back to front by the depth of its centres through the camera
@@ -1236,19 +1405,47 @@ ${body}
       for (let i = 0; i < out.length; i++) list[i] = out[i];
     }
 
-    // Draw one object's quad into the mix: normal blend straight in, the other
-    // modes through a copy of what is there.
+    // Draw one object's quad into the mix: normal blend straight in (Foreground and
+    // Chroma key too: the key was done before the frame pass), a matte layer into
+    // the matte, the other modes through a copy of what is there.
     function drawQuad(o, s, vp) {
       const ax = o.size.w / o.size.h;
       const sx = s.scale * (ax + (2 * o.pad) / o.size.h);
       const sy = s.scale * (1 + (2 * o.pad) / o.size.h);
       const mvp = S.mul(vp, S.model(s, sx, sy));
       const mode = s.mode | 0;
-      if (mode === 0) {
-        const u = quadProg.uniforms;
-        gl.useProgram(quadProg.prog);
+      if (mode >= BL.MATTE0 && mode <= BL.MATTE1) {
+        // Resolve: a matte layer is not seen; the Foreground layers above it take
+        // its alpha (or luma, or their inverse) as their transparency.
+        const kind = mode - BL.MATTE0;
+        if (!matte) matte = makeTarget(false, gl.CLAMP_TO_EDGE);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, matte.fbo);
+        const inv = kind === 1 || kind === 3 ? 1 : 0;
+        gl.clearColor(inv, inv, inv, inv);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+        gl.clearColor(0, 0, 0, 1);
+        const u = matteProg.uniforms;
+        gl.useProgram(matteProg.prog);
         bind(0, o.tex);
         gl.uniform1i(u.uTex, 0);
+        gl.uniform1f(u.uAlpha, s.alpha);
+        gl.uniform1f(u.uPremul, o.premul ? 1 : 0);
+        gl.uniform1i(u.uKind, kind);
+        gl.uniformMatrix4fv(u.uMVP, false, mvp);
+        pass(matte);
+        matteLive = true;
+        return;
+      }
+      if (mode === 0 || mode === BL.FOREGROUND || mode >= BL.CHROMA) {
+        const u = quadProg.uniforms;
+        const useMatte = mode === BL.FOREGROUND && matteLive;
+        gl.useProgram(quadProg.prog);
+        bind(0, o.tex);
+        bind(1, useMatte ? matte.tex : o.srcTex); // never the mix being drawn into
+        gl.uniform1i(u.uTex, 0);
+        gl.uniform1i(u.uMatte, 1);
+        gl.uniform2f(u.uRes, W, H);
+        gl.uniform1f(u.uUseMatte, useMatte ? 1 : 0);
         gl.uniform1f(u.uAlpha, s.alpha);
         gl.uniform1f(u.uPremul, o.premul ? 1 : 0);
         gl.uniformMatrix4fv(u.uMVP, false, mvp);
@@ -1493,15 +1690,33 @@ ${body}
           gl.uniform1f(u.uTime, t);
           gl.uniform1f(u.uAspect, W / H);
           pass(mix);
+          matteLive = false;
           for (const { o, s, t, c } of list) {
+            o.unkeyed = null;
+            if (s.key && (s.mode | 0) === BL.CHROMA) keyPass(o, s.key);
             framePass(o, s.frame || {}, s.id + ':frame', o.size.h / H);
             const ax = o.size.w / o.size.h;
             o.ext = { hw: ax + (2 * o.border) / o.size.h, hh: 1 + (2 * o.border) / o.size.h, aspect: ax };
-            if (s.alpha > 0.001 && s.scale > 0) drawQuad(o, t, c.viewProj);
+            const isMatte = (s.mode | 0) >= BL.MATTE0 && (s.mode | 0) <= BL.MATTE1;
+            if ((s.alpha > 0.001 || isMatte) && s.scale > 0) drawQuad(o, t, c.viewProj);
           }
           shown = runChain(mixChain, mix.tex, mixScratch, t, hold, (ran.mix = []), beat, MIX_SIZE);
         }
       },
+
+      // The eyedropper: the colour of object id's own picture (before its chroma
+      // key) at (u, v), -1..1 across its quad with the frame (scene.js's pick()),
+      // or null off the clip. [r, g, b] 0..1.
+      sampleObject(id, u, v) {
+        const o = objs.get(id);
+        if (!o || !o.ext || !o.out) return null;
+        const x = (u * o.ext.hw / o.ext.aspect + 1) / 2;
+        const y = (v * o.ext.hh + 1) / 2;
+        if (x < 0 || x > 1 || y < 0 || y > 1) return null;
+        return sampleTex(o.unkeyed || o.out, x, y);
+      },
+      // The eyedropper on the picture: its colour at (nx, ny), -1..1 (up positive).
+      samplePicture(nx, ny) { return sampleTex(shown, (nx + 1) / 2, (ny + 1) / 2); },
 
       // For tests: the keys of the effects a chain ran in the last frame, in order.
       ran(target) { return (ran[target] || []).slice(); },

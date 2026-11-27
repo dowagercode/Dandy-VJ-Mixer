@@ -65,8 +65,35 @@
   const PUSH_SCENE_CC = 43;
   const PUSH_ROWS = 8;
   const isPush = (device) => !!device && /push/i.test(device);
-  // Order must match the blend() function in fx.js.
-  const BLENDS = ['Normal', 'Add', 'Screen', 'Multiply', 'Difference', 'Lighten', 'Darken'];
+  // Blend modes, after DaVinci Resolve's composite modes. The index is what is
+  // saved (opt 'o<k>.blend') and what fx.js's blend() switches on, so 0..6 keep
+  // their old meaning and new modes are only ever appended. The menus show them
+  // grouped as Resolve does (BLEND_GROUPS). Matte modes and Chroma key: fx.js.
+  const BLENDS = ['Normal', 'Add', 'Screen', 'Multiply', 'Difference', 'Lighten', 'Darken',
+    'Lighter Color', 'Color Dodge', 'Linear Dodge', 'Darker Color', 'Color Burn', 'Linear Burn',
+    'Overlay', 'Soft Light', 'Hard Light', 'Vivid Light', 'Linear Light', 'Pin Light', 'Hard Mix',
+    'Exclusion', 'Subtract', 'Divide', 'Hue', 'Saturation', 'Color', 'Luminosity',
+    'Foreground', 'Alpha', 'Inverted Alpha', 'Lum', 'Inverted Lum', 'Chroma key'];
+  const B = (n) => BLENDS.indexOf(n);
+  const BLEND_GROUPS = [
+    { label: null, ids: ['Normal'] },
+    { label: 'Lighten', ids: ['Add', 'Lighten', 'Lighter Color', 'Screen', 'Color Dodge', 'Linear Dodge'] },
+    { label: 'Darken', ids: ['Darken', 'Darker Color', 'Multiply', 'Color Burn', 'Linear Burn'] },
+    { label: 'Contrast', ids: ['Overlay', 'Soft Light', 'Hard Light', 'Vivid Light', 'Linear Light', 'Pin Light', 'Hard Mix'] },
+    { label: 'Difference', ids: ['Difference', 'Exclusion', 'Subtract', 'Divide'] },
+    { label: 'Colour', ids: ['Hue', 'Saturation', 'Color', 'Luminosity'] },
+    { label: 'Matte', ids: ['Foreground', 'Alpha', 'Inverted Alpha', 'Lum', 'Inverted Lum'] },
+    { label: 'Key', ids: ['Chroma key'] },
+  ].map((g) => ({ label: g.label, ids: g.ids.map(B) }));
+  const CHROMA = B('Chroma key');
+  // Fill a <select> with the blend modes, grouped (the Layers list and the Object tab).
+  function fillBlends(sel) {
+    for (const g of BLEND_GROUPS) {
+      const box = g.label ? document.createElement('optgroup') : sel;
+      if (g.label) { box.label = g.label; sel.append(box); }
+      for (const k of g.ids) box.append(new Option(BLENDS[k], k));
+    }
+  }
   const MODES = [
     { id: 'loop', label: 'Loop', title: 'Press shows the object and loops the region; press again hides it' },
     { id: 'pingpong', label: 'Ping-pong', title: 'Press shows the object and plays the region forward, then backward, then forward…; press again hides it. Follow actions count one there-and-back as one loop' },
@@ -90,7 +117,13 @@
   const MIN_LOOP = 0.1; // seconds
   const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
   // The preview draws with a 2D canvas: the nearest canvas mode to each blend (same order as BLENDS).
-  const OPS = ['source-over', 'lighter', 'screen', 'multiply', 'difference', 'lighten', 'darken'];
+  // A matte layer (Alpha .. Inverted Lum) draws nothing there (null); Foreground and
+  // Chroma key draw as normal; modes the canvas lacks take the nearest it has.
+  const OPS = ['source-over', 'lighter', 'screen', 'multiply', 'difference', 'lighten', 'darken',
+    'lighten', 'color-dodge', 'lighter', 'darken', 'color-burn', 'multiply',
+    'overlay', 'soft-light', 'hard-light', 'hard-light', 'hard-light', 'hard-light', 'hard-light',
+    'exclusion', 'difference', 'color-dodge', 'hue', 'saturation', 'color', 'luminosity',
+    'source-over', null, null, null, null, 'source-over'];
   const PW = 320;
   const PH = 180;
 
@@ -239,6 +272,9 @@
   const XFORM = ['x', 'y', 'z', 'rx', 'ry', 'rz', 'scale', 'opacity'];
   const LOOK = ['fade', 'bright', 'contrast', 'sat', 'hue', 'speed'];
   const FRAME = ['frame.on', 'frame.style', 'frame.width', 'frame.px', 'frame.hue', 'frame.light', 'frame.shadow'];
+  // The chroma key's sliders (used while the blend is Chroma key): the key colour
+  // as hue and saturation, Similarity, Softness and Spill removal.
+  const KEY = ['key.hue', 'key.sat', 'key.sim', 'key.soft', 'key.spill'];
 
   // The colour key (colours.js) of a pad slot: the four colours, cycled by column.
   function slotKey(i) { return String(((i % COLS) + COLS) % COLS); }
@@ -297,6 +333,11 @@
     def({ id: 'frame.hue', label: 'Colour', min: 0, max: 1, def: Math.round(keyHue(key) * 1000) / 1000, fmt: (v) => Math.round(v * 360) + '°' });
     def({ id: 'frame.light', label: 'Lightness', min: 0, max: 1, def: 0.62, fmt: pct });
     def({ id: 'frame.shadow', label: 'Shadow', min: 0, max: 1, def: 0, fmt: pct });
+    def({ id: 'key.hue', label: 'Key hue', min: 0, max: 1, def: 1 / 3, fmt: (v) => Math.round(v * 360) + '°' });
+    def({ id: 'key.sat', label: 'Key saturation', min: 0, max: 1, def: 1, fmt: pct });
+    def({ id: 'key.sim', label: 'Similarity', min: 0, max: 1, def: 0.4, fmt: pct });
+    def({ id: 'key.soft', label: 'Softness', min: 0, max: 1, def: 0.1, fmt: pct });
+    def({ id: 'key.spill', label: 'Spill removal', min: 0, max: 1, def: 0.5, fmt: pct });
     P.button(id + '.show', () => { const o = objects.get(id); if (o) toggleObj(o); });
     P.button(id + '.reset', () => resetTransform(id));
     const o = {
@@ -319,7 +360,7 @@
     if (!o) return;
     if (o.clip) o.video.pause();
     if (o.fadeVideo) o.fadeVideo.pause();
-    for (const k of XFORM.concat(LOOK, FRAME)) P.undefine(id + '.' + k);
+    for (const k of XFORM.concat(LOOK, FRAME, KEY)) P.undefine(id + '.' + k);
     P.unbutton(id + '.show');
     P.unbutton(id + '.reset');
     P.dropOpt(id + '.blend');
@@ -1029,7 +1070,9 @@
     if (run) {
       for (const l of layers) {
         g.globalAlpha = P.clamp(P.values[l.id + '.opacity'] ?? 1, 0, 1);
-        g.globalCompositeOperation = OPS[P.opt(l.id + '.blend', 0)] || 'source-over';
+        const op = OPS[P.opt(l.id + '.blend', 0)];
+        if (op === null) continue;
+        g.globalCompositeOperation = op || 'source-over';
         cover(g, l.v, l.v.videoWidth, l.v.videoHeight);
       }
       g.globalAlpha = 1;
@@ -1889,6 +1932,19 @@
   }
 
   // HSL to rgb 0..1, for the frame colour.
+  // A key colour from hue and saturation (0..1), at full value.
+  function hsv(h, s) {
+    const f = (n) => { const k = (n + h * 6) % 6; return 1 - s * Math.max(0, Math.min(k, 4 - k, 1)); };
+    return [f(5), f(3), f(1)];
+  }
+  // Hue and saturation (0..1) of an RGB colour (0..1), for the eyedropper.
+  function hueSat(r, g, b) {
+    const mx = Math.max(r, g, b), mn = Math.min(r, g, b), d = mx - mn;
+    if (mx <= 0 || d <= 0) return [0, 0];
+    let h = mx === r ? (g - b) / d + (g < b ? 6 : 0) : mx === g ? (b - r) / d + 2 : (r - g) / d + 4;
+    return [h / 6, d / mx];
+  }
+
   function hsl(h, l) {
     const s = 0.78;
     const k = (n) => (n + h * 12) % 12;
@@ -1978,6 +2034,12 @@
 
   MV.clips = {
     blends: BLENDS,
+    blendGroups: BLEND_GROUPS,
+    fillBlends,
+    chromaKey: CHROMA,
+    keyIds: KEY,
+    hsv,
+    hueSat,
     frameStyles: FRAME_STYLES,
     cap: CAP,
     pool,
@@ -2120,6 +2182,14 @@
         f.px = v[id + '.frame.px'];
         f.shadow = v[id + '.frame.shadow'];
         f.col = hsl(v[id + '.frame.hue'], v[id + '.frame.light']);
+        // The chroma key, while the blend is Chroma key (fx.js keys before the frame pass).
+        if (s.mode === CHROMA) {
+          const k = s.key || (s.key = {});
+          k.col = hsv(v[id + '.key.hue'], v[id + '.key.sat']);
+          k.sim = v[id + '.key.sim'];
+          k.soft = v[id + '.key.soft'];
+          k.spill = v[id + '.key.spill'];
+        } else s.key = null;
         out.push(s);
       }
       return out;

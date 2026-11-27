@@ -716,6 +716,8 @@
     paint,
     // For tests and other panes.
     pick: (nx, ny) => { const h = pick(nx, ny); return h ? h.id : null; },
+    // The object under (nx, ny) and where on its quad: { id, u, v } (-1..1), or null.
+    hit: (nx, ny) => { const h = pick(nx, ny); return h ? { id: h.id, u: h.u, v: h.v } : null; },
     screenOf,
     corners,
     // For tests: where world point (x, z) is on an object's map, in client px (null before it is drawn).

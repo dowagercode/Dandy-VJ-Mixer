@@ -682,6 +682,95 @@
     wireDrop(t);
   }
 
+  // The chroma key's controls, under Blend while the blend is Chroma key: the key
+  // colour (a hue / saturation field: hue across, saturation up; its swatch; the
+  // eyedropper: the next click on the picture takes the colour there, from the
+  // object's own picture before the key when the click is on this object), then
+  // the sliders (all learnable and automatable).
+  function keyBlock(t, id) {
+    const box = (t.keyEl = el('div', 'okey'));
+    box.hidden = true;
+    const crow = el('div', 'prow keycol');
+    crow.append(el('label', '', 'Key colour'));
+    const field = (t.keyField = el('canvas', 'keyfield'));
+    field.width = 180;
+    field.height = 36;
+    field.title = 'The key colour: hue across, saturation up. Drag to choose.';
+    const setFrom = (e) => {
+      const r = field.getBoundingClientRect();
+      P.set(id + '.key.hue', P.clamp((e.clientX - r.left) / r.width, 0, 1));
+      P.set(id + '.key.sat', P.clamp(1 - (e.clientY - r.top) / r.height, 0, 1));
+    };
+    field.addEventListener('pointerdown', (e) => {
+      if (mapping) return;
+      try { field.setPointerCapture(e.pointerId); } catch (err) { /* synthetic event */ }
+      setFrom(e);
+      const mv = (ev) => setFrom(ev);
+      const up = () => { field.removeEventListener('pointermove', mv); field.removeEventListener('pointerup', up); };
+      field.addEventListener('pointermove', mv);
+      field.addEventListener('pointerup', up);
+    });
+    const sw = (t.keySwatch = el('i', 'keyswatch'));
+    const pick = (t.keyPick = el('button', 'btn sm keypick', 'Pick'));
+    pick.title = 'Eyedropper: click the picture to take the key colour from it (on this object, from its picture before the key). Esc cancels.';
+    pick.addEventListener('click', () => armPick(pickArmed === id ? null : id));
+    crow.append(field, sw, pick);
+    box.append(crow);
+    for (const k of MV.clips.keyIds) box.append(P.row(id + '.' + k));
+    return box;
+  }
+
+  // Paint the key field and its marker (only when the key colour changed).
+  function paintKey(t) {
+    const h = P.values[t.key + '.key.hue'], sa = P.values[t.key + '.key.sat'];
+    const sig = h + ',' + sa;
+    if (t.keySig === sig) return;
+    t.keySig = sig;
+    const c = t.keyField, g = c.getContext('2d');
+    if (!t.keyBg) {
+      const img = g.createImageData(c.width, c.height);
+      for (let y = 0; y < c.height; y++) for (let x = 0; x < c.width; x++) {
+        const rgb = MV.clips.hsv(x / (c.width - 1), 1 - y / (c.height - 1));
+        const i = (y * c.width + x) * 4;
+        img.data[i] = rgb[0] * 255; img.data[i + 1] = rgb[1] * 255; img.data[i + 2] = rgb[2] * 255; img.data[i + 3] = 255;
+      }
+      t.keyBg = img;
+    }
+    g.putImageData(t.keyBg, 0, 0);
+    const x = h * (c.width - 1), y = (1 - sa) * (c.height - 1);
+    g.strokeStyle = '#000';
+    g.lineWidth = 3;
+    g.strokeRect(x - 3, y - 3, 6, 6);
+    g.strokeStyle = '#fff';
+    g.lineWidth = 1;
+    g.strokeRect(x - 3, y - 3, 6, 6);
+    const rgb = MV.clips.hsv(h, sa).map((v) => Math.round(v * 255));
+    t.keySwatch.style.background = 'rgb(' + rgb.join(',') + ')';
+  }
+
+  // The eyedropper: armed for one object; the next click on the picture samples.
+  let pickArmed = null;
+  function armPick(id) {
+    pickArmed = id;
+    for (const t of TARGETS) if (t.keyPick) t.keyPick.classList.toggle('on', t.key === id);
+    $('stage').classList.toggle('picking', !!id);
+  }
+  function pickAt(e) {
+    if (!pickArmed || e.button) return;
+    const id = pickArmed;
+    const r = $('out').getBoundingClientRect();
+    const nx = ((e.clientX - r.left) / r.width) * 2 - 1, ny = 1 - ((e.clientY - r.top) / r.height) * 2;
+    if (Math.abs(nx) > 1 || Math.abs(ny) > 1) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const hit = MV.scene.hit(nx, ny);
+    const rgb = (hit && hit.id === id && fx.sampleObject(id, hit.u, hit.v)) || fx.samplePicture(nx, ny);
+    const [h, sa] = MV.clips.hueSat(rgb[0], rgb[1], rgb[2]);
+    P.set(id + '.key.hue', h);
+    P.set(id + '.key.sat', sa);
+    armPick(null);
+  }
+
   // An object's cards: Transform (with the top-down map), Frame, Look, then its
   // effect chain. The pad card goes on top while its pad is selected.
   function addObjectTarget(id) {
@@ -699,11 +788,11 @@
     blend.id = 'blend-' + id;
     bl.htmlFor = blend.id;
     blend.title = 'How this object is laid over what is under it';
-    MV.clips.blends.forEach((name, k) => blend.add(new Option(name, k)));
+    MV.clips.fillBlends(blend);
     blend.value = P.opt(id + '.blend', 0);
     blend.addEventListener('change', () => P.setOpt(id + '.blend', parseInt(blend.value, 10)));
     brow.append(bl, blend);
-    top.append(brow, P.row(id + '.opacity'));
+    top.append(brow, P.row(id + '.opacity'), keyBlock(t, id));
     t.group.append(top);
 
     const XF = XFORM.filter((k) => k !== 'opacity');
@@ -912,6 +1001,10 @@
         if (t.showEl.textContent !== (shown ? 'Hide' : 'Show')) t.showEl.textContent = shown ? 'Hide' : 'Show';
         const b = String(P.opt(t.key + '.blend', 0));
         if (t.blendEl.value !== b) t.blendEl.value = b;
+        const keyed = b === String(MV.clips.chromaKey);
+        if (t.keyEl.hidden === keyed) t.keyEl.hidden = !keyed;
+        if (keyed) paintKey(t);
+        else if (pickArmed === t.key) armPick(null);
         const on3 = MV.layers.is3d(t.key);
         t.d3El.classList.toggle('on', on3);
         t.xfCard.classList.toggle('flat', !on3);
@@ -1498,6 +1591,8 @@
     MV.clips.init({ fx, pads: $('pads'), preview: $('preview'), note: $('clipsNote'), running });
     MV.clips.onGrid = () => midiHost.onMaps(); // new rows' learn dots
     MV.scene.init({ fx, stage: $('stage'), canvas: $('out'), fullscreen });
+    $('stage').addEventListener('pointerdown', pickAt, true); // the key's eyedropper, before scene.js
+    window.addEventListener('keydown', (e) => { if (e.key === 'Escape' && pickArmed) armPick(null); });
     MV.layers.init({ box: $('layers'), onBuilt: () => midiHost.onMaps() });
     // A pad (or a click on an object in the picture) opens the Object tab with the
     // pad's card on top; a click on empty space goes back to the Mix.

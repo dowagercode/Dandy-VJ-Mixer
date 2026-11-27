@@ -961,7 +961,7 @@ body.mode-perform.sized-arr #arrange { height: var(--arr-h); }
 .llist { display: flex; flex-direction: column; gap: 2px; }
 .lrow {
   display: grid;
-  grid-template-columns: 10px 8px minmax(60px, 1fr) auto 92px minmax(50px, 110px) auto auto auto auto;
+  grid-template-columns: 10px 8px minmax(60px, 1fr) auto 112px minmax(50px, 110px) auto auto auto auto;
   align-items: center;
   gap: 6px;
   height: 24px;
@@ -987,10 +987,12 @@ body.mode-perform.sized-arr #arrange { height: var(--arr-h); }
 .lrow .leye.on { background: var(--field); border-color: var(--line); color: var(--c, var(--text)); }
 .lrow .l3d.on { background: var(--c, var(--accent2)); border-color: var(--c, var(--accent2)); color: #000; }
 .lrow .lmv { color: var(--dim); }
+.lrow .lbwrap { display: flex; gap: 2px; min-width: 0; }
+.lrow .lbwrap .lkey { flex: none; }
 .lrow select { padding: 0 2px; font-size: var(--fs-s); width: 100%; min-width: 0; }
 .lrow .lop { width: 100%; min-width: 0; margin: 0; height: 14px; }
 .lrow .learn { min-width: 10px; height: 10px; }
-body:not(.mapping) .lrow { grid-template-columns: 10px 8px minmax(60px, 1fr) auto 92px minmax(50px, 110px) auto auto auto; }
+body:not(.mapping) .lrow { grid-template-columns: 10px 8px minmax(60px, 1fr) auto 112px minmax(50px, 110px) auto auto auto; }
 @container (max-width: 460px) {
   .lrow { grid-template-columns: 10px 8px minmax(40px, 1fr) auto 70px 50px auto auto auto auto; gap: 4px; }
   body:not(.mapping) .lrow { grid-template-columns: 10px 8px minmax(40px, 1fr) auto 70px 50px auto auto auto; }
@@ -1001,6 +1003,12 @@ body:not(.mapping) .lrow { grid-template-columns: 10px 8px minmax(60px, 1fr) aut
 .otop .prow { margin-bottom: var(--s1); }
 .otop .prow select { flex: 1; min-width: 0; }
 .otop .row { margin-bottom: 0; }
+.okey { margin-top: var(--s1); padding: var(--s1) 0 0; border-top: 1px dashed var(--hair); }
+.okey .keycol { flex-wrap: wrap; }
+.okey .keyfield { width: 140px; height: 28px; cursor: crosshair; border: 1px solid var(--line); image-rendering: auto; touch-action: none; }
+.okey .keyswatch { width: 18px; height: 18px; border: 1px solid var(--line); border-radius: 2px; }
+.okey .keypick.on { background: var(--accent); border-color: var(--accent); color: #000; }
+#stage.picking, #stage.picking * { cursor: crosshair !important; }
 .d3row { display: flex; align-items: center; gap: var(--s2); margin: var(--s1) 0; }
 .d3row .btn.on { border-color: var(--c, var(--accent2)); background: var(--c, var(--accent2)); color: #000; }
 .d3row .hint { margin: 0; font-size: var(--fs-s); }
