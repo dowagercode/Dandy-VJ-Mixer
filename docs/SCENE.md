@@ -29,7 +29,7 @@ Agreed with Dandy 2026-11-26. Replaces the four fixed channels.
   - `frame.hue` / `frame.light` (colour)
   - `frame.shadow` (dithered drop shadow amount)
 - **Effect chain:** each object has its own chain, effects target key `o<k>` (generalise effects.js's `c\d` target regex to `c\d|o\d+`). New objects start with an empty chain, unlike the old channels' Feedback + Dither, so a fresh clip looks clean. "+ Add effect" works as now.
-- **Defaults:** the clip's aspect is kept. A new object appears at the centre, z = 0, scale 1, filling the frame height exactly with the default camera, so one clip alone looks like it does today. Each new object shown gets a small z offset (−0.02·n) so new ones land in front and nothing z-fights.
+- **Defaults:** the clip's aspect is kept. A new object appears at the centre, z = 0, scale 1, filling the frame height exactly with the default camera, so one clip alone looks like it does today. Each new object shown gets a small z offset (−0.02·n) so new ones land in front and nothing z-fights. *(Superseded 2026-11-27 by Layers below: every object starts at z = 0 and the layer order decides.)*
 - **Saving:** pads already save region, mode, after, loops and note. The object's sliders live in params (saved). Clearing a pad forgets its object's params, chain and lanes (with undo for lanes).
 
 ## Rendering (fx.js)
@@ -114,6 +114,21 @@ On the picture (Perform and Arrange modes):
 - **While recording:** a red blinking light with the elapsed time. The selection outline and handles are never in the canvas (they're DOM/SVG overlays or a separate canvas), so recordings are clean.
 - **Output:** files named `<song or "mixer">_live_<yyyy-mm-dd_hh-mm>.mp4`.
 
+## Layers: 2D and 3D (2026-11-27)
+
+Asked for: "use the 3D layout in a 2D restricted mode, working the same as before in terms of layers, then able to break out into 3D", and blend modes no longer buried. Built as After Effects' per-layer 3D switch (`src/layers.js`).
+
+- **Stack order:** opt `scene.order`, every object id, bottom first. A newly shown object goes on top; restacking is a person's action: the Layers list (▲ ▼, drag ⠿) or the palette / MIDI buttons `layer.front`, `layer.forward`, `layer.backward`, `layer.back` for the selected object. Not recorded in the arrangement.
+- **3D switch:** opt `o<k>.3d` (0/1), also a button of the same id (learnable, lit when on) and an arrangement toggle lane ("Object 3 3D"), so a layer can break out into 3D at a point in the song. `layer.3d`, `layer.all2d`, `layer.all3d` act on the selected / every object.
+- **2D layer:** drawn with X, Y, Scale, Rotate Z and Opacity only, through the *default* camera at z = 0 facing it, whatever the camera does. So it is pixel-identical to a 3D layer at z = 0, rx = ry = 0 under the default camera, and flipping 3D on with the camera untouched does not move it. Its Z, Rotate X and Rotate Y are kept, unused (greyed in the Transform card: "turn on 3D to use").
+- **Composite (fx.js `stack()`):** the stack back to front; each run of consecutive 3D layers is one group, sorted by centre depth through the camera (ties keep the stack order) and drawn at the group's place. Blends, frames and shadows work the same for both (a 2D layer's frame cells use the default camera's depth).
+- **Picking (scene.js):** from the top of the stack down. A 2D layer hit wins at once; a 3D group's hits are compared by ray distance, nearest wins; nothing in a group, go on down.
+- **Moving a 2D layer:** drag moves X / Y (Shift-drag too, there is no depth), Alt-drag turns it about its centre (Rotate Z, ⌘ snaps 15°), corner handles scale, **Shift-wheel scales** (the plain wheel does nothing to it, so scrolling over the picture never moves a flat layer in depth), arrow keys nudge X / Y and Shift+arrows nudge ten times as far (never Z). Outline and handles are the flat quad.
+- **Map:** shows 3D layers only; 2D ones are listed under it as "Flat (2D, not on the map): 1, 3". The Camera card says the camera moves 3D layers only; Front / Top / Side frame the 3D layers only.
+- **Object tab:** Blend and Opacity sit above the cards, always open. Transform starts with the 3D switch. Look keeps Fade, colour and speed.
+- **Layers list** (Clips pane, under the grid): the objects showing plus the selected one if hidden (dimmed, so its eye brings it back), front on top: colour chip, pad · clip, eye (= the slot toggle), blend, opacity (the same `o<k>.opacity`, learnable in map mode), 3D, ▲ ▼, grip. A row click selects its object. Head: All 2D, All 3D.
+- **Defaults and migration:** new objects are 2D at z = 0. A saved object without the switch becomes 3D if its Z, Rotate X or Rotate Y differ from the defaults (a Z the old default gave, 0.02·n up to 0.5, counts as default and goes back to 0), else 2D. A save without `scene.order` starts from depth through the current camera, nearest on top.
+
 ## Order of work
 
 1. Record output (small, independent).
@@ -135,7 +150,7 @@ On the picture (Perform and Arrange modes):
 
 - Object buffers are as high as the picture (720 px), long side capped at 1280, instead of "about 960": then one 16:9 object filling the picture is drawn pixel for pixel, exactly as a clip was. A buffer only exists while needed (one per object, plus scratch buffers once it has effects, plus the frame buffer while a frame or shadow is on).
 - New objects land *in front*: object n gets z = +0.02·n (capped at 0.5) when created, not −0.02·n; with the camera on +Z, a larger z is nearer. Double-click / Reset puts z back to that value.
-- The frame's Pixel size counts *picture* pixels, as the Dither's does: the frame pass turns it into the object's own pixels for where the object stands (depth and scale), so frame pixels are the same size on screen as the mix Dither's and look native at any distance (a turned object's far side gets slightly smaller cells). Default frame: off; style Bevel, width 3, pixel size = the mix Dither's, colour = the slot's colour.
+- The frame is part of the object (changed 2026-11-27, "frames should keep their size and shape when translating in 3 space"): its Width, Pixel size and shadow offset are in the object's own pixels, so a frame shrinks with distance and scale and foreshortens when turned exactly as the clip inside it, keeping its proportions. Pixel size is set so that at scale 1, z = 0 and the default camera (and so on any 2D layer at scale 1) frame pixels are the same size on screen as the mix Dither's, as before. The framed texture is sampled nearest, so cells stay crisp (no mipmaps; far away they can alias). Default frame: off; style Bevel, width 3, pixel size = the mix Dither's, colour = the slot's colour.
 - Colours: an object takes its pad slot's colour (the four colours cycled by grid column), so it changes colour if Sort A–Z moves it to another column.
 - A first clip dropped shows by itself only while nothing else is showing (so a first drop shows something, but a batch does not fill the picture).
 - One-shot: a press while it plays starts it over; a press while it holds its last frame (End: hold) hides it. End: hide is the default.
