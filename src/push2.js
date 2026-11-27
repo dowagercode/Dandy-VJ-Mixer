@@ -26,6 +26,10 @@
 //   buttons   upper row (CC 102 to 109): 1 Go, 2 Next, 5 / 6 previous / next
 //             effect card, 7 / 8 previous / next page of its sliders. Lower row (CC
 //             20 to 24): the inspector's tabs for clips 1 to 4, then Mix.
+//   macros    lower button 3 (CC 22) switches to the Macro page: the eight encoders
+//             work the macro deck's page shown (src/mod.js), all eight columns
+//             show the macros' names and values, upper 7 / 8 turn to the other
+//             page of eight. A tab button (or CC 22 again) goes back.
 //
 // The encoders and buttons are defaults, as Push's pads are: a CC or note learned to
 // anything else does that instead (midi.js looks at learned mappings first).
@@ -163,7 +167,8 @@
     // The Object tab, in the selected object's colour.
     { chip: 'O', label: 'OBJECT', get key() { const id = MV.clips && MV.clips.selectedObject; return id ? CL.keyOf(id) : 'mix'; }, id: 'push.tab.obj' },
     { chip: 'C', label: 'CAMERA', key: 'mix', id: 'push.tab.cam' },
-    null, null,
+    { chip: 'K', label: 'MACROS', key: 'mix', id: 'push.macros' },
+    null,
     { chip: 'M', label: 'MIX', key: 'mix', id: 'push.tab.mix' },
     null, null, null,
   ];
@@ -174,7 +179,7 @@
     49: 'push.shift',
     102: 'scene.go', 103: 'scene.next',
     106: 'push.fxPrev', 107: 'push.fxNext', 108: 'push.pagePrev', 109: 'push.pageNext',
-    20: 'push.tab.obj', 21: 'push.tab.cam', 24: 'push.tab.mix',
+    20: 'push.tab.obj', 21: 'push.tab.cam', 22: 'push.macros', 24: 'push.tab.mix',
   };
   for (let k = 1; k <= 8; k++) CCS[70 + k] = 'push.enc.' + k;
 
@@ -194,6 +199,7 @@
   let running = false;
   let retry = null;        // { timer, until, dev }
   let shift = false;
+  let macroMode = false;   // the encoders work the macro deck (see the top of this file)
   const touched = new Set(); // encoders being touched (0 to 7)
   const acc = {};          // encoder -> ticks not yet a step (the stepped encoders)
   const pages = new Map(); // effect instance key -> page shown
@@ -304,6 +310,8 @@
       msg: msg && performance.now() < msg.until ? msg.text : '',
       status: MV.midi.diag ? MV.midi.diag().text : '',
       picture: !!dev && !!P.opt(PICTURE, false),
+      macros: macroMode && MV.mod ? MV.mod.macroPage().map((x) => ({ label: x.name, value: x.value, bar: Math.round(x.bar * 1000) / 1000, used: x.used })) : null,
+      macroPage: macroMode && MV.mod ? MV.mod.page + 1 + '/2' : '',
     };
     for (let k = 0; k < 4; k++) {
       const id = cur && cur.ids[k];
@@ -318,6 +326,7 @@
   }
 
   function touchText(k, m) {
+    if (m.macros) { const x = m.macros[k]; return x ? x.label + ' ' + x.value : ''; }
     if (k < 4) {
       const c = m.cols[k];
       return k === 0 ? 'Scene ' + c[1] + ' · ' + c[2] : k === 1 ? 'Pad ' + c[1] + ' · ' + c[2] : k === 2 ? c[1] + ' BPM · ' + c[2] : c[1];
@@ -386,10 +395,30 @@
     if (right) px(right, x1 - rw, Y.title - 1, 2, TEXT);
   }
 
+  // The Macro page: a title bar over all eight columns, a macro a column.
+  function drawMacros(m) {
+    titleBar(0, W, 'mix', 'K', 'MACROS ' + (m.macroPage === '2/2' ? '9-16' : '1-8'), m.macroPage, true);
+    m.macros.forEach((x, k) => {
+      const cx = k * COL + 8, w = COL - 16;
+      knobName(x.label, cx);
+      big(x.value, cx, x.used ? TEXT : DIM);
+      const n = 16, lit = Math.round(x.bar * n);
+      segments(cx, Y.bar, w, n, (i) => (i < lit ? '#c9a6ff' : null));
+    });
+  }
+
   function draw(m) {
     g.imageSmoothingEnabled = false;
     g.fillStyle = BG;
     g.fillRect(0, 0, W, H);
+    if (m.macros) {
+      g.fillStyle = FAINT;
+      for (let k = 1; k < 8; k++) g.fillRect(k * COL, Y.title + Y.titleH + 2, 1, Y.low - Y.title - Y.titleH - 4);
+      for (let k = 0; k < 8; k++) { band(k, Y.band, UPPER[k], m.upper[k]); band(k, Y.low, LOWER[k], m.lower[k]); }
+      drawMacros(m);
+      drawToast(m);
+      return;
+    }
     const from = m.picture ? 2 : 0;
     // Faint lines between the eight encoders' columns, over the knob part.
     g.fillStyle = FAINT;
@@ -446,6 +475,10 @@
       const lit = Math.round(s.bar * n);
       segments(x, Y.bar, w, n, (i) => (i < lit ? CL.css(m.tabKey) : null));
     }
+    drawToast(m);
+  }
+
+  function drawToast(m) {
     if (m.msg) {
       g.fillStyle = '#1d1b24';
       g.fillRect(0, Y.toast, W, Y.toastH);
@@ -720,13 +753,28 @@
     const cur = current();
     const id = cur && cur.ids[k];
     if (!id || !P.specs[id]) return;
-    P.set(id, P.denorm(id, P.norm(id, P.values[id]) + d * (shift ? FINE : STEP)));
+    P.set(id, P.denorm(id, P.norm(id, P.base[id]) + d * (shift ? FINE : STEP)));
     MV.midi.touched(id);
     show((cur.inst ? cur.inst.name + ' ' : '') + P.specs[id].label + ' ' + P.specs[id].fmt(P.values[id]));
   }
 
+  // A macro moved by encoder k, as a hand on it would (recorded, picked up again).
+  function moveMacro(k, d) {
+    const x = MV.mod.macroPage()[k];
+    if (!x) return;
+    P.set(x.id, P.denorm(x.id, P.norm(x.id, P.base[x.id]) + d * (shift ? FINE : STEP)));
+    MV.midi.touched(x.id);
+    show(x.name + ' ' + P.specs[x.id].fmt(P.values[x.id]));
+  }
+
+  function setMacroMode(on) {
+    macroMode = !!on && !!MV.mod;
+    if (macroMode) show('Macros ' + (MV.mod.page ? '9-16' : '1-8'));
+  }
+
   function turn(k, d) {
-    if (k === 0) { const n = clicks(0, d); if (n) moveCue(n); }
+    if (macroMode) moveMacro(k, d);
+    else if (k === 0) { const n = clicks(0, d); if (n) moveCue(n); }
     else if (k === 1) { const n = clicks(1, d); if (n) movePad(n); }
     else if (k === 2) moveTempo(d);
     else if (k === 3) { const n = clicks(3, d); if (n) moveQuant(n); }
@@ -744,6 +792,7 @@
   }
 
   function turnPage(d) {
+    if (macroMode) { MV.mod.setPage(P.clamp(MV.mod.page + d, 0, 1)); show('Macros ' + (MV.mod.page ? '9-16' : '1-8')); return; }
     const cur = current();
     if (!cur || !cur.inst) return;
     const p = P.clamp(cur.page + d, 0, cur.count - 1);
@@ -753,6 +802,7 @@
 
   // Can this button do anything now (for its light)?
   function can(id) {
+    if (macroMode) return (id === 'push.pagePrev' && MV.mod.page > 0) || (id === 'push.pageNext' && MV.mod.page < 1);
     const cur = current();
     if (!cur || !cur.inst) return false;
     if (id === 'push.fxPrev') return cur.index > 0;
@@ -860,9 +910,11 @@
       if (id === 'push.fxNext') return button(id, () => selectFx(1));
       if (id === 'push.pagePrev') return button(id, () => turnPage(-1));
       if (id === 'push.pageNext') return button(id, () => turnPage(1));
+      if (id === 'push.macros') return button(id, () => setMacroMode(!macroMode));
       m = /^push\.tab\.(mix|cam|obj)$/.exec(id);
       if (m) {
         return button(id, () => {
+          macroMode = false;
           const key = m[1] === 'obj' ? (MV.clips.selectedObject || 'obj') : m[1];
           MV.mixer.select(key);
           show('Inspector: ' + tabName(key));
@@ -875,10 +927,11 @@
     // buttons dim when they can do something, dark when not, bright just as fired.
     light(id) {
       // in the tab's colour (colours.js): 'on.2', 'dim.mix'
+      if (id === 'push.macros') return macroMode ? 'on.mix' : 'dim.mix';
       const m = /^push\.tab\.(mix|cam|obj)$/.exec(id);
       if (m) {
         const sel = MV.mixer ? MV.mixer.selected : 'mix';
-        const on = m[1] === 'obj' ? /^o/.test(sel) : sel === m[1];
+        const on = !macroMode && (m[1] === 'obj' ? /^o/.test(sel) : sel === m[1]);
         return (on ? 'on.' : 'dim.') + (m[1] === 'obj' ? LOWER[0].key : 'mix');
       }
 
@@ -890,10 +943,13 @@
     // For tests: the strings each column draws (no pixels).
     texts() {
       const m = model();
-      return { cols: m.cols, header: m.header, page: m.page, sliders: m.sliders.map((s) => s && [s.label, s.value]), msg: m.msg };
+      return { cols: m.cols, header: m.header, page: m.page, sliders: m.sliders.map((s) => s && [s.label, s.value]), msg: m.msg,
+        macros: m.macros ? m.macros.map((x) => [x.label, x.value]) : null, macroPage: m.macroPage };
     },
     stats,
     get shift() { return shift; },
+    get macroMode() { return macroMode; },
+    setMacroMode,
     // The screen's canvas and the page's copy, and the pixel font (for tests and the layout).
     get canvas() { return canvas; },
     get mirror() { return mirror; },

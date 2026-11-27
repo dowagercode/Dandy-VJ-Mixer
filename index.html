@@ -19,6 +19,8 @@
       <button class="btn sm" data-pane="clips" title="Show or hide the clip pads" aria-label="Clips pane">▦</button>
       <button class="btn sm" data-pane="arrange" title="Show or hide the arrangement" aria-label="Arrangement pane">☰</button>
       <button class="btn sm" data-pane="inspector" title="Show or hide the inspector" aria-label="Inspector pane">◧</button>
+      <button class="btn sm" data-pane="lfo" title="Show or hide the LFOs (Modulate mode: Shift-L)" aria-label="LFO pane">∿</button>
+      <button class="btn sm" data-pane="macros" title="Show or hide the macro deck (Macro map mode: Shift-K)" aria-label="Macros pane">◎</button>
     </div>
   </div>
   <div class="tbcentre" id="transport">
@@ -85,6 +87,11 @@
       <div id="crumb"><i class="chip"></i><span id="targetName"></span><span class="sep">›</span><span id="crumbCard"></span><span id="crumbClip" class="hint"></span></div>
       <div id="groups"></div>
     </section>
+  </aside>
+
+  <aside id="modpane" hidden>
+    <section id="lfopane" hidden></section>
+    <section id="macropane" hidden></section>
   </aside>
 
   <div id="view">
@@ -207,6 +214,7 @@
 <script src="src/format.js"></script>
 <script src="src/layers.js"></script>
 
+<script src="src/mod.js"></script>
 <script src="src/push2.js"></script>
 <script src="src/arrange.js"></script>
 <script src="src/palette.js"></script>

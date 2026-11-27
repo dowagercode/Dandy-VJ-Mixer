@@ -181,19 +181,22 @@ span.status { cursor: default; }
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: auto auto minmax(0, 1fr);
+  grid-template-columns: auto auto auto minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr) auto;
-  grid-template-areas: "clips console view" "arrange arrange arrange";
+  grid-template-areas: "clips console mod view" "arrange arrange arrange arrange";
 }
 body.mode-arrange #work {
   grid-template-rows: auto minmax(0, 1fr);
-  grid-template-areas: "clips console view" "clips console arrange";
+  grid-template-areas: "clips console mod view" "clips console mod arrange";
 }
 body.mode-setup #work { grid-template: "setup" minmax(0, 1fr) / minmax(0, 1fr); }
 
 #clips { grid-area: clips; width: var(--clips-w); min-width: 0; min-height: 0; }
 #console { grid-area: console; width: var(--inspector-w); min-height: 0; overflow-y: auto; padding: var(--s3) var(--s4) var(--s4); border-left: 1px solid var(--hair); }
 body.no-clips #console { border-left: 0; }
+/* The LFO and Macros panes (src/mod.js), one column between the inspector and the picture. */
+#modpane { grid-area: mod; width: var(--mod-w, 300px); min-height: 0; overflow-y: auto; padding: var(--s3) var(--s4) var(--s4); border-left: 1px solid var(--hair); display: flex; flex-direction: column; gap: var(--s4); }
+#modpane[hidden], #lfopane[hidden], #macropane[hidden] { display: none; }
 #view { grid-area: view; min-width: 0; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: var(--s2); padding: var(--s3) var(--s4); border-left: 1px solid var(--hair); }
 body.no-clips.no-inspector #view { border-left: 0; }
 #arrange { grid-area: arrange; min-width: 0; max-height: var(--arr-h, 45vh); overflow-y: auto; padding: var(--s3) var(--s4); border-top: 1px solid var(--hair); --gut: 112px; }
@@ -279,7 +282,14 @@ body.mode-arrange #stage { height: var(--stage-h, 38vh); aspect-ratio: auto; }
   background: var(--accent2);
   display: none;
 }
-.row.driven .mod i { display: block; }
+.row.driven .mod i, .row.modded .mod i { display: block; }
+/* Modulate mode: how far the chosen LFO reaches around the slider's own value. */
+.row .mod b { position: absolute; top: 1px; height: 1px; background: var(--accent); opacity: .8; }
+.row .mod b[hidden] { display: none; }
+/* A slider a macro owns follows it: greyed, with the macro's number by its name. */
+.row.locked label, .row.locked output { color: var(--faint); }
+.row.locked input[type=range] { opacity: .45; }
+.row.locked label[data-owner]::before { content: attr(data-owner); color: #06110f; background: #c9a6ff; border-radius: 3px; padding: 0 3px; margin-right: 4px; font-size: var(--fs-xs); }
 /* The short form, label · slider · value on one line, for strips and the Audio amounts. */
 .bandamt .row, .pvauto .row {
   grid-template-columns: 40px minmax(0, 1fr) 48px auto;
@@ -898,10 +908,11 @@ body.mode-perform.sized-arr #arrange { height: var(--arr-h); }
   .tbside { flex: 1 1 auto; }
   #work, body.mode-arrange #work {
     grid-template-columns: minmax(0, 1fr) var(--inspector-w);
-    grid-template-rows: auto auto auto;
-    grid-template-areas: "view view" "clips console" "arrange arrange";
+    grid-template-rows: auto auto auto auto;
+    grid-template-areas: "view view" "clips console" "mod mod" "arrange arrange";
   }
-  #console, #view, #arrange { overflow: visible; max-height: none; }
+  #console, #view, #arrange, #modpane { overflow: visible; max-height: none; }
+  #modpane { width: auto; border-left: 0; border-top: 1px solid var(--hair); }
   #view { border-left: 0; border-bottom: 1px solid var(--hair); }
   #stage { max-height: 56vh; }
   body.mode-stage #stage { height: calc(100vh - 120px); }
@@ -918,7 +929,7 @@ body.mode-perform.sized-arr #arrange { height: var(--arr-h); }
   .mdbody { grid-template-columns: 1fr; }
   #work, body.mode-arrange #work {
     grid-template-columns: minmax(0, 1fr);
-    grid-template-areas: "view" "clips" "console" "arrange";
+    grid-template-areas: "view" "clips" "console" "mod" "arrange";
   }
   #console { width: auto; border-left: 0; border-top: 1px solid var(--hair); }
   .tbcentre { order: 3; flex-basis: 100%; flex-wrap: wrap; }
@@ -1029,3 +1040,64 @@ body:not(.mapping) .lrow { grid-template-columns: 10px 8px minmax(60px, 1fr) aut
 .mapflat { margin: var(--s1) 0 0; font-size: var(--fs-xs); }
 .mapflat:empty { display: none; }
 .camnote { font-size: var(--fs-s); margin: var(--s1) 0 var(--s2); }
+
+/* ---- LFOs and macros (src/mod.js) ---- */
+
+.grow { flex: 1; }
+.lfotabs { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); margin-bottom: var(--s2); }
+.lfotabs .btn { position: relative; padding: 3px 0; min-width: 0; }
+.lfotabs .btn.used:not(.on) { color: var(--accent2); }
+.lfotabs .btn i { position: absolute; left: 3px; right: 3px; bottom: 1px; height: 2px; border-radius: 1px; background: var(--accent2); opacity: 0; }
+.lfo .scope { width: 100%; height: 56px; display: block; border-radius: 4px; margin-bottom: var(--s2); background: #121118; }
+.lfotop { display: flex; gap: var(--s2); align-items: center; margin-bottom: var(--s2); }
+.lfotop select { flex: 1; min-width: 0; padding: 3px 6px; }
+.lforows .row[hidden] { display: none; }
+.tgts h3, .mmaps h3 { margin: 0; font-size: var(--fs-xs); font-weight: 600; letter-spacing: .12em; text-transform: uppercase; color: var(--dim); }
+.tgthead { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); margin: var(--s3) 0 var(--s2); }
+.tgtadd { max-width: 60%; padding: 3px 6px; }
+.tgt { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; grid-template-areas: "name count pol" "depth dv del"; column-gap: 6px; row-gap: 2px; align-items: center; padding: 4px 0; border-top: 1px solid var(--hair); }
+.tgt .tname { grid-area: name; font-size: var(--fs-s); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tgt .tcount { grid-area: count; font-size: var(--fs-xs); color: var(--dim); }
+.tgt .tdepth { grid-area: depth; width: 100%; margin: 0; }
+.tgt .tdv { grid-area: dv; font-size: var(--fs-xs); color: var(--dim); min-width: 4ch; text-align: right; }
+.tgt .tpol { grid-area: pol; padding: 0 6px; }
+.tgt .tdel, .mmap .tdel { grid-area: del; padding: 0 6px; }
+.modnote:empty { display: none; }
+.macros { display: grid; grid-template-columns: repeat(auto-fill, minmax(124px, 1fr)); gap: var(--s2); }
+.macro { background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 6px 8px; min-width: 0; }
+.macro[hidden] { display: none; }
+.macro.armed { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.macro .row { margin-bottom: 4px; }
+.macro .row label { display: none; }
+.macro .row { grid-template-columns: minmax(0, 1fr) auto auto; grid-template-areas: "slider value learn" "mod mod mod"; }
+.macro .row input[type=range] { margin: 0; }
+.mtop { display: flex; align-items: center; gap: 6px; margin-bottom: 2px; }
+.mnum { font-size: var(--fs-xs); color: #c9a6ff; }
+.mname { flex: 1; min-width: 0; font: inherit; font-size: var(--fs-s); color: var(--text); background: transparent; border: 1px solid transparent; border-radius: 3px; padding: 1px 3px; }
+.mname:hover, .mname:focus { border-color: var(--line); background: var(--field); outline: none; }
+.mmaps .hint { margin: 0; font-size: var(--fs-xs); }
+.mmap { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "name del" "range range"; column-gap: 4px; padding: 3px 0; border-top: 1px solid var(--hair); }
+.mmap.gone { opacity: .5; }
+.mmap .tname { grid-area: name; font-size: var(--fs-xs); color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mrange { grid-area: range; display: grid; grid-template-columns: 1fr 1fr; gap: 4px; }
+.mrange input { width: 100%; margin: 0; }
+.mrange .mlo { accent-color: #8d879b; }
+.mrange .mhi { accent-color: #c9a6ff; }
+body.modulating .row:not(#lfopane .row), body.modulating #pads .pad, body.modulating .fxhead, body.modulating #layers [data-obj] { cursor: crosshair; }
+body.modulating .row:not(#lfopane .row) { outline: 1px dashed #ff4fa355; outline-offset: 1px; }
+body.modulating .row.modded:not(#lfopane .row) { outline: 1px solid #ff4fa3aa; }
+body.macromapping .row:not(.macro .row) { outline: 1px dashed #c9a6ff55; outline-offset: 1px; cursor: crosshair; }
+body.macromapping .row.locked { outline: 1px solid #c9a6ffaa; }
+body.macromapping .macro { cursor: pointer; }
+body.modulating::after, body.macromapping::after {
+  position: fixed; left: 50%; bottom: var(--s3); transform: translateX(-50%); z-index: 40;
+  padding: 6px 12px; border-radius: 6px; background: #000c; color: var(--text); font-size: var(--fs-s); pointer-events: none; white-space: nowrap;
+}
+body.modulating::after { content: 'Modulate · LFO ' attr(data-modlfo) ' · click a slider, card or pad to add or remove it · drag a slider to set depth · Shift-L or Esc leaves'; border: 1px solid var(--accent); }
+body.macromapping::after { content: 'Macro map · pick a macro, then click sliders to give them to it (again: take back) · Shift-K or Esc leaves'; border: 1px solid #c9a6ff; }
+.modmenu { position: fixed; z-index: 60; min-width: 200px; max-width: 280px; padding: 8px; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; box-shadow: 0 6px 24px #0009; }
+.modmenu[hidden] { display: none; }
+.ctxhead { font-size: var(--fs-s); margin-bottom: 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ctxlabel { font-size: var(--fs-xs); color: var(--dim); margin: 6px 0 4px; }
+.ctxgrid { display: grid; grid-template-columns: repeat(8, 1fr); gap: 3px; }
+.ctxgrid .btn { padding: 2px 0; }
