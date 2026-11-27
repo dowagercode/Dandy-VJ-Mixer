@@ -39,7 +39,7 @@
 		"enablehscroll": 1,
 		"enablevscroll": 1,
 		"devicewidth": 290.0,
-		"description": "Links Live's tempo, beat and levels to the browser video mixer over a WebSocket: on this computer, or with Network on and a pairing code, from another computer of the local network.",
+		"description": "Links Live's tempo, beat and levels to the browser video mixer over a WebSocket: on this computer, or with Network on and a pairing code, from another computer of the local network. Sends transients and pitch to mixer pages that ask.",
 		"digest": "",
 		"tags": "",
 		"style": "",
@@ -404,6 +404,44 @@
 						16.0,
 						18.0
 					]
+				}
+			},
+			{
+				"box": {
+					"id": "fz",
+					"maxclass": "newobj",
+					"numinlets": 1,
+					"numoutlets": 3,
+					"patching_rect": [
+						20.0,
+						140.0,
+						46.0,
+						20.0
+					],
+					"outlettype": [
+						"float",
+						"float",
+						"bang"
+					],
+					"text": "fzero~"
+				}
+			},
+			{
+				"box": {
+					"id": "pfz",
+					"maxclass": "newobj",
+					"numinlets": 1,
+					"numoutlets": 1,
+					"patching_rect": [
+						20.0,
+						230.0,
+						78.0,
+						20.0
+					],
+					"outlettype": [
+						""
+					],
+					"text": "prepend pitch"
 				}
 			},
 			{
@@ -968,7 +1006,7 @@
 						8.0,
 						96.0,
 						200.0,
-						56.0
+						54.0
 					],
 					"presentation_linecount": 4,
 					"linecount": 4
@@ -976,23 +1014,229 @@
 			},
 			{
 				"box": {
+					"id": "ons",
+					"maxclass": "live.toggle",
+					"numinlets": 1,
+					"numoutlets": 1,
+					"patching_rect": [
+						520.0,
+						540.0,
+						15.0,
+						15.0
+					],
+					"outlettype": [
+						""
+					],
+					"presentation": 1,
+					"presentation_rect": [
+						8.0,
+						153.0,
+						15.0,
+						15.0
+					],
+					"parameter_enable": 1,
+					"varname": "Onsets",
+					"saved_attribute_attributes": {
+						"valueof": {
+							"parameter_type": 2,
+							"parameter_enum": [
+								"off",
+								"on"
+							],
+							"parameter_mmax": 1.0,
+							"parameter_initial_enable": 1,
+							"parameter_initial": [
+								1.0
+							],
+							"parameter_longname": "Onsets",
+							"parameter_shortname": "Onsets",
+							"parameter_invisible": 1,
+							"parameter_info": "Send transients (onsets in the full, low, mid and high bands) to mixer pages that ask."
+						}
+					}
+				}
+			},
+			{
+				"box": {
+					"id": "onsl",
+					"maxclass": "comment",
+					"numinlets": 1,
+					"numoutlets": 0,
+					"patching_rect": [
+						540.0,
+						538.0,
+						50.0,
+						18.0
+					],
+					"text": "Onsets",
+					"presentation": 1,
+					"presentation_rect": [
+						26.0,
+						151.0,
+						56.0,
+						18.0
+					]
+				}
+			},
+			{
+				"box": {
+					"id": "ions",
+					"maxclass": "newobj",
+					"numinlets": 2,
+					"numoutlets": 1,
+					"patching_rect": [
+						520.0,
+						570.0,
+						30.0,
+						20.0
+					],
+					"outlettype": [
+						"int"
+					],
+					"text": "i 1"
+				}
+			},
+			{
+				"box": {
+					"id": "pons",
+					"maxclass": "newobj",
+					"numinlets": 1,
+					"numoutlets": 1,
+					"patching_rect": [
+						520.0,
+						600.0,
+						92.0,
+						20.0
+					],
+					"outlettype": [
+						""
+					],
+					"text": "prepend onsetsw"
+				}
+			},
+			{
+				"box": {
+					"id": "pit",
+					"maxclass": "live.toggle",
+					"numinlets": 1,
+					"numoutlets": 1,
+					"patching_rect": [
+						620.0,
+						540.0,
+						15.0,
+						15.0
+					],
+					"outlettype": [
+						""
+					],
+					"presentation": 1,
+					"presentation_rect": [
+						90.0,
+						153.0,
+						15.0,
+						15.0
+					],
+					"parameter_enable": 1,
+					"varname": "Pitch",
+					"saved_attribute_attributes": {
+						"valueof": {
+							"parameter_type": 2,
+							"parameter_enum": [
+								"off",
+								"on"
+							],
+							"parameter_mmax": 1.0,
+							"parameter_initial_enable": 1,
+							"parameter_initial": [
+								1.0
+							],
+							"parameter_longname": "Pitch",
+							"parameter_shortname": "Pitch",
+							"parameter_invisible": 1,
+							"parameter_info": "Send the track's pitch (fzero~) to mixer pages that ask."
+						}
+					}
+				}
+			},
+			{
+				"box": {
+					"id": "pitl",
+					"maxclass": "comment",
+					"numinlets": 1,
+					"numoutlets": 0,
+					"patching_rect": [
+						640.0,
+						538.0,
+						50.0,
+						18.0
+					],
+					"text": "Pitch",
+					"presentation": 1,
+					"presentation_rect": [
+						108.0,
+						151.0,
+						56.0,
+						18.0
+					]
+				}
+			},
+			{
+				"box": {
+					"id": "ipit",
+					"maxclass": "newobj",
+					"numinlets": 2,
+					"numoutlets": 1,
+					"patching_rect": [
+						620.0,
+						570.0,
+						30.0,
+						20.0
+					],
+					"outlettype": [
+						"int"
+					],
+					"text": "i 1"
+				}
+			},
+			{
+				"box": {
+					"id": "ppit",
+					"maxclass": "newobj",
+					"numinlets": 1,
+					"numoutlets": 1,
+					"patching_rect": [
+						620.0,
+						600.0,
+						92.0,
+						20.0
+					],
+					"outlettype": [
+						""
+					],
+					"text": "prepend pitchsw"
+				}
+			},
+			{
+				"box": {
 					"id": "tready",
 					"maxclass": "newobj",
 					"numinlets": 1,
-					"numoutlets": 4,
+					"numoutlets": 6,
 					"patching_rect": [
 						120.0,
 						360.0,
-						60.0,
+						80.0,
 						20.0
 					],
 					"outlettype": [
 						"bang",
 						"bang",
 						"bang",
+						"bang",
+						"bang",
 						"bang"
 					],
-					"text": "t b b b b"
+					"text": "t b b b b b b"
 				}
 			},
 			{
@@ -1475,6 +1719,42 @@
 			{
 				"patchline": {
 					"source": [
+						"half",
+						0
+					],
+					"destination": [
+						"fz",
+						0
+					]
+				}
+			},
+			{
+				"patchline": {
+					"source": [
+						"fz",
+						0
+					],
+					"destination": [
+						"pfz",
+						0
+					]
+				}
+			},
+			{
+				"patchline": {
+					"source": [
+						"pfz",
+						0
+					],
+					"destination": [
+						"node",
+						0
+					]
+				}
+			},
+			{
+				"patchline": {
+					"source": [
 						"pl_bass",
 						0
 					],
@@ -1763,6 +2043,78 @@
 			{
 				"patchline": {
 					"source": [
+						"ons",
+						0
+					],
+					"destination": [
+						"ions",
+						0
+					]
+				}
+			},
+			{
+				"patchline": {
+					"source": [
+						"ions",
+						0
+					],
+					"destination": [
+						"pons",
+						0
+					]
+				}
+			},
+			{
+				"patchline": {
+					"source": [
+						"pons",
+						0
+					],
+					"destination": [
+						"node",
+						0
+					]
+				}
+			},
+			{
+				"patchline": {
+					"source": [
+						"pit",
+						0
+					],
+					"destination": [
+						"ipit",
+						0
+					]
+				}
+			},
+			{
+				"patchline": {
+					"source": [
+						"ipit",
+						0
+					],
+					"destination": [
+						"ppit",
+						0
+					]
+				}
+			},
+			{
+				"patchline": {
+					"source": [
+						"ppit",
+						0
+					],
+					"destination": [
+						"node",
+						0
+					]
+				}
+			},
+			{
+				"patchline": {
+					"source": [
 						"route",
 						2
 					],
@@ -1816,6 +2168,30 @@
 					],
 					"destination": [
 						"icode",
+						0
+					]
+				}
+			},
+			{
+				"patchline": {
+					"source": [
+						"tready",
+						4
+					],
+					"destination": [
+						"ions",
+						0
+					]
+				}
+			},
+			{
+				"patchline": {
+					"source": [
+						"tready",
+						5
+					],
+					"destination": [
+						"ipit",
 						0
 					]
 				}

@@ -24,16 +24,25 @@
     if (ui) ui.note.textContent = text;
   }
 
-  async function fillDevices() {
-    if (!ui || !navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) return;
+  // Fill a menu with the audio inputs (Default first), choosing `want` if it is
+  // there. Shared with the transient and pitch analysers' input (analysis.js).
+  async function fillInputs(select, want) {
+    if (!select || !navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) return;
     let list = [];
     try { list = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'audioinput'); } catch (e) { return; }
-    const want = P.opt('rec.device', '');
-    ui.device.textContent = '';
-    ui.device.add(new Option('Default input', ''));
-    list.forEach((d, i) => ui.device.add(new Option(d.label || 'Input ' + (i + 1), d.deviceId)));
-    ui.device.value = list.some((d) => d.deviceId === want) ? want : '';
+    select.textContent = '';
+    select.add(new Option('Default input', ''));
+    list.forEach((d, i) => select.add(new Option(d.label || 'Input ' + (i + 1), d.deviceId)));
+    select.value = list.some((d) => d.deviceId === want) ? want : '';
   }
+  // The stream of an audio input as recorded: no echo cancelling, noise suppression
+  // or gain riding. '' is the default input.
+  function openInput(dev) {
+    return navigator.mediaDevices.getUserMedia({
+      audio: Object.assign({ echoCancellation: false, noiseSuppression: false, autoGainControl: false }, dev ? { deviceId: { exact: dev } } : {}),
+    });
+  }
+  function fillDevices() { if (ui) return fillInputs(ui.device, P.opt('rec.device', '')); }
 
   function syncSetup() {
     if (!ui) return;
@@ -50,6 +59,8 @@
     get active() { return !!job; },
     last: null,   // { name, type, size, blob } of the newest recording
     get error() { return note; },
+    fillInputs,
+    openInput,
 
     init(o) {
       ui = o;
@@ -80,10 +91,7 @@
       try {
         const m = mode();
         if (m === 'input') {
-          const dev = P.opt('rec.device', '');
-          extra = await navigator.mediaDevices.getUserMedia({
-            audio: Object.assign({ echoCancellation: false, noiseSuppression: false, autoGainControl: false }, dev ? { deviceId: { exact: dev } } : {}),
-          });
+          extra = await openInput(P.opt('rec.device', ''));
           tracks.push(...extra.getAudioTracks());
           fillDevices(); // labels appear once the browser has allowed the input
         } else if (m === 'song' && MV.audio.hasSong) {

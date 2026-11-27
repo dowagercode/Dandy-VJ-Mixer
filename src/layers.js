@@ -63,7 +63,7 @@
   // switching 3D on later does not jump).
   function ensure(id) {
     if (P.opt(id + '.3d', null) != null || !P.specs[id + '.z']) return;
-    const v = P.values;
+    const v = P.base;
     const z = v[id + '.z'];
     const moved = !oldDefaultZ(z) || Math.abs(v[id + '.rx']) > 1e-6 || Math.abs(v[id + '.ry']) > 1e-6;
     P.applyOpt(id + '.3d', moved ? 1 : 0);
@@ -130,7 +130,7 @@
 
   // From depth through the current camera: the farthest at the bottom.
   function initial(have) {
-    const v = P.values;
+    const v = P.base;
     const cam = S.camera({ x: v['cam.x'] || 0, y: v['cam.y'] || 0, z: v['cam.z'] == null ? S.DIST : v['cam.z'], yaw: v['cam.yaw'] || 0,
       pitch: v['cam.pitch'] || 0, roll: v['cam.roll'] || 0, fov: v['cam.fov'] || S.FOV }, S.pic().w / S.pic().h);
     const d = (id) => S.depth(cam, [v[id + '.x'] || 0, v[id + '.y'] || 0, v[id + '.z'] || 0]);
@@ -512,7 +512,7 @@
       if (u.blend.value !== b) MV.clips.setBlendMenu(u.blend, b);
       u.keyB.hidden = grp || b !== String(MV.clips.chromaKey);
       if (document.activeElement !== u.op) {
-        const nv = String(P.norm(id + '.opacity', P.values[id + '.opacity']));
+        const nv = String(P.norm(id + '.opacity', P.base[id + '.opacity'])); // where its own value is, like the slider rows
         if (u.op.value !== nv) u.op.value = nv;
       }
       u.d3.classList.toggle('on', is3d(id));

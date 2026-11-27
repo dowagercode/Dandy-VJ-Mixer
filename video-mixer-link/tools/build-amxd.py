@@ -24,6 +24,9 @@ What the patch does:
     Network switch -> 'network 0/1' -> node;  New code button -> 'newcode' -> node
     the pairing code lives in a hidden live.numbox (saved with the Live set): the patch
     sends it as 'code <n>'; node sends 'code <n>' back when it makes a new one
+    mono -> fzero~ -> 'pitch <hz>' -> node   (the pitch, for pages that ask; node works
+                       out the confidence and finds the onsets in the bands' peaks)
+    Onsets and Pitch switches -> 'onsetsw 0/1', 'pitchsw 0/1' -> node (sent again on 'ready')
 """
 import json, os, struct
 
@@ -86,8 +89,17 @@ for k, (name, src, so) in enumerate(bands):
     wire(src, so, "mt_" + name, 0)
     comment("ml_" + name, name[0].upper(), [458 + k * 20, 284, 16, 18], [211 + k * 22, 144, 16, 18])
 
+# ---- the pitch: fzero~ on the mono sum -----------------------------------------
+# Only its left outlet (the frequency, a float) is used, so nothing depends on how
+# many outlets this version of fzero~ has. The script works out the confidence.
+obj("fz", "fzero~", [20, 140, 46, 20], 1, 3, ["float", "float", "bang"])
+obj("pfz", "prepend pitch", [20, 230, 78, 20], 1, 1)
+wire("half", 0, "fz", 0)
+wire("fz", 0, "pfz", 0)
+
 # ---- the node script and what comes back from it ----------------------------
 obj("node", "node.script video-mixer-link.js @autostart 1", [120, 300, 250, 20], 1, 2)
+wire("pfz", 0, "node", 0)
 for name, *_ in bands:
     wire("pl_" + name, 0, "node", 0)
 obj("route", "route lom status ready info code", [120, 330, 170, 20], 1, 6)
@@ -173,18 +185,40 @@ wire("mrenew", 0, "node", 0)
 # Where other computers connect: the addresses, the name, the port and the code.
 obj("setinfo", "prepend set", [340, 360, 70, 20], 1, 1)
 wire("route", 3, "setinfo", 0)
-comment("info", "Network off: pages on this computer only.", [340, 390, 200, 56], [8, 96, 200, 56],
+comment("info", "Network off: pages on this computer only.", [340, 390, 200, 56], [8, 96, 200, 54],
         presentation_linecount=4, linecount=4)
 wire("setinfo", 0, "info", 0)
 
+# The Onsets and Pitch switches: whether the device sends transients and pitch to
+# the pages that ask for them (on by default; a page asks only for what it wants).
+for k, (sid, label, msgname, info, x) in enumerate([
+        ("ons", "Onsets", "onsetsw", "Send transients (onsets in the full, low, mid and high bands) to mixer pages that ask.", 8),
+        ("pit", "Pitch", "pitchsw", "Send the track's pitch (fzero~) to mixer pages that ask.", 90)]):
+    px = 520 + k * 100
+    box(sid, "live.toggle", [px, 540, 15, 15], None, 1, 1, [""], [x, 153, 15, 15],
+        parameter_enable=1, varname=label,
+        saved_attribute_attributes={"valueof": {
+            "parameter_type": 2, "parameter_enum": ["off", "on"], "parameter_mmax": 1.0,
+            "parameter_initial_enable": 1, "parameter_initial": [1.0],
+            "parameter_longname": label, "parameter_shortname": label, "parameter_invisible": 1,
+            "parameter_info": info}})
+    comment(sid + "l", label, [px + 20, 538, 50, 18], [x + 18, 151, 56, 18])
+    obj("i" + sid, "i 1", [px, 570, 30, 20], 2, 1, ["int"])
+    obj("p" + sid, "prepend " + msgname, [px, 600, 92, 20], 1, 1)
+    wire(sid, 0, "i" + sid, 0)
+    wire("i" + sid, 0, "p" + sid, 0)
+    wire("p" + sid, 0, "node", 0)
+
 # 'ready': trigger sends right to left, so the code and the switches come before
 # the port (which starts the server on it).
-obj("tready", "t b b b b", [120, 360, 60, 20], 1, 4, ["bang"] * 4)
+obj("tready", "t b b b b b b", [120, 360, 80, 20], 1, 6, ["bang"] * 6)
 wire("route", 2, "tready", 0)
 wire("tready", 0, "iport", 0)
 wire("tready", 1, "inet", 0)
 wire("tready", 2, "ilev", 0)
 wire("tready", 3, "icode", 0)
+wire("tready", 4, "ions", 0)
+wire("tready", 5, "ipit", 0)
 
 # ---- Live's transport through the Live API ----------------------------------
 # live.object answers 'get tempo' with 'tempo 120.': the name comes with the value,
@@ -241,7 +275,7 @@ patcher = {
     "enablehscroll": 1,
     "enablevscroll": 1,
     "devicewidth": 290.0,
-    "description": "Links Live's tempo, beat and levels to the browser video mixer over a WebSocket: on this computer, or with Network on and a pairing code, from another computer of the local network.",
+    "description": "Links Live's tempo, beat and levels to the browser video mixer over a WebSocket: on this computer, or with Network on and a pairing code, from another computer of the local network. Sends transients and pitch to mixer pages that ask.",
     "digest": "",
     "tags": "",
     "style": "",

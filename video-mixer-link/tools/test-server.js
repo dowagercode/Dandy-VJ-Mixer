@@ -143,6 +143,53 @@ function raw(port, headers, host) {
     ws2.close();
     await until(() => link.clients === 1);
     check('a page closing is counted out', link.clients, 1);
+
+    // transients and pitch: only to a page that asks, stamped with the device clock
+    const of = (type) => got.filter((m) => m.type === type);
+    got.length = 0;
+    const quiet = () => { clock += 16; link.level('bass', 0.01); link.level('mid', 0.01); link.level('high', 0.01); };
+    for (let i = 0; i < 150; i++) quiet(); // 2.4 s of a quiet track: the followers settle
+    link.pitch(220);
+    await wait(50);
+    check('no onsets or pitch to a page that did not ask', [of('onset').length, of('pitch').length], [0, 0]);
+    check('  ...hello says the device can analyse', got.length === 0 && link.switches.onsets && link.switches.pitch, true);
+    ws.send(JSON.stringify({ type: 'analyse', onsets: { low: { sens: 0.5, gap: 100 }, high: { sens: 2, gap: 'x' } }, pitch: true }));
+    await until(() => of('analyse').length);
+    check('analyse is answered with what will be sent', of('analyse')[0], { type: 'analyse', onsets: ['low', 'high'], pitch: true, off: { onsets: false, pitch: false } });
+    clock += 16; link.level('bass', 0.5); link.level('mid', 0.01); link.level('high', 0.01); // a kick: the bass from -40 to -6 dB
+    const kickAt = clock;
+    await until(() => of('onset').length);
+    check('a kick is an onset in the low band, stamped with the device clock', of('onset').map((m) => [m.band, m.t, m.strength > 1]), [['low', kickAt, true]]);
+    clock += 16; link.level('bass', 0.01); clock += 16; link.level('bass', 0.6);
+    await wait(50);
+    check('  ...not again within the minimum gap', of('onset').length, 1);
+    for (let i = 0; i < 20; i++) quiet();
+    clock += 16; link.level('bass', 0.5);
+    await until(() => of('onset').length >= 2);
+    check('  ...but after it', of('onset').map((m) => m.band), ['low', 'low']);
+    link.level('bass', 0.3); link.level('mid', 0.3);
+    for (let i = 0; i < 8; i++) { clock += 25; link.pitch(220 + (i % 2) * 0.3); }
+    await until(() => of('pitch').length >= 3);
+    const pm = of('pitch').slice(-1)[0];
+    check('fzero~\'s pitch goes out, steady: high confidence', [Math.round(pm.hz), pm.conf > 0.8, pm.t === clock], [220, true, true]);
+    for (let i = 0; i < 8; i++) { clock += 25; link.pitch(100 * Math.pow(2, (i * 7 % 12) / 4)); }
+    await wait(50);
+    check('  ...jumping about: low confidence', of('pitch').slice(-1)[0].conf < 0.3, true);
+    link.setPitch(0);
+    await until(() => of('analyse').length >= 2);
+    const np = of('pitch').length;
+    clock += 25; link.pitch(220);
+    await wait(50);
+    check('the device\'s Pitch switch off: the page is told, and no more pitch', [of('analyse')[1].pitch, of('analyse')[1].off.pitch, of('pitch').length === np], [false, true, true]);
+    link.setPitch(1);
+    ws.send(JSON.stringify({ type: 'analyse', onsets: null, pitch: false }));
+    await until(() => of('analyse').length >= 4);
+    for (let i = 0; i < 20; i++) quiet();
+    clock += 16; link.level('bass', 0.5);
+    clock += 25; link.pitch(220);
+    await wait(50);
+    check('  ...nothing wanted: nothing sent', [of('analyse').slice(-1)[0].onsets, of('onset').length, of('pitch').length === np], [[], 2, true]);
+
     ws.close();
     await until(() => link.clients === 0);
   }

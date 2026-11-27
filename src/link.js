@@ -32,6 +32,12 @@
 // toward Live (a fifth of the difference, so frame-to-frame jitter does not show)
 // or, when it is far out (a seek, a loop, start), puts it straight there.
 //
+// Transients and pitch (analysis.js) can come from the device instead of the
+// browser: want() says which analyses the mixer wants (sent as 'analyse' now and
+// on every new connection); the device's 'onset' and 'pitch' messages, stamped
+// with its clock like the beat, are placed on this page's clock with the same
+// offset (place()) and handed to MV.analysis.fromLive().
+//
 // Find looks for devices on the local network: recent hosts first, then whole
 // subnets, by opening a WebSocket to the port on each address with a short time
 // out and asking "who are you". A device answers with its name and whether it
@@ -77,7 +83,8 @@
   let pingTimer = null;
   let pingN = 0;
   let anchor = null;       // { beat, at, bps, playing }: Live's beat at our time 'at'
-  const live = { tempo: 120, num: 4, den: 4, playing: false, levels: null, levelsAt: -1e9, sendsLevels: true, name: '' };
+  const live = { tempo: 120, num: 4, den: 4, playing: false, levels: null, levelsAt: -1e9, sendsLevels: true, name: '', analysis: false, analysing: null };
+  let wanted = null;       // the analyses the mixer wants from the device (analysis.js), or null
   const ui = {};
   let paintedAt = -1e9;
   let finding = null;      // a Find under way
@@ -241,6 +248,7 @@
     if (m.type === 'hello') {
       live.sendsLevels = m.levels !== false;
       live.name = typeof m.name === 'string' ? m.name : '';
+      live.analysis = !!m.analysis; // a device that can send transients and pitch
       if (!live.sendsLevels) live.levels = null;
       if (state !== 'on') {
         setState('on');
@@ -248,13 +256,29 @@
         pingN = 0;
         stopPings();
         ping();
+        live.analysing = null;
+        if (wanted) raw(Object.assign({ type: 'analyse' }, wanted));
       }
       paint(true);
     } else if (m.type === 'state') {
       if (state === 'on') onState(m);
     } else if (m.type === 'time') {
       onTime(m);
+    } else if (m.type === 'onset' || m.type === 'pitch' || m.type === 'analyse') {
+      if (state !== 'on') return;
+      if (m.type === 'analyse') live.analysing = { onsets: Array.isArray(m.onsets) ? m.onsets.slice() : [], pitch: !!m.pitch, off: m.off || {} };
+      if (MV.analysis) MV.analysis.fromLive(m, place(m.t));
     }
+  }
+
+  // A time on the device's clock, on this page's: with the ping answers' offset,
+  // else the smallest gap seen (see onState). Never later than now.
+  function place(t) {
+    const now = clock();
+    t = Number(t);
+    if (!isFinite(t)) return now;
+    const off = sync ? sync.offset : offset;
+    return off == null ? now : Math.min(now, t + off);
   }
 
   function onState(m) {
@@ -692,6 +716,18 @@
       return send({ type: 'tempo', bpm: Math.round(Number(bpm) * 100) / 100 });
     },
     repaint() { paint(true); },
+    // The analyses wanted from the device: { onsets: { <band>: { sens, gap } } or
+    // null, pitch: bool }, or null for none. Sent now and on each new connection.
+    want(w) {
+      wanted = w || null;
+      return send(Object.assign({ type: 'analyse' }, wanted || { onsets: null, pitch: false }));
+    },
+    get wanted() { return wanted; },
+    // What the device said it will send ({ onsets: [bands], pitch, off: {...} }),
+    // whether it can analyse at all, and place() for a device time.
+    get analysing() { return connected() ? live.analysing : null; },
+    get canAnalyse() { return connected() && live.analysis; },
+    place,
     // A switch changed elsewhere (the palette): Setup's boxes and the tempo show it.
     syncSetup() {
       if (ui.switches) for (const key in ui.switches) ui.switches[key].checked = !!P.opt(key, key !== 'link.transport');

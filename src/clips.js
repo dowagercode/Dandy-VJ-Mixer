@@ -1068,7 +1068,7 @@
     unit.addEventListener('change', () => {
       P.setOpt('scene.autoUnit', unit.value);
       autoState.due = null;
-      P.apply('scene.autoEvery', P.values['scene.autoEvery']); // its value reads in the new unit
+      P.apply('scene.autoEvery', P.base['scene.autoEvery']); // its value reads in the new unit
     });
     every.append(P.row('scene.autoEvery'), unit);
     box.append(preview.label, c, btns, every);

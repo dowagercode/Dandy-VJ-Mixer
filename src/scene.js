@@ -58,23 +58,38 @@
   let drag = null;
   const maps = new Map(); // object id -> { canvas, view (frozen while dragging) }
 
+  // v: the effective value (base + modulation: what is on the picture), for
+  // geometry, picking and the overlay. b: the slider's own value, which every
+  // move starts from and writes, so a move never bakes an LFO's wobble into it.
   const v = (id) => P.values[id];
+  const b = (id) => P.base[id];
   function setv(id, x) {
     if (!P.specs[id]) return;
     P.set(id, x);
     if (MV.midi) MV.midi.touched(id);
   }
+  // Modulation's share of an id now (effective minus base).
+  const offOf = (id) => (P.specs[id] ? P.values[id] - P.base[id] : 0);
+  // x is where the id should be on the picture: its base goes there less the
+  // modulation it has now (for placements worked out from what is on screen).
+  function setEffv(id, x) { setv(id, x - offOf(id)); }
   const snapTo = (x, step) => Math.round(x / step) * step;
 
   // ---- camera ---------------------------------------------------------------
 
-  function camera() {
-    cam.x = v('cam.x'); cam.y = v('cam.y'); cam.z = v('cam.z');
-    cam.yaw = v('cam.yaw'); cam.pitch = v('cam.pitch'); cam.roll = v('cam.roll');
-    cam.fov = v('cam.fov');
-    return cam;
+  // The camera on the picture (the shared object, refilled each call), or, with
+  // get, a new one from those values.
+  function camera(get) {
+    const c = get ? {} : cam;
+    get = get || v;
+    c.x = get('cam.x'); c.y = get('cam.y'); c.z = get('cam.z');
+    c.yaw = get('cam.yaw'); c.pitch = get('cam.pitch'); c.roll = get('cam.roll');
+    c.fov = get('cam.fov');
+    return c;
   }
   function camNow() { return S.camera(camera(), canvas.width / canvas.height); }
+  // The camera as the sliders' own values put it (Fit works there).
+  function camBase() { return S.camera(camera(b), canvas.width / canvas.height); }
 
   // The point the camera orbits round: the one saved, if it is in front of the
   // camera; otherwise a point straight ahead at the default distance.
@@ -96,12 +111,12 @@
     const R = S.rot3(yaw * S.RAD, pitch * S.RAD, 0);
     const back = [R[2], R[5], R[8]];
     const pos = S.add(t, S.scl(back, dist));
-    setv('cam.yaw', yaw);
-    setv('cam.pitch', pitch);
-    if (roll != null) setv('cam.roll', roll);
-    setv('cam.x', pos[0]);
-    setv('cam.y', pos[1]);
-    setv('cam.z', pos[2]);
+    setEffv('cam.yaw', yaw);
+    setEffv('cam.pitch', pitch);
+    if (roll != null) setEffv('cam.roll', roll);
+    setEffv('cam.x', pos[0]);
+    setEffv('cam.y', pos[1]);
+    setEffv('cam.z', pos[2]);
     P.setOpt('cam.target', t.map((x) => Math.round(x * 1e4) / 1e4));
   }
 
@@ -139,7 +154,8 @@
   function pan(d0, dx, dy) {
     const k = (d0.dist * 2 * d0.c.tan) / (rect().height || 1);
     const move = S.add(S.scl(d0.c.right, -dx * k), S.scl(d0.c.up, dy * k));
-    const pos = S.add(d0.c.pos, move);
+    // From the camera's own values at the start of the drag.
+    const pos = S.add(d0.cb, move);
     setv('cam.x', pos[0]);
     setv('cam.y', pos[1]);
     setv('cam.z', pos[2]);
@@ -151,7 +167,7 @@
     const t = target(c);
     const dist = S.len(S.sub(t, c.pos));
     const step = P.clamp(amount * Math.max(dist, 0.5), -dist + 0.3, 50);
-    const pos = S.add(c.pos, S.scl(c.fwd, step));
+    const pos = S.add([b('cam.x'), b('cam.y'), b('cam.z')], S.scl(c.fwd, step));
     setv('cam.x', pos[0]);
     setv('cam.y', pos[1]);
     setv('cam.z', pos[2]);
@@ -312,22 +328,37 @@
     return list.map((id) => {
       const e = R.eff.get(id);
       if (!e) return null;
-      return { id, T: e.T, parent: e.parent, d3: e.d3, real: e.cam === 'real', cam: e.cam === 'real' ? c3 : c2 };
+      return { id, T: e.T, parent: e.parent, d3: e.d3, real: e.cam === 'real', cam: e.cam === 'real' ? c3 : c2, off: offsets(id) };
     }).filter(Boolean);
+  }
+  // What modulation adds to an item's transform params when a gesture starts:
+  // the gesture is worked out on the picture (effective values) and its result
+  // written less these, so the base moves by the gesture alone. Scale as a ratio.
+  const XKEYS = ['x', 'y', 'z', 'rx', 'ry', 'rz', 'scale'];
+  function offsets(id) {
+    const o = {};
+    for (const k of XKEYS) {
+      const key = id + '.' + k;
+      if (!P.specs[key]) continue;
+      o[k] = k === 'scale' ? (P.values[key] ? P.base[key] / P.values[key] : 1) : P.values[key] - P.base[key];
+    }
+    return o;
   }
   // Put an item at world transform T: its own params through its parent.
   function setEff(it, T, what) {
     const L = GR().stateOf(GR().compose(GR().inverse(it.parent), T));
+    const off = it.off || {};
+    const put = (k, x, w) => { const d = off[k] || 0; setv(it.id + '.' + k, w ? wrap(x - d) : x - d); };
     if (what.pos) {
-      setv(it.id + '.x', L.x);
-      setv(it.id + '.y', L.y);
-      if (it.d3) setv(it.id + '.z', L.z);
+      put('x', L.x);
+      put('y', L.y);
+      if (it.d3) put('z', L.z);
     }
     if (what.rot) {
-      if (it.d3) { setv(it.id + '.rx', wrap(L.rx)); setv(it.id + '.ry', wrap(L.ry)); }
-      setv(it.id + '.rz', wrap(L.rz));
+      if (it.d3) { put('rx', L.rx, true); put('ry', L.ry, true); }
+      put('rz', L.rz, true);
     }
-    if (what.scale) setv(it.id + '.scale', L.scale);
+    if (what.scale) setv(it.id + '.scale', L.scale * (off.scale == null ? 1 : off.scale));
   }
   // Scale by k and turn by th (radians, anticlockwise on the picture) about the
   // picture point cn (-1..1), keeping each one's depth.
@@ -389,7 +420,7 @@
   function fitItems() {
     return MV.layers.top().filter((id) => P.specs[id + '.x'] && visibleItem(id)).map((id) => {
       const ext = isGroup(id) ? null : fx.extent(id);
-      const o = GR().own(id, (k) => P.values[k]);
+      const o = GR().own(id, b);
       return { id, d3: is3d(id), group: isGroup(id), o, hw: ext ? ext.hw : 16 / 9, hh: ext ? ext.hh : 1 };
     });
   }
@@ -402,7 +433,7 @@
       const i = k.indexOf('.');
       const o = ov.get(k.slice(0, i));
       const key = k.slice(i + 1);
-      return o && key in o ? o[key] : P.values[k];
+      return o && key in o ? o[key] : P.base[k];
     };
     const R = GR().resolve(get);
     let b = null;
@@ -429,11 +460,12 @@
   function fit() {
     const items = fitItems();
     if (!items.length) return 0;
-    const c3 = camNow();
+    // In the sliders' own values: Fit places the bases, whatever modulation adds on top.
+    const c3 = camBase();
     const c2 = flatCam();
     const lim = (id, k, x) => { const sp = P.specs[id + '.' + k]; return sp ? P.clamp(x, sp.min, sp.max) : x; };
     const before = {};
-    for (const it of items) before[it.id] = { x: v(it.id + '.x'), y: v(it.id + '.y'), z: v(it.id + '.z'), scale: v(it.id + '.scale') };
+    for (const it of items) before[it.id] = { x: b(it.id + '.x'), y: b(it.id + '.y'), z: b(it.id + '.z'), scale: b(it.id + '.scale') };
     // A 3D layer with a corner behind the camera comes to the default distance in front of it.
     for (const it of items) {
       if (!it.d3 || it.group) continue;
@@ -485,7 +517,7 @@
     lastFit = null;
     for (const id in was) {
       if (!P.specs[id + '.x']) continue;
-      for (const k of ['x', 'y', 'z', 'scale']) if (v(id + '.' + k) !== was[id][k]) setv(id + '.' + k, was[id][k]);
+      for (const k of ['x', 'y', 'z', 'scale']) if (b(id + '.' + k) !== was[id][k]) setv(id + '.' + k, was[id][k]);
     }
     return true;
   }
@@ -521,7 +553,9 @@
     // A 2D layer: drag moves it (Shift too: it has no depth), Alt-drag turns it about its centre.
     const mode = alt ? (flat ? 'spin' : 'rotate') : shift && !flat ? 'depth' : 'move';
     const sc = screenOf(id);
-    Object.assign(d, { mode, id, o, c: oc, ctr, flat, hit0: onPlane(oc, nx, ny, ctr), dist: Math.max(0.5, S.depth(oc, ctr)),
+    // The move starts from the sliders' own values; the plane it follows is the one on screen.
+    const ob = { x: b(id + '.x'), y: b(id + '.y'), z: P.specs[id + '.z'] ? b(id + '.z') : 0, rx: P.specs[id + '.rx'] ? b(id + '.rx') : 0, ry: P.specs[id + '.ry'] ? b(id + '.ry') : 0, rz: b(id + '.rz'), scale: b(id + '.scale') };
+    Object.assign(d, { mode, id, o: ob, c: oc, ctr, flat, hit0: onPlane(oc, nx, ny, ctr), dist: Math.max(0.5, S.depth(oc, ctr)),
       sc, a0: sc ? Math.atan2(d.y - sc.y, d.x - sc.x) : 0 });
   }
   // The drag of the selection (several, or one inside a group).
@@ -549,7 +583,7 @@
       if (!general(sel)) {
         const id = sel[0];
         const ctr = screenOf(id);
-        drag = Object.assign(base, { mode: 'scale', id, s0: v(id + '.scale'), ctr, r0: Math.hypot(e.clientX - ctr.x, e.clientY - ctr.y) || 1 });
+        drag = Object.assign(base, { mode: 'scale', id, s0: b(id + '.scale'), ctr, r0: Math.hypot(e.clientX - ctr.x, e.clientY - ctr.y) || 1 });
       } else {
         const sh = sharedCentre(sel);
         if (!sh) return;
@@ -557,7 +591,7 @@
       }
     } else if (e.button === 2 || e.button === 1) {
       const t = target(c);
-      drag = Object.assign(base, { mode: 'pan', c, t, dist: S.len(S.sub(t, c.pos)) });
+      drag = Object.assign(base, { mode: 'pan', c, t, dist: S.len(S.sub(t, c.pos)), cb: [b('cam.x'), b('cam.y'), b('cam.z')] });
     } else if (e.button === 0) {
       const hit = pick(nx, ny);
       if (hit) {
@@ -716,19 +750,19 @@
     }
     const id = list[0] || item;
     if (e.altKey) {
-      setv(id + '.rz', wrap(v(id + '.rz') + d * 0.1));
+      setv(id + '.rz', wrap(b(id + '.rz') + d * 0.1));
       return;
     }
     if (!real(id)) {
       // A 2D layer has no depth: Shift-wheel scales it, the plain wheel leaves it be.
-      if (e.shiftKey) setv(id + '.scale', v(id + '.scale') * Math.exp(-d * 0.0015));
+      if (e.shiftKey) setv(id + '.scale', b(id + '.scale') * Math.exp(-d * 0.0015));
       return;
     }
     const c = camNow();
     const o = objState(id);
     const dist = Math.max(0.5, S.depth(c, [o.x, o.y, o.z]));
     // In steps that multiply its distance, so a notch away and a notch back cancel.
-    const pos = S.add([o.x, o.y, o.z], S.scl(c.fwd, dist * (Math.exp(d * 0.0015) - 1)));
+    const pos = S.add([b(id + '.x'), b(id + '.y'), b(id + '.z')], S.scl(c.fwd, dist * (Math.exp(d * 0.0015) - 1)));
     setv(id + '.x', pos[0]);
     setv(id + '.y', pos[1]);
     setv(id + '.z', pos[2]);
@@ -787,7 +821,7 @@
     }
     const id = sel[0];
     if (!P.specs[id + '.x']) return;
-    const nudge = (k, d) => { e.preventDefault(); setv(id + '.' + k, v(id + '.' + k) + d); };
+    const nudge = (k, d) => { e.preventDefault(); setv(id + '.' + k, b(id + '.' + k) + d); };
     if (!real(id) && e.key.startsWith('Arrow')) {
       // A 2D layer has no depth: Shift+arrows nudge it further instead.
       const k = e.shiftKey ? step * 10 : step;
@@ -975,7 +1009,7 @@
       const list = multi ? MV.layers.movers() : [id];
       if (!multi && !general(list)) {
         const seg = segment(id);
-        m.drag = nearEnd ? { mode: 'turn', mid: W2.to(seg.c) } : { mode: 'move', p0: [px, py], x0: v(id + '.x'), z0: v(id + '.z') };
+        m.drag = nearEnd ? { mode: 'turn', mid: W2.to(seg.c) } : { mode: 'move', p0: [px, py], x0: b(id + '.x'), z0: b(id + '.z') };
         return;
       }
       // The selection, or an object inside a group: moved in the space, through its groups.
@@ -1005,7 +1039,7 @@
         const cur = v(id + '.ry');
         if (Math.abs(wrap(ry + 180 - cur)) < Math.abs(wrap(ry - cur))) ry = wrap(ry + 180);
         if (snap) ry = snapTo(ry, SNAP_DEG);
-        setv(id + '.ry', wrap(ry));
+        setv(id + '.ry', wrap(ry - offOf(id + '.ry')));
       } else if (m.drag.mode === 'moveall') {
         const k = 1 / m.view.s;
         let dx = (px - m.drag.p0[0]) * k, dz = (py - m.drag.p0[1]) * k;
@@ -1172,7 +1206,7 @@
     undoFit,
     get canUndoFit() { return !!lastFit; },
     // For tests: the picture box (-1..1) everything showing covers now, [x0, x1, y0, y1].
-    bounds: () => fitBounds(fitItems(), camNow(), flatCam()),
+    bounds: () => fitBounds(fitItems(), camBase(), flatCam()),
     viewButtons,
     mapFor,
     paint,

@@ -52,7 +52,7 @@
       </div>
     </div>
     <div id="load" title="Load: how much of each frame the page's own work uses, and frames per second. A browser page cannot see the whole computer's CPU. Turns pink above 70% or below 50 fps.">
-      <div id="cpu"><i></i></div><span id="cpuText">–</span>
+      <div id="cpu"><i></i></div><span id="cpuText">–</span><span id="anCost" hidden title="The transient and pitch analysers' share of the audio thread (Setup), or what the Live device sends"></span>
     </div>
   </div>
 </header>
@@ -188,6 +188,12 @@
       </section>
 
       <section class="sbox">
+        <h2>Transients and pitch</h2>
+        <div id="anSetup"></div>
+        <p class="hint">Each analyser runs only while its switch is on. A transient band can fire any button on each onset; its envelope, the pitch, the note and the confidence are sources an LFO can follow (the LFO pane's source menu). From the Live device, the analyses are done in Max and nothing runs here.</p>
+      </section>
+
+      <section class="sbox">
         <h2>Audio bands</h2>
         <div id="bands"></div>
         <p class="hint">Each band pushes one setting on every effect of that kind. The amounts are in Perform, in the Clips pane.</p>
@@ -223,6 +229,8 @@
 <script src="src/mididebug.js"></script>
 <script src="src/tempo.js"></script>
 <script src="src/link.js"></script>
+<script src="src/analysis-dsp.js"></script>
+<script src="src/analysis.js"></script>
 <script src="src/clips.js"></script>
 <script src="src/scene.js"></script>
 <script src="src/format.js"></script>
