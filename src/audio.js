@@ -12,6 +12,7 @@
   el.preload = 'auto';
 
   let ctx = null;
+  let source = null;  // the song element's node in the graph
   let analyser = null;
   let tap = null;
   let bins = null;
@@ -56,7 +57,7 @@
   function ensureGraph() {
     if (!ctx) {
       ctx = new (window.AudioContext || window.webkitAudioContext)();
-      const src = ctx.createMediaElementSource(el);
+      const src = (source = ctx.createMediaElementSource(el));
       analyser = ctx.createAnalyser();
       analyser.fftSize = 2048;
       analyser.smoothingTimeConstant = 0.5;
@@ -144,6 +145,13 @@
       }
       if (this.duration) el.currentTime = Math.max(0, Math.min(this.duration, t));
     },
+
+    // The audio graph's context (made now if need be), for the transient and pitch
+    // analysers (analysis.js); node() is the song's own node to listen to, or null
+    // without a song file.
+    context() { ensureGraph(); return ctx; },
+    node() { if (!loaded) return null; ensureGraph(); return source; },
+    get graphReady() { return !!ctx; },
 
     // Levels of three bands, 0..1 each: bass (below 150 Hz), mid (150 Hz-2 kHz)
     // and high (2-12 kHz). Each jumps up on a hit and falls back smoothly; the

@@ -13,8 +13,13 @@
 // mapped, automated and modulated like any other: shape, sync, rate (Hz), div
 // (tempo-synced, 1/32 to 16 bars, on MV.tempo's beat, so Live's when linked),
 // phase, width (the square's pulse width), smooth, fade (fade-in, seconds after a
-// restart) and amount. Its restart (free / pad / scene / bar) and its targets are
-// in the saved config. A target is { k, v, depth (-1..1), pol ('c' centred,
+// restart) and amount. Its restart (free / pad / scene / bar), its source and its
+// targets are in the saved config. The source is its own wave ('wave'), or one of
+// the transient and pitch analysers' outputs (analysis.js: 'env.full', 'env.low',
+// 'env.mid', 'env.high', 'pitch', 'note', 'conf'), 0..1, which it then follows
+// instead (-1..1 like a wave, so a one-sided target moves by the value times its
+// depth); smooth, fade and amount still apply. The button 'lfo<n>.restart' starts
+// LFO n's cycle again (an onset can fire it). A target is { k, v, depth (-1..1), pol ('c' centred,
 // 'u' one-sided) } where k says how v picks slider ids:
 //   id    v is one slider id
 //   pre   every slider whose id starts with v: 'o3.' everything on object 3,
@@ -44,6 +49,7 @@
   // Tempo-synced lengths: beats, or (negative) bars of the time signature.
   const DIVS = [['1/32', 1 / 8], ['1/16', 1 / 4], ['1/8', 1 / 2], ['1/4', 1], ['1/2', 2], ['1 bar', -1], ['2 bars', -2], ['4 bars', -4], ['8 bars', -8], ['16 bars', -16]];
   const RETRIG = [['free', 'Free'], ['pad', 'Pad press'], ['scene', 'Scene launch'], ['bar', 'Every bar']];
+  const SRCS = ['wave', 'env.full', 'env.low', 'env.mid', 'env.high', 'pitch', 'note', 'conf'];
   const pct = (v) => Math.round(v * 100) + '%';
   const LFO_PARAMS = [
     { id: 'shape', label: 'Shape', min: 0, max: SHAPES.length - 1, def: 0, fmt: (v) => SHAPES[Math.round(v)] },
@@ -64,7 +70,7 @@
 
   function blank() {
     const c = { lfos: [], macros: [] };
-    for (let i = 0; i < NL; i++) c.lfos.push({ retrig: 'free', targets: [] });
+    for (let i = 0; i < NL; i++) c.lfos.push({ retrig: 'free', src: 'wave', targets: [] });
     for (let i = 0; i < NM; i++) c.macros.push({ name: 'Macro ' + (i + 1), maps: [] });
     return c;
   }
@@ -76,6 +82,7 @@
     (Array.isArray(raw.lfos) ? raw.lfos : []).slice(0, NL).forEach((l, i) => {
       if (!l) return;
       if (RETRIG.some((r) => r[0] === l.retrig)) c.lfos[i].retrig = l.retrig;
+      if (SRCS.includes(l.src)) c.lfos[i].src = l.src;
       for (const t of Array.isArray(l.targets) ? l.targets : []) {
         if (!t || !['id', 'pre', 'card', 'list', 'each', 'type'].includes(t.k)) continue;
         if (t.k === 'list' ? !Array.isArray(t.v) : typeof t.v !== 'string') continue;
@@ -99,7 +106,7 @@
   // The config without the caches kept on targets.
   function plain() {
     return {
-      lfos: cfg.lfos.map((l) => ({ retrig: l.retrig, targets: l.targets.map((t) => { const x = { k: t.k, v: t.v, depth: t.depth, pol: t.pol }; if (t.name) x.name = t.name; return x; }) })),
+      lfos: cfg.lfos.map((l) => Object.assign({ retrig: l.retrig }, l.src !== 'wave' ? { src: l.src } : {}, { targets: l.targets.map((t) => { const x = { k: t.k, v: t.v, depth: t.depth, pol: t.pol }; if (t.name) x.name = t.name; return x; }) })),
       macros: cfg.macros.map((m) => ({ name: m.name, maps: m.maps.map((x) => ({ id: x.id, min: x.min, max: x.max })) })),
     };
   }
@@ -131,7 +138,7 @@
   // (load) keeps the same objects so they still see its names.
   function adopt(raw) {
     const c = clean(raw);
-    cfg.lfos.forEach((l, i) => { l.retrig = c.lfos[i].retrig; l.targets = c.lfos[i].targets; });
+    cfg.lfos.forEach((l, i) => { l.retrig = c.lfos[i].retrig; l.src = c.lfos[i].src; l.targets = c.lfos[i].targets; });
     cfg.macros.forEach((m, i) => { m.name = c.macros[i].name; m.maps = c.macros[i].maps; });
   }
 
@@ -275,6 +282,13 @@
     return d < 0 ? -d * MV.tempo.bar : d;
   }
 
+  // LFO i (0-based) starts its cycle again now (its restart button, which an onset can fire).
+  function restart(i) {
+    const s = st[i];
+    if (!s) return;
+    s.ph = 0; s.t = 0; s.from = MV.tempo.beat();
+  }
+
   // Restart the LFOs set to restart on this kind of event ('pad' / 'scene').
   function trigger(kind) {
     let beat = null;
@@ -314,7 +328,8 @@
     }
     x += v(i, 'phase');
     s.x = x;
-    const raw = wave(shape, x, v(i, 'width'), i);
+    // Following an analyser (analysis.js) instead of its own wave: 0..1 as -1..1.
+    const raw = l.src !== 'wave' ? (MV.analysis ? 2 * MV.analysis.value(l.src) - 1 : -1) : wave(shape, x, v(i, 'width'), i);
     const sm = v(i, 'smooth');
     const tau = sm * sm;
     if (s.y == null || tau <= 0) s.y = raw;
@@ -442,6 +457,14 @@
     say('');
     changed();
     return x;
+  }
+  // LFO n (1..8) follows its wave ('wave') or an analyser's output (SRCS).
+  function setSource(n, src) {
+    const l = cfg.lfos[n - 1];
+    if (!l || !SRCS.includes(src)) return;
+    l.src = src;
+    st[n - 1].y = null;
+    changed();
   }
   function removeTarget(n, t) {
     const l = cfg.lfos[n - 1];
@@ -595,7 +618,13 @@
       rt.setAttribute('aria-label', 'LFO ' + n + ' restart');
       for (const [id, name] of RETRIG) rt.add(new Option(id === 'free' ? 'Free' : 'Restart: ' + name.toLowerCase(), id));
       rt.addEventListener('change', () => { cfg.lfos[i].retrig = rt.value; changed(); });
-      top.append(mode, P.learnDot(lid(n, 'sync'), 'LFO ' + n + ' sync'), rt);
+      const sr = el('select', 'lfosrc');
+      sr.title = 'What it follows: its own wave, or a transient or pitch analyser (Setup)';
+      sr.setAttribute('aria-label', 'LFO ' + n + ' source');
+      sr.add(new Option('Wave', 'wave'));
+      for (const [id, name] of (MV.analysis ? MV.analysis.OUTPUTS : [])) sr.add(new Option(name, id));
+      sr.addEventListener('change', () => setSource(n, sr.value));
+      top.append(mode, P.learnDot(lid(n, 'sync'), 'LFO ' + n + ' sync'), rt, sr);
       const rows = el('div', 'lforows');
       for (const p of LFO_PARAMS) if (p.id !== 'sync') rows.append(P.row(lid(n, p.id)));
       const tg = el('div', 'tgts');
@@ -620,7 +649,7 @@
       tg.append(th, list);
       pane.append(scope, top, rows, tg);
       box.append(pane);
-      ui.lfos.push({ pane, scope, g: scope.getContext('2d'), hz, sy, rt, list, rows });
+      ui.lfos.push({ pane, scope, g: scope.getContext('2d'), hz, sy, rt, sr, mode, list, rows });
     }
     ui.note = el('p', 'hint modnote');
     ui.note.setAttribute('aria-live', 'polite');
@@ -779,13 +808,17 @@
       L.hz.classList.toggle('on', !sync);
       L.sy.classList.toggle('on', sync);
       const shape = Math.round(P.values[lid(n, 'shape')]);
-      for (const [p, show] of [['rate', !sync], ['div', sync], ['width', shape === 4]]) {
+      const own = cfg.lfos[i].src === 'wave'; // its own wave; else it follows an analyser
+      for (const [p, show] of [['shape', own], ['rate', own && !sync], ['div', own && sync], ['phase', own], ['width', own && shape === 4]]) {
         const r = P.rowParts(lid(n, p));
         if (r) r.row.hidden = !show;
       }
+      L.mode.hidden = !own;
+      L.rt.hidden = !own;
       L.syncShown = sync;
       L.shapeShown = shape;
       L.rt.value = cfg.lfos[i].retrig;
+      L.sr.value = cfg.lfos[i].src;
       if (i === sel) fillTargets(L, n);
     });
     ui.modBtn.classList.toggle('on', modulating);
@@ -902,6 +935,19 @@
     g.fillStyle = '#2a2833';
     g.fillRect(0, H / 2, W, 1);
     const s = st[sel];
+    if (cfg.lfos[sel].src !== 'wave') {
+      // Following an analyser: its last few seconds, newest on the right.
+      const hist = s.hist || (s.hist = []);
+      hist.push(s.out);
+      if (hist.length > W) hist.splice(0, hist.length - W);
+      g.strokeStyle = '#3ff0d0';
+      g.lineWidth = 1.5;
+      g.beginPath();
+      hist.forEach((y, k) => { const px = W - hist.length + k, yy = H / 2 - y * (H / 2 - 5); if (k) g.lineTo(px, yy); else g.moveTo(px, yy); });
+      g.stroke();
+      return;
+    }
+    s.hist = null;
     const x0 = Math.floor(s.x);
     const width = P.values[lid(n, 'width')];
     g.strokeStyle = '#3ff0d0';
@@ -1061,6 +1107,7 @@
       openPane = opts.open || (() => {});
       onBuilt = opts.onBuilt || (() => {});
       P.button('ui.modulate', () => setModulate());
+      for (let n = 1; n <= NL; n++) P.button(lid(n, 'restart'), () => restart(n - 1));
       P.button('ui.macromap', () => setMacroMap());
       wireModes();
       refreshLocks();
@@ -1082,6 +1129,9 @@
     out(n) { const s = st[n - 1]; return s ? { raw: s.raw, out: s.out, amp: s.amp || 0, x: s.x } : null; },
     wave,
     addTarget, removeTarget, setTarget, findTarget,
+    setSource,
+    restart: (n) => restart(n - 1),
+    SRCS,
     setRetrig(n, kind) { const l = cfg.lfos[n - 1]; if (l && RETRIG.some((r) => r[0] === kind)) { l.retrig = kind; changed(); } },
     resolve: (t) => resolve(Object.assign({}, t)).slice(),
     describe,

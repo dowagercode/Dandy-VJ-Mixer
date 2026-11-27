@@ -98,6 +98,7 @@
     $('modpane').hidden = !(open.lfo || open.macros);
     if (open.lfo || open.macros) MV.mod.build();
     $('setup').hidden = !setup;
+    if (setup) MV.analysis.build(); // the transient and pitch box, made the first time Setup shows
     $('view').hidden = setup;
     // style.css lays the panes out by mode and by which are open.
     for (const m in MODES) document.body.classList.toggle('mode-' + m, m === mode);
@@ -1373,6 +1374,7 @@
     const def = FX.switchDefault(id); // an effect's On switch, in a chain right now
     if (def != null) return !!P.opt(id, def);
     if (id === 'scene.auto') return !!P.opt(id, false);
+    if (id === 'an.onsets' || id === 'an.pitch') return MV.analysis.on(id.slice(3));
     if (/^o\d+\.show$/.test(id)) return MV.clips.visible(id.slice(0, -5));
     if (/^o\d+\.frame\.on$/.test(id)) return P.values[id] >= 0.5;
     if (/^[og]\d+\.3d$/.test(id)) return MV.layers.is3d(id.slice(0, -3));
@@ -1624,6 +1626,8 @@
     { label: 'Record arrangement', id: 'arr.rec', keys: 'R' },
     { label: 'Record output', id: 'rec.out', keys: '⇧R' },
     { label: 'Fit arrangement to screen', id: 'out.fit' },
+    { label: 'Transients (onset detection) on / off', id: 'an.onsets' },
+    { label: 'Pitch detection on / off', id: 'an.pitch' },
     { label: 'Follow arrangement', id: 'arr.follow' },
     { label: 'Arrangement: Latch / Touch', id: 'arr.touch' },
     { label: 'Arrangement: Punch in/out', id: 'arr.punch' },
@@ -1653,6 +1657,9 @@
     push({ label: 'Connect to Live', kind: 'action', run: () => MV.link.connect() });
     push({ label: 'Follow Live tempo', kind: 'action', value: () => (P.opt('link.follow', true) ? 'on' : 'off'),
       run: () => { P.setOpt('link.follow', !P.opt('link.follow', true)); MV.link.syncSetup(); } });
+    for (const [s, name] of MV.analysis.SOURCES) {
+      push({ label: 'Transients and pitch listen to: ' + name.replace('…', ''), kind: 'action', value: () => (MV.analysis.source === s ? 'on' : ''), run: () => MV.analysis.setSource(s) });
+    }
     push({ label: 'Fullscreen', kind: 'action', keys: 'F', run: fullscreen });
     push({ label: 'LFO pane', kind: 'action', run: () => { if (mode === 'setup') setMode('perform'); togglePane('lfo'); } });
     push({ label: 'Macros pane', kind: 'action', run: () => { if (mode === 'setup') setMode('perform'); togglePane('macros'); } });
@@ -1773,6 +1780,7 @@
     MV.arr.tick();
     MV.tempo.tick(); // launches waiting for this beat fire before the clips tick
     MV.clips.tick();
+    MV.analysis.tick(); // transient envelopes and the pitch, before the modulation reads them
 
     const lv = MV.audio.bands(dt);
     pushBands(lv);
@@ -1888,6 +1896,7 @@
       open: (which) => { if (mode === 'setup') setMode('perform'); if (!panes()[which]) togglePane(which, true); },
       onBuilt: () => midiHost.onMaps(),
     });
+    MV.analysis.init({ box: $('anSetup'), cost: $('anCost'), onBuilt: () => midiHost.onMaps() });
     MV.arr.init({ root: $('arrange'), repaint: () => MV.clips.repaint() });
     buildLayout();
     buildTopbar();
@@ -2008,6 +2017,16 @@
       get selected() { return selected; },
       get mapping() { return mapping; },
       tick() { frame(performance.now(), true); }, // for tests: one frame without waiting for the browser
+      // Fire a button as a MIDI note would (a transient's trigger): an action, or a
+      // pad or scene pressed and let go.
+      fire(id) {
+        const t = midiHost.target(id);
+        if (!t) return false;
+        if (t.fire) t.fire();
+        else if (t.press) { t.press(); setTimeout(() => { if (t.release) t.release(); }, 60); }
+        else return false;
+        return true;
+      },
     };
     MV.push2.init({ button: $('pushScreen'), note: $('pushNote'), picture: $('pushPicture'), mirror: $('pushMirror'), mirrorButton: $('pushMirrorBtn'), diag: $('midiDiag') });
     last = performance.now();

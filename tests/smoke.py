@@ -30,11 +30,15 @@ class LiveStub:
     a second. It answers "who are you" (Find) and time pings, these on a clock
     OFFSET ms away from real time and DELAY seconds late each way, as across a
     network. It keeps what the page sends, the Host each page asked for, and how
-    many pages are connected."""
+    many pages are connected.
+    Transients and pitch: it answers the page's 'analyse' (kept in analyses) with what
+    it will send, then one onset for each band wanted, stamped 400 ms before its
+    clock's now, and a 220 Hz pitch stamped now, as the device would."""
     CODE, OFFSET, DELAY = "123456", 1234567.0, 0.015
     def __init__(self, port):
         self.port, self.got, self.done, self.srv = port, [], threading.Event(), None
         self.t0, self.hosts, self.hellos, self.active, self.lock = time.time(), [], [], 0, threading.Lock()
+        self.analyses = []
     def clock(self):
         return (time.time() - self.t0) * 1000 + self.OFFSET
     def start(self):
@@ -87,10 +91,14 @@ class LiveStub:
                     buf += d
                 except socket.timeout:
                     pass
-                while len(buf) >= 6 and len(buf) >= 6 + (buf[1] & 0x7F):
-                    n, mask = buf[1] & 0x7F, buf[2:6]
-                    op, payload = buf[0] & 0x0F, bytes(b ^ mask[i % 4] for i, b in enumerate(buf[6:6 + n]))
-                    buf = buf[6 + n:]
+                while len(buf) >= 6:
+                    n, at = buf[1] & 0x7F, 2
+                    if n == 126:  # a longer message: a 16-bit length
+                        n, at = int.from_bytes(buf[2:4], "big"), 4
+                    if len(buf) < at + 4 + n: break
+                    mask = buf[at:at + 4]
+                    op, payload = buf[0] & 0x0F, bytes(b ^ mask[i % 4] for i, b in enumerate(buf[at + 4:at + 4 + n]))
+                    buf = buf[at + 4 + n:]
                     if op == 8: return
                     if op != 1: continue
                     m = json.loads(payload)
@@ -103,9 +111,17 @@ class LiveStub:
                             else: close(4001, "pairing code needed")
                             return
                         paired = True
-                        frame({"type": "hello", "device": "video-mixer-link", "version": 2, "port": self.port, "levels": False, "network": True, "name": "stub-live"})
+                        frame({"type": "hello", "device": "video-mixer-link", "version": 2, "port": self.port, "levels": False, "network": True, "name": "stub-live", "analysis": True})
                     elif m.get("type") == "time" and paired:
                         threading.Thread(target=answer, args=(m,), daemon=True).start()
+                    elif m.get("type") == "analyse" and paired:
+                        self.analyses.append(m)
+                        on = m.get("onsets") or {}
+                        frame({"type": "analyse", "onsets": sorted(on), "pitch": bool(m.get("pitch")), "off": {}})
+                        for band in sorted(on):
+                            frame({"type": "onset", "t": round(self.clock() - 400, 1), "band": band, "strength": 1.5})
+                        if m.get("pitch"):
+                            frame({"type": "pitch", "t": round(self.clock(), 1), "hz": 220.0, "conf": 0.95})
                     elif paired:
                         self.got.append(m)
         except OSError:
@@ -121,6 +137,10 @@ class LiveStub:
         t0 = time.time()
         while len(self.got) < n and time.time() - t0 < secs: time.sleep(0.05)
         return [m.get("type") for m in self.got]
+    def wait_analyse(self, test, secs=5):
+        t0 = time.time()
+        while not (self.analyses and test(self.analyses[-1])) and time.time() - t0 < secs: time.sleep(0.05)
+        return self.analyses[-1] if self.analyses else None
     def wait_active(self, n, secs=3):
         t0 = time.time()
         while self.active != n and time.time() - t0 < secs: time.sleep(0.05)
@@ -365,6 +385,19 @@ CHECKS = [
         /^Connected to Live on localhost, port \\d+ · \\d+ ms · 97 BPM/.test(document.querySelector('#linkSetup .linkstatus').textContent)])""" % ((stub.t0 * 1000 - stub.OFFSET,) * 2)), [True, True, True]),
     ("  ...Play goes to it", "(MV.params.setOpt('link.transport', true), MV.mixer.togglePlay(), MV.params.setOpt('link.transport', false), true)", True),
     ("  ...and it gets 'play'", lambda: stub.wait_for(1), ["play"]),
+    # transients and pitch from the Live device: nothing runs in the browser; the page asks for what it wants
+    ("Live device as the analysers' source: the page asks it for transients (each band's settings) and pitch, no worklet runs", """(MV.analysis.reset(), MV.analysis.setSource('live'),
+        MV.params.setOpt('onset.low.fire', 'clear'), MV.analysis.setOn('onsets', true), MV.analysis.setOn('pitch', true), [MV.analysis.node('onsets'), MV.analysis.node('pitch'), MV.analysis.connected])""", [None, None, False]),
+    ("  ...the stand-in was asked", lambda: (lambda a: a and [sorted((a.get("onsets") or {}).keys()), a.get("pitch"), a["onsets"]["low"]]) (stub.wait_analyse(lambda a: a.get("pitch") and a.get("onsets"))),
+     [["full", "high", "low", "mid"], True, {"sens": 0.5, "gap": 100}]),
+    ("  ...its onsets and pitch drive the same outputs: counts, the note, the low band's trigger fired", WAIT % "MV.analysis.count('low') >= 1 && MV.analysis.count('high') >= 1 && MV.analysis.pitch.name === 'A3' && MV.analysis.pitch.conf === 0.95", True),
+    ("  ...placed on the page's clock by the device clock's offset: the onset 400 ms before the pitch", """(() => { const d = MV.analysis.pitch.at - MV.analysis.lastAt('low');
+        return [d > 340 && d < 460 || d, performance.now() - MV.params.firedAt('clear') < 5000, MV.mixer.tick() || MV.analysis.value('pitch').toFixed(3),
+          /^Live device sends: transients full, high, low, mid · pitch/.test(document.querySelector('#anSetup .anlive').textContent) || document.querySelector('#anSetup .anlive').textContent,
+          document.getElementById('anCost').textContent]; })()""", [True, True, "0.438", True, "Live: onsets, pitch"]),
+    ("  ...switched off, the page tells it", "(MV.analysis.setOn('onsets', false), MV.analysis.setOn('pitch', false), MV.params.setOpt('onset.low.fire', ''), true)", True),
+    ("  ...the stand-in hears nothing is wanted", lambda: (lambda a: [a.get("onsets"), a.get("pitch")])(stub.wait_analyse(lambda a: not a.get("pitch"))), [None, False]),
+    ("  ...tidy", "(MV.analysis.setSource('song'), MV.analysis.reset(), [MV.analysis.source, document.getElementById('anCost').hidden])", ["song", True]),
     ("Find: saved hosts and the list asked, 'who are you' answered with the name and that a code is needed", """(MV.params.setOpt('link.hosts', ['127.0.0.1']),
         MV.link.find({hosts: ['127.0.0.3', '127.0.0.4']}).then(f => [f.map(d => [d.host, d.name, d.code]).sort(), MV.link.finding,
           document.querySelectorAll('#linkSetup .linkfoundlist button').length, /^Done\\. Found 2/.test(document.querySelector('#linkSetup .linkfind .hint').textContent)]))""",
@@ -2047,6 +2080,86 @@ MOD_CHECKS = [
         MV.mixer.togglePane('lfo', false); MV.mixer.togglePane('macros', false); MV.mod.manual = false; return [MV.mod.modulating, MV.mod.macroMapping, document.getElementById('modpane').hidden]; })()""", [False, False, True]),
 ]
 
+# Transients and pitch (src/analysis.js, src/analysis-dsp.js). Synthetic audio: the
+# sums on the main thread (MV.analysis.offline) for exact onset times per band, and
+# the real AudioWorklets fed by oscillators and buffers (MV.analysis.useNode).
+AN_HELPERS = """
+window.aSr = 48000;
+window.aRnd = (seed) => () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296 * 2 - 1; };
+window.aTrain = (times, kind, len) => { const x = new Float32Array(Math.round(len * aSr)); const r = aRnd(7);
+  for (const t of times) { const s0 = Math.round(t * aSr);
+    for (let i = 0; i < 0.25 * aSr && s0 + i < x.length; i++) { const tt = i / aSr;
+      const env = Math.min(1, tt / (kind === 'kick' ? 0.005 : 0.002)) * Math.min(1, (0.25 - tt) / 0.08);
+      const v = kind === 'kick' ? Math.sin(2 * Math.PI * 55 * tt) * Math.exp(-tt / 0.12) * 0.7 : kind === 'hat' ? r() * Math.exp(-tt / 0.02) * 0.6 : 0;
+      x[s0 + i] += kind === 'click' ? (i < 2 ? 0.8 : 0) : v * env; } }
+  if (kind === 'hat') { let a = 0, b = 0; for (let i = 0; i < x.length; i++) { const d = x[i] - a; a = x[i]; x[i] = d - b; b = d; } }
+  return x; };
+window.aBy = (ev) => { const o = {}; for (const e of ev) (o[e.band] = o[e.band] || []).push(e.t); return o; };
+window.aNear = (got, want, tol) => !!got && got.length === want.length && want.every((t, i) => Math.abs(got[i] - t) < (tol || 0.012));
+window.aTone = (f, len, amp) => { const x = new Float32Array(Math.round(len * aSr)); for (let i = 0; i < x.length; i++) x[i] = Math.sin(2 * Math.PI * f * i / aSr) * amp; return x; };
+window.aNoise = (len, amp) => { const r = aRnd(3); const x = new Float32Array(Math.round(len * aSr)); for (let i = 0; i < x.length; i++) x[i] = r() * amp; return x; };
+window.aBuf = (x, loop) => { const c = MV.audio.context(); const b = c.createBuffer(1, x.length, c.sampleRate); b.copyToChannel(x, 0);
+  const n = c.createBufferSource(); n.buffer = b; n.loop = !!loop; n.start(); return n; };
+true
+"""
+AN_CHECKS = [
+    ("analysis: off by default, no worklet; Setup's box (made on first show) has four bands and the pitch", "(eval(" + json.dumps(AN_HELPERS) + "), MV.mixer.setMode('setup'), " + """[MV.analysis.on('onsets'), MV.analysis.on('pitch'),
+        MV.analysis.node('onsets'), MV.analysis.node('pitch'), MV.analysis.connected, document.getElementById('anCost').hidden, document.querySelectorAll('#anSetup .anband').length,
+        document.querySelectorAll('#anSetup .row input[type=range]').length, !!document.querySelector('#anSetup [data-learn="an.onsets"]') && !!document.querySelector('#anSetup [data-learn="an.pitch"]'),
+        Array.from(document.getElementById('anSrc').options).map(o => o.value)])""",
+     [False, False, None, None, False, True, 4, 20, True, ["song", "input", "live"]]),
+    ("analysis: a click train: onsets at the clicks in every band (within 12 ms)", """(() => { const by = aBy(MV.analysis.offline('onsets', aTrain([0.5, 1, 1.5, 2, 2.5], 'click', 3), aSr));
+        return MV.analysis.BANDS.map(b => b + ' ' + aNear(by[b], [0.5, 1, 1.5, 2, 2.5])); })()""", ["full true", "low true", "mid true", "high true"]),
+    ("  ...kicks: the low band at each kick, the high band nothing; hats: the other way round", """(() => { const k = aBy(MV.analysis.offline('onsets', aTrain([0.5, 1.5, 2.5], 'kick', 3), aSr));
+        const h = aBy(MV.analysis.offline('onsets', aTrain([0.75, 1.25, 1.75, 2.25], 'hat', 3), aSr));
+        return [aNear(k.low, [0.5, 1.5, 2.5]), k.high || null, aNear(h.high, [0.75, 1.25, 1.75, 2.25]), h.low || null, aNear(k.full, [0.5, 1.5, 2.5])]; })()""", [True, None, True, None, True]),
+    ("  ...the minimum gap and the sensitivity", """(() => { const x = aTrain([0.5, 0.55, 1, 1.05], 'click', 1.5);
+        const a = aBy(MV.analysis.offline('onsets', x, aSr, {full: {gap: 0.02}})).full, b = aBy(MV.analysis.offline('onsets', x, aSr, {full: {gap: 0.1}})).full;
+        const quiet = aTrain([0.5, 1], 'click', 1.5).map(v => v * 0.25); const lo = aBy(MV.analysis.offline('onsets', quiet, aSr, {full: {sens: 0}})).full, hi = aBy(MV.analysis.offline('onsets', quiet, aSr, {full: {sens: 1}})).full;
+        return [a && a.length, b && b.length, lo || null, hi && hi.length]; })()""", [4, 2, None, 2]),
+    ("analysis: pitch of a 220 Hz sine is A3, clear; noise has low confidence", """(() => { const t = MV.analysis.offline('pitch', aTone(220, 0.5, 0.5), aSr).pop();
+        const n = MV.analysis.offline('pitch', aNoise(1, 0.3), aSr); const s = MV.analysis.offline('pitch', aTone(523.25, 0.5, 0.3), aSr).pop();
+        return [Math.abs(t.hz - 220) < 0.2, MV.analysis.noteName(69 + 12 * Math.log2(t.hz / 440)), t.clarity > 0.95, Math.max(...n.map(e => e.clarity)) < 0.3, MV.analysis.noteName(69 + 12 * Math.log2(s.hz / 440))]; })()""",
+     [True, "A3", True, True, "C5"]),
+    ("analysis: Pitch on, through the real worklet: a 220 Hz oscillator reads A3 with high confidence", WAIT % """(window._an1 || (window._an1 = (MV.analysis.reset(), window._osc = MV.audio.context().createOscillator(), _osc.frequency.value = 220, window._og = MV.audio.context().createGain(),
+        _og.gain.value = 0.5, _osc.connect(_og), _osc.start(), MV.analysis.useNode(_og), MV.analysis.setOn('pitch', true), 1))) && MV.analysis.pitch.name === 'A3' && MV.analysis.pitch.conf > 0.9""", True),
+    ("  ...Setup shows the note; its cost shows by the load meter", WAIT % """/^A3 · \\d+%$/.test(document.querySelector('#anSetup .annote').textContent) && /^Pitch \\d+\\.\\d%$/.test(document.getElementById('anCost').textContent)
+        && !document.getElementById('anCost').hidden && MV.analysis.blocks('pitch') > 0 && !!MV.analysis.node('pitch')""", True),
+    ("  ...pitch and note are modulation sources: an LFO following them moves a slider", """(() => { mclear(); mreset(2); MV.params.set('mix', 0); MV.mod.setSource(2, 'pitch');
+        MV.mod.addTarget(2, {k: 'id', v: 'mix', depth: 1, pol: 'u'}); MV.mixer.tick(); MV.mod.step(0); const a = MV.params.values.mix; MV.mod.setSource(2, 'note'); MV.mod.step(0); const b = MV.params.values.mix;
+        MV.mod.setSource(2, 'conf'); MV.mod.step(0); const c = MV.params.values.mix; return [a.toFixed(2), b.toFixed(3), c > 0.85, MV.params.base.mix, MV.mod.config.lfos[1].src]; })()""",
+     ["0.44", "0.750", True, 0, "conf"]),
+    ("  ...noise: confidence drops, the note is held (the gate)", WAIT % """(window._an2 || (window._an2 = (window._nz = aBuf(aNoise(2, 0.3), true), MV.analysis.useNode(_nz), 1))) && MV.analysis.pitch.conf < 0.3 && MV.analysis.pitch.count > 5
+        && MV.analysis.pitch.name === 'A3' && document.querySelector('#anSetup .annote').classList.contains('held')""", True),
+    ("  ...off: its node is disconnected and stops working (no more reports from it)", """new Promise(r => { const n = MV.analysis.node('pitch'); MV.analysis.setOn('pitch', false); let late = 0;
+        n.port.onmessage = () => late++; setTimeout(() => r([MV.analysis.node('pitch'), MV.analysis.connected, late, document.getElementById('anCost').hidden, MV.analysis.value('pitch')]), 700); })""",
+     [None, False, 0, True, 0]),
+    ("analysis: Transients on: a click every half second through the worklet, a pad fired by each", WAIT % """(window._an3 || (window._an3 = (hideAll(), MV.analysis.reset(), window._ck = aBuf(aTrain([0.1], 'click', 0.5), true),
+        MV.analysis.useNode(_ck), MV.params.setOpt('onset.full.fire', 'pad.1'), MV.analysis.setOn('onsets', true), 1))) && MV.analysis.count('full') >= 3 && MV.analysis.count('high') >= 3""", True),
+    ("  ...the pad shows its object (its press toggles it)", WAIT % "MV.clips.shownIds().includes(oid(0))", True),
+    ("  ...the envelope modulates a slider (an LFO following it, one-sided)", WAIT % """(window._an4 || (window._an4 = (MV.params.setOpt('onset.full.fire', ''), mclear(), mreset(3), MV.mod.setSource(3, 'env.full'),
+        MV.mod.addTarget(3, {k: 'id', v: 'decay', depth: 0.5, pol: 'u'}), 1))) && MV.analysis.env('full') > 0.5 && MV.params.values.decay > MV.params.base.decay + 0.01""", True),
+    ("  ...flashes in Setup and on the top bar's beat dots", WAIT % "document.querySelector('#anSetup .anband[data-band=full] .anlamp').classList.contains('hit') && document.querySelector('#tempo .beats').classList.contains('hit')", True),
+    ("  ...a band switched off stays quiet", WAIT % """(window._an5 || (window._an5 = (MV.params.setOpt('onset.high.on', false), MV.analysis.sync(), window._hc = MV.analysis.count('high'),
+        window._fc = MV.analysis.count('full') + 2, 1))) && MV.analysis.count('full') >= _fc && MV.analysis.count('high') === _hc""", True),
+    ("  ...settings are saved", WAIT % """(window._an6 || (window._an6 = (MV.params.setOpt('onset.high.on', true), MV.params.set('onset.low.sens', 0.7), MV.params.set('pitch.lo', 40), MV.params.setOpt('onset.mid.fire', 'clear'), MV.analysis.setSource('song'), 1))) &&
+        (s => s.values['onset.low.sens'] === 0.7 && s.values['pitch.lo'] === 40 && s.opts['onset.mid.fire'] === 'clear' && s.opts['an.onsets'] === true && s.opts['an.src'] === 'song' && s.opts.mod.lfos[2].src === 'env.full')(JSON.parse(localStorage.getItem('mv.mixer.v1')))""", True),
+    ("  ...off: disconnected, no more reports", """new Promise(r => { const n = MV.analysis.node('onsets'); MV.analysis.setOn('onsets', false); let late = 0;
+        n.port.onmessage = () => late++; setTimeout(() => r([MV.analysis.node('onsets'), MV.analysis.connected, late, MV.analysis.env('full'), document.getElementById('anCost').hidden]), 700); })""",
+     [None, False, 0, 0, True]),
+    ("analysis: with the Live device as the source the browser runs nothing, even switched on", """(MV.analysis.setSource('live'), MV.analysis.setOn('onsets', true), MV.analysis.setOn('pitch', true),
+        [MV.analysis.node('onsets'), MV.analysis.node('pitch'), MV.analysis.connected, /not connected/.test(document.querySelector('#anSetup .anlive').textContent)])""", [None, None, False, True]),
+    ("analysis: the switches are buttons (MIDI-learnable, lit), in the palette with the sources", """(() => { MV.analysis.setSource('song'); MV.analysis.setOn('onsets', false); MV.analysis.setOn('pitch', false);
+        MV.params.target('an.pitch').fire(); const a = MV.analysis.on('pitch'); MV.params.target('an.pitch').fire(); key('/'); const i = document.getElementById('palInput'); i.value = 'pitch detection'; i.dispatchEvent(new Event('input'));
+        const l = MV.palette.labels(); i.value = 'listen to'; i.dispatchEvent(new Event('input')); const l2 = MV.palette.labels(); i.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}));
+        return [a, MV.analysis.on('pitch'), MV.params.target('an.onsets').type, l[0], l2.filter(x => /^Transients and pitch listen to/.test(x)).length,
+          Array.from(document.querySelector('#anSetup .antrig').querySelectorAll('optgroup')).map(g => g.label)]; })()""",
+     [True, False, "button", "Pitch detection on / off", 3, ["Pads", "Scenes", "LFOs", "Other"]]),
+    ("analysis: tidy", """(() => { MV.analysis.useNode(null); for (const n of [_osc, _nz, _ck]) { try { n.stop(); } catch (e) {} } mclear(); for (let n = 1; n <= 8; n++) { MV.mod.setSource(n, 'wave'); mreset(n); }
+        for (const b of MV.analysis.BANDS) { MV.params.setOpt('onset.' + b + '.fire', ''); MV.params.setOpt('onset.' + b + '.on', true); } MV.params.reset('onset.low.sens'); MV.params.reset('pitch.lo');
+        MV.params.reset('mix'); MV.params.reset('decay'); MV.analysis.reset(); MV.mod.addTarget(8, {k: 'id', v: 'lfo7.phase', depth: 0.1}); MV.mixer.setMode('perform'); hideAll(); return [MV.analysis.on('onsets'), MV.analysis.on('pitch'), MV.analysis.connected]; })()""", [False, False, False]),
+]
+
 # Without a song file: the page is reloaded (so no song is loaded) and everything runs
 # on the silent clock. RELOAD[0] is set once the browser is connected.
 RELOAD = [None]
@@ -2242,9 +2355,17 @@ try:
         call("Runtime.evaluate", {"expression": "window._vids = " + json.dumps(vids) + ";" + HELPERS})
         return ready and (after == before or "localStorage differs: " + str(before)[:200] + " -> " + str(after)[:200])
     RELOAD[0] = reload
-    checks = CHECKS + (CLIP_CHECKS + BLEND_CHECKS + ARR_CHECKS + PP_CHECKS + OV_CHECKS + MOD_CHECKS + NOSONG_CHECKS if vids else [])
+    checks = CHECKS + (CLIP_CHECKS + BLEND_CHECKS + ARR_CHECKS + PP_CHECKS + OV_CHECKS + MOD_CHECKS + AN_CHECKS + NOSONG_CHECKS if vids else [])
     if os.environ.get("CHECKS_FILE"):  # debugging aid: run a JSON list of [name, js, want] instead
         checks = [tuple(c) for c in json.load(open(os.environ["CHECKS_FILE"]))]
+    if os.environ.get("CHECKS_RANGE"):  # debugging aid: "first|last;first|last…", name regexes; keeps the stand-in's steps
+        keep = []
+        for part in os.environ["CHECKS_RANGE"].split(";"):
+            a, b = part.split("|")
+            i = next(k for k, c in enumerate(checks) if re.search(a, c[0]))
+            j = next(k for k, c in enumerate(checks) if k >= i and re.search(b, c[0]))
+            keep += checks[i:j + 1]
+        checks = keep
     for name, js, want in checks:
         if callable(js):  # a step on this side: the stand-in Live device
             got = js()

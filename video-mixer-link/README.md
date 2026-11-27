@@ -1,6 +1,6 @@
 # video-mixer-link
 
-A Max for Live audio effect that links Ableton Live to the browser video mixer (`../index.html`). Put it on Live's master track and the mixer, open in Brave, follows Live's tempo, time signature and beat, and can take its bass / mid / high bands from Live's audio. The mixer can also start and stop Live and set its tempo.
+A Max for Live audio effect that links Ableton Live to the browser video mixer (`../index.html`). Put it on Live's master track and the mixer, open in Brave, follows Live's tempo, time signature and beat, and can take its bass / mid / high bands from Live's audio. The mixer can also start and stop Live and set its tempo. It can also do the mixer's transient and pitch detection in Max and send the results (the mixer's Setup, Transients and pitch, Listen to: Live device), so nothing of that runs in the browser.
 
 The audio passes through the device untouched. It works on any track; on the master the levels are the whole mix.
 
@@ -36,6 +36,7 @@ To check the device without the mixer, visit http://127.0.0.1:49731 in any brows
 - **Address line** (under the switches): with Network off, `Network off: pages on this computer only.` With it on, what to type on the other computer: `Other computers: 192.168.1.20 or MacBook-Air.local · port 49731 · code 123456`. The addresses are this computer's IPv4 addresses (Wi-Fi, Ethernet; not loopback, link-local 169.254.x.x or virtual adapters), checked every 10 seconds, so a new Wi-Fi network shows. The name is the Mac's Bonjour name (System Settings > General > Sharing > Local hostname), or on Windows the computer name. The Max window gets the same line.
 - **Pairing code**: six digits, made the first time Network is switched on and saved with the Live set (in a hidden parameter), so it stays the same from one session to the next. **New code** makes another one; pages paired with the old one are disconnected (a way to send another computer away).
 - **Meters B M H**: the three bands, as split: bass below 150 Hz, mid 150 Hz to 2 kHz, high above 2 kHz (two `cross~` crossovers, the same split as the mixer's own bands).
+- **Onsets** and **Pitch** (along the bottom): on (the default), the device sends transients and the track's pitch to mixer pages that ask for them (a page asks only while its own switches are on and its source is the Live device). Off, it sends none and tells the pages so; their Setup says "switched off on the device". Saved with the Live set.
 
 ## Protocol
 
@@ -44,7 +45,7 @@ JSON text messages over a WebSocket at `ws://127.0.0.1:<port>`, or, with Network
 Device to page:
 
 ```
-{"type":"hello","device":"video-mixer-link","version":2,"port":49731,"levels":true,"network":false,"name":"MacBook-Air.local"}
+{"type":"hello","device":"video-mixer-link","version":2,"port":49731,"levels":true,"network":false,"name":"MacBook-Air.local","analysis":true}
 {"type":"state","t":81234.5,"playing":true,"tempo":120,"num":4,"den":4,"beat":12.3456,"levels":[0.42,0.18,0.05]}
 ```
 
@@ -53,6 +54,10 @@ Device to page:
 
 - `time`: the answer to a time ping, `{"type":"time","id":3,"t0":1234.5,"t1":81234.567}`: the page's `t0` back, and `t1` the device's clock when it answered.
 - `who`: the answer to "who are you", `{"type":"who","device":"video-mixer-link","name":"MacBook-Air.local","code":true}`: the name and whether this page needs a code. That is all a page without the code can learn.
+- `hello` has `"analysis":true` from a device that can send transients and pitch (older ones leave it out, and the mixer says so).
+- `analyse`: the answer to the page's `analyse` (below), and again when the device's Onsets or Pitch switch changes: what this page will get. `{"type":"analyse","onsets":["full","low"],"pitch":true,"off":{"onsets":false,"pitch":false}}`; `off` says which the device's switches keep back.
+- `onset`: `{"type":"onset","t":81234.5,"band":"low","strength":1.4}` for each onset in a band the page asked for. `t` is the device's clock when the peak that made it was read, as in `state`, so the page places it with the same offset (an onset reaches the page a little after it happened; the envelope it starts is drawn from when it happened). `strength` is how far over the threshold (1 = just over).
+- `pitch`: `{"type":"pitch","t":81234.5,"hz":220.13,"conf":0.93}` at most every 20 ms while a page asked for pitch, `hz` 0 when fzero~ found none. `conf` (0 to 1) is how steady the last 150 ms of estimates are times how loud the track is.
 
 Page to device:
 
@@ -63,6 +68,9 @@ Page to device:
 {"type":"play"}               Live: start_playing
 {"type":"stop"}               Live: stop_playing
 {"type":"tempo","bpm":128}    Live: tempo (20 to 999)
+{"type":"analyse","onsets":{"low":{"sens":0.5,"gap":100},"high":{"sens":0.7,"gap":60}},"pitch":true}
+                              transients for these bands (sensitivity 0 to 1, minimum gap in ms) and pitch;
+                              "onsets":null and "pitch":false for none. Sent on connecting and when it changes
 ```
 
 Plain text `play`, `stop` and `tempo 128` work too, for trying it by hand (for example with `websocat ws://127.0.0.1:49731`). Anything else is ignored.
@@ -124,6 +132,9 @@ A home router may give a computer a new address now and then; the device's addre
 - `live.thisdevice` points a `live.path` at `live_set`; a `live.object` is asked `get current_song_time` every 16 ms and `get tempo`, `get is_playing`, `get signature_numerator`, `get signature_denominator` every 100 ms. live.object answers with the property's name and value (`tempo 120.`), so the script knows what each answer is without depending on the order of an object's outlets. The same live.object takes `call start_playing`, `call stop_playing` and `set tempo …` from the script.
 - `node.script video-mixer-link.js @autostart 1` runs the server: Node's own `http`, `crypto` and `os` modules, no npm packages, so there is nothing to install. On a Mac it asks `scutil` for the Bonjour name (run directly, not through a shell); elsewhere it uses the computer name. It answers the WebSocket handshake, reads and writes text frames, answers pings and closes, pings each page every 15 seconds and drops one that has stopped answering.
 - The Network switch, the hidden Pairing Code number box and the New code button go to the script as `network 0/1`, `code <n>` and `newcode`; the script sends `code <n>` back to the box when it makes a code, so Live saves it with the set, and `info …` to the address line. When the script starts it sends `ready`, and the patch answers with the code, the switches and then the port, right to left from one trigger.
+- **Transients**, in the script: each band's peak from `peakamp~ 16` (and the three together for the full band), in dB, has a slow mean and mean deviation (an envelope follower, about 0.3 s). An onset is a jump of more than 2 dB since the last reading, to above that mean by a threshold the page's sensitivity sets (4 to 14 dB, plus some of the deviation), louder than -60 dBFS, at least the page's minimum gap after the last one in that band. Each page has its own settings and gaps. Nothing is worked out while no page is connected, or with Onsets off.
+- **Pitch**: `fzero~` on the mono sum sends its frequency (its left outlet only) as `pitch <hz>` to the script, which keeps the last 150 ms of them for the confidence and sends at most one `pitch` message every 20 ms to the pages that asked. `fzero~` itself always runs (it is cheap); the Pitch switch stops the messages.
+- The Onsets and Pitch switches go to the script as `onsetsw 0/1` and `pitchsw 0/1`, and again on `ready`.
 - Why live.object and not `[transport]` or `[plugsync~]`: its answers carry their names, it is the same object that sets Live's tempo and transport, and `current_song_time` is exactly Live's position. Its answers come on Max's main thread, which can be a few milliseconds late when Live's screen is busy; the timestamp is taken when each answer reaches the script, and the mixer smooths what is left.
 
 ## Troubleshooting
@@ -145,6 +156,7 @@ Go through these in order; the mixer's status line says which it is.
 6. **The browser**: allow the page to reach devices on the local network if it asks (Chrome, Edge and Brave may). A Brave Shields setting does not block it.
 7. **Find finds nothing** while typing the address works: the network uses a subnet Find does not try (it tries 192.168.0/1.x, 10.0.0/1.x, 172.16.0.x and recent hosts' subnets). Typing the address is the sure way; once it worked, Find tries that subnet first.
 - **The browser's developer console shows "WebSocket connection to 'ws://127.0.0.1:49731/' failed"** while the device is not running: that is the browser noting each try, and a page cannot hide it. The mixer tries after 1, 2 and 4 seconds and then every 5 seconds. To stop it, switch off "Look for the Live device" in Setup.
+- **Transients from Live fire too often or too seldom**: the mixer's Setup sensitivity and minimum gap for each band go to the device, so set them there. The device works from 16 ms peaks, so two hits closer than about 30 ms count as one. **The note jumps about**: pitch detection wants one voice or instrument; on the master of a full mix fzero~ finds whatever is loudest. Put the device on the track with the voice instead (tempo and beat are Live's whichever track it is on; the levels and transients are then that track's), or raise the mixer's confidence gate.
 - **The bands feel too strong or too weak from Live**: the mixer reads -50 dBFS as nothing and -6 dBFS as full (`LIVE_FLOOR` and `LIVE_TOP` in `src/audio.js`). The Bass / Mid / High amounts in Perform still scale them.
 - The Max window (in Live: the device's title bar menu, or Max's Window menu once the device is open for editing) shows anything the script reports.
 

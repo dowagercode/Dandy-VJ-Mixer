@@ -17,6 +17,8 @@
 //                   'network <0|1>'            the "Network" switch (restarts the server)
 //                   'code <n>'                 the saved pairing code (0: none yet)
 //                   'newcode'                  the "New code" button
+//                   'pitch <hz>'               fzero~'s estimate of the track's pitch
+//                   'onsetsw <0|1>' / 'pitchsw <0|1>'  the "Onsets" and "Pitch" switches
 //   here -> Max     'lom set tempo <bpm>' / 'lom call start_playing' / 'lom call stop_playing'
 //                   'status <words…>'          the status line on the device
 //                   'info <words…>'            the address line: where other computers connect
@@ -33,9 +35,13 @@
 //                    can measure time between messages without its own frame delays.
 //                    {"type":"time","id":n,"t0":ms,"t1":ms} the answer to a time ping, t1 this
 //                    process's clock, so the page can tell the two clocks' offset and the delay
+//                    {"type":"analyse","onsets":[bands],"pitch":bool,"off":{...}} what it will
+//                    send that page, and {"type":"onset","t":ms,"band":"low","strength":1.4},
+//                    {"type":"pitch","t":ms,"hz":220.1,"conf":0.93}, to pages that asked
 //   browser -> here  {"type":"hello","code":"123456"} first (the code only needed from
 //                    another computer), {"type":"time","id":n,"t0":ms} now and then,
 //                    {"type":"play"} / {"type":"stop"} / {"type":"tempo","bpm":128}
+//                    {"type":"analyse","onsets":{"low":{"sens":0.5,"gap":100},…}|null,"pitch":bool}
 //                    (plain text 'play', 'stop', 'tempo 128' works too, for testing by hand)
 //   Refusals close the WebSocket with a reason the page shows: 4001 pairing code needed,
 //   4003 wrong pairing code (or the code was changed), 4029 too many wrong codes.
@@ -58,6 +64,9 @@ const TRIES = 5;                     // wrong codes from one address...
 const TRIES_ALL = 20;                // ...or from all addresses together...
 const TRY_WINDOW = 60000;            // ...within a minute lock pairing for that long
 const ADDR_EVERY = 10000;            // ms between looks at the network addresses (Wi-Fi changes)
+const PITCH_GAP = 20;                // ms between pitch messages to a page
+const PITCH_SPAN = 150;              // ms of fzero~ estimates the confidence looks at
+const AN_BANDS = ['full', 'low', 'mid', 'high'];
 
 // Close codes the page shows the reason of (4000-4999 are free for applications).
 const NEED_CODE = 4001, WRONG_CODE = 4003, TOO_MANY = 4029;
@@ -223,6 +232,8 @@ class Client {
     this.paired = true; // false until a page from another computer sends the code
     this.local = true;  // on this computer (no code needed)
     this.waiting = null;
+    this.wants = null;  // the analyses this page asked for (transients, pitch)
+    this.lastOnset = {}; // band -> when its last onset went to this page
     socket.on('data', (d) => this.data(d));
     socket.on('error', () => this.drop()); // a closed tab resets the socket: not worth a message
     socket.on('close', () => this.drop());
@@ -389,7 +400,7 @@ function createLink(opts) {
   }
 
   function hello() {
-    return { type: 'hello', device: 'video-mixer-link', version: 2, port, levels: levelsOn, network, name };
+    return { type: 'hello', device: 'video-mixer-link', version: 2, port, levels: levelsOn, network, name, analysis: true };
   }
 
   function state() {
@@ -594,6 +605,9 @@ function createLink(opts) {
         break;
       }
       case 'hello': if (from) from.send(hello()); break;
+      case 'analyse':
+        if (from) { from.wants = cleanWants(msg); from.send(analyseAck(from)); }
+        break;
       // A time ping: answered at once with this process's clock (see the page's link.js).
       case 'time': {
         const t0 = Number(msg.t0);
@@ -624,7 +638,102 @@ function createLink(opts) {
 
   function level(band, value) {
     const v = Number(value);
-    if (band in peaks && isFinite(v)) peaks[band] = Math.max(0, v);
+    if (!(band in peaks) || !isFinite(v)) return;
+    peaks[band] = Math.max(0, v);
+    if (!switches.onsets || !clients.size) return;
+    const t = now();
+    if (band === 'bass') {
+      detect('low', peaks.bass, t);
+      // the whole track, once per round of the three bands
+      detect('full', Math.sqrt(peaks.bass * peaks.bass + peaks.mid * peaks.mid + peaks.high * peaks.high), t);
+    } else detect(band, peaks[band], t);
+  }
+
+  // ---- transients and pitch, for the pages that ask -----------------------------
+  //
+  // Onsets: each band's peak (every 16 ms, from peakamp~) in dB, an envelope
+  // follower's slow mean and mean deviation of it (about 0.3 s), and an onset when
+  // the level jumps (more than 2 dB since the last reading) to above the mean by a
+  // threshold that the page's sensitivity sets (4 to 14 dB, plus some of the
+  // deviation), louder than -60 dBFS, and at least the page's minimum gap after
+  // that band's last onset to it. Stamped with this process's clock, like the beat.
+  // Pitch: fzero~'s estimates; the confidence is how steady the last 150 ms of them
+  // are (within a third of a semitone is steady) times how loud the track is.
+
+  const switches = { onsets: true, pitch: true };
+  const det = {};
+  for (const b of AN_BANDS) det[b] = { mean: null, dev: 3, prev: -100 };
+  let pitchHist = [];
+  let pitchSentAt = -1e9;
+
+  const clampN = (x, lo, hi, d) => { x = Number(x); return isFinite(x) ? Math.max(lo, Math.min(hi, x)) : d; };
+  function cleanWants(msg) {
+    let onsets = null;
+    if (msg.onsets && typeof msg.onsets === 'object') {
+      onsets = {};
+      for (const b of AN_BANDS) {
+        const o = msg.onsets[b];
+        if (o && typeof o === 'object') onsets[b] = { sens: clampN(o.sens, 0, 1, 0.5), gap: clampN(o.gap, 10, 1000, 100) };
+      }
+      if (!Object.keys(onsets).length) onsets = null;
+    }
+    return { onsets, pitch: !!msg.pitch };
+  }
+  function analyseAck(c) {
+    const w = c.wants || { onsets: null, pitch: false };
+    return { type: 'analyse', onsets: switches.onsets && w.onsets ? Object.keys(w.onsets) : [], pitch: switches.pitch && w.pitch,
+      off: { onsets: !switches.onsets, pitch: !switches.pitch } };
+  }
+  function setSwitch(which, on) {
+    on = !!Number(on);
+    if (switches[which] === on) return;
+    switches[which] = on;
+    for (const c of clients) if (c.wants) c.send(analyseAck(c));
+  }
+
+  function detect(band, peak, t) {
+    const db = 20 * Math.log10(Math.max(peak, 1e-5));
+    const d = det[band];
+    if (d.mean == null) { d.mean = db; d.prev = db; return; }
+    const rise = db - d.prev;
+    const over = db - d.mean;
+    d.prev = db;
+    if (rise > 2 && db > -60) {
+      for (const c of clients) {
+        const w = c.wants && c.wants.onsets && c.wants.onsets[band];
+        if (!w) continue;
+        const thr = 4 + 10 * (1 - w.sens) + d.dev * (1.5 - w.sens);
+        if (over > thr && t - (c.lastOnset[band] || -1e9) >= w.gap) {
+          c.lastOnset[band] = t;
+          c.send({ type: 'onset', t: Math.round(t * 10) / 10, band, strength: Math.round((over / thr) * 100) / 100 });
+        }
+      }
+    }
+    d.dev += (Math.abs(db - d.mean) - d.dev) * 0.05;
+    d.mean += (db - d.mean) * 0.05;
+  }
+
+  function pitchIn(value) {
+    if (!switches.pitch || !clients.size) return;
+    const hz = Number(value);
+    const t = now();
+    const ok = isFinite(hz) && hz > 20 && hz < 5000;
+    pitchHist.push({ t, m: ok ? 69 + 12 * Math.log2(hz / 440) : null });
+    pitchHist = pitchHist.filter((x) => t - x.t <= PITCH_SPAN);
+    if (t - pitchSentAt < PITCH_GAP) return;
+    let conf = 0;
+    const ms = pitchHist.filter((x) => x.m != null).map((x) => x.m).sort((a, b) => a - b);
+    if (ok && ms.length) {
+      const med = ms[ms.length >> 1];
+      const spread = ms.reduce((n, m) => n + Math.abs(m - med), 0) / ms.length;
+      const full = Math.sqrt(peaks.bass * peaks.bass + peaks.mid * peaks.mid + peaks.high * peaks.high);
+      const loud = Math.max(0, Math.min(1, (20 * Math.log10(Math.max(full, 1e-5)) + 60) / 30));
+      conf = Math.exp(-spread / 0.33) * (ms.length / pitchHist.length) * loud;
+    }
+    const msg = { type: 'pitch', t: Math.round(t * 10) / 10, hz: ok ? Math.round(hz * 100) / 100 : 0, conf: Math.round(conf * 1000) / 1000 };
+    let sent = false;
+    for (const c of clients) if (c.wants && c.wants.pitch) { c.send(msg, true); sent = true; }
+    if (sent) pitchSentAt = t;
   }
 
   const link = {
@@ -633,6 +742,10 @@ function createLink(opts) {
     command,
     lom,
     level,
+    pitch: pitchIn,
+    setOnsets: (on) => setSwitch('onsets', on),
+    setPitch: (on) => setSwitch('pitch', on),
+    get switches() { return Object.assign({}, switches); },
     status,
     info,
     left(c) {
@@ -704,6 +817,9 @@ if (maxAPI) {
     network: (on) => link.setNetwork(on),
     code: (n) => link.setCode(n),
     newcode: () => link.newCode(),
+    pitch: (hz) => link.pitch(hz),
+    onsetsw: (on) => link.setOnsets(on),
+    pitchsw: (on) => link.setPitch(on),
   });
   maxAPI.registerShutdownHook(() => link.stop());
   link.start(DEFAULT_PORT);
