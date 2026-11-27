@@ -1678,6 +1678,7 @@ ARR_CHECKS = [
         !MV.exporter.active && !!MV.exporter.last)""", True),
     ("  ...made a video file", "[MV.exporter.last.size > 2000, /^video\\/(mp4|webm)$/.test(MV.exporter.last.type), /^song_\\d-\\d\\d_to_\\d-\\d\\d\\.(mp4|webm)$/.test(MV.exporter.last.name)]",
      [True, True, True]),
+    ("  ...an MP4 (ftyp, H.264 and AAC) named .mp4", "mp4Of(MV.exporter.last)", [True, "video/mp4", "ftyp", True, True]),
     # Record output: the live picture, apart from the export
     ("Record output with no sound starts", FRAMES % "(MV.recorder.last = null, MV.params.setOpt('rec.audio', 'none'), document.getElementById('recOut').click(), MV.mixer.tick(), [MV.recorder.active, document.getElementById('recOut').classList.contains('on')])", [True, True]),
     ("  ...an export refuses meanwhile", "(MV.exporter.start(0, 1, 'x', false) ? 'started' : MV.exporter.error)", "Stop Record output first."),
@@ -1686,13 +1687,17 @@ ARR_CHECKS = [
     ("  ...button shows the time", "(t => /^0:0[1-9]$/.test(t) || t)(document.querySelector('#recOut span').textContent)", True),
     ("  ...Shift-R stops it and saves", WAIT % "(window._r1 || (window._r1 = (window.dispatchEvent(new KeyboardEvent('keydown', {key: 'R', shiftKey: true})), 1)), !MV.recorder.active && !!MV.recorder.last)", True),
     ("  ...a picture-only file is named and kept, not empty (it gets a silent audio track)", "[MV.recorder.last.size > 0, /^song_live_\\d{4}-\\d\\d-\\d\\d_\\d\\d-\\d\\d\\.(mp4|webm)$/.test(MV.recorder.last.name), document.getElementById('recOut').classList.contains('on')]", [True, True, False]),
+    ("  ...an MP4 (ftyp, H.264, its silent track AAC) named .mp4", "mp4Of(MV.recorder.last)", [True, "video/mp4", "ftyp", True, True]),
     ("Record output with the song's sound", WAIT % "(window._r2 || (window._r2 = (MV.recorder.last = null, MV.params.setOpt('rec.audio', 'song'), MV.recorder.start(), 1)), MV.recorder.active && performance.now() - 0 > 0 && (window._r3 || (window._r3 = performance.now())) && performance.now() - _r3 > 1500)", True),
     ("  ...stops by button and has sound and picture", WAIT % "(window._r4 || (window._r4 = (document.getElementById('recOut').click(), 1)), !MV.recorder.active && !!MV.recorder.last)", True),
     ("  ...file", "[MV.recorder.last.size > 0, /^video\\/(mp4|webm)$/.test(MV.recorder.last.type), MV.params.opt('rec.audio')]", [True, True, "song"]),
+    ("  ...an MP4 (ftyp, H.264 and AAC) named .mp4", "mp4Of(MV.recorder.last)", [True, "video/mp4", "ftyp", True, True]),
     ("Record output in 9:16 makes a 720 × 1280 video", WAIT % "(window._f1 || (window._f1 = (MV.format.set('9:16', 720), MV.recorder.last = null, MV.params.setOpt('rec.audio', 'song'), MV.audio.seek(0), MV.recorder.start(), performance.now())), performance.now() - _f1 > 1500)", True),
     ("  ...its file", WAIT % "(window._f2 || (window._f2 = (MV.recorder.stop(), 1)), !MV.recorder.active && !!MV.recorder.last)", True),
     ("  ...measured from the file", "fmtDims(MV.recorder.last.blob)", [720, 1280]),
+    ("  ...an MP4 named .mp4", "mp4Of(MV.recorder.last)", [True, "video/mp4", "ftyp", True, True]),
     ("Export in 1:1 at 1080 makes a 1080 × 1080 video", WAIT.replace("8000", "30000") % "(window._f3 || (window._f3 = (MV.format.set('1:1', 1080), MV.exporter.last = null, MV.exporter.start(0, 1, 'square', false), 1)), !MV.exporter.active && !!MV.exporter.last)", True),
+    ("  ...an MP4 named .mp4", "mp4Of(MV.exporter.last)", [True, "video/mp4", "ftyp", True, True]),
     ("  ...measured from the file, then back to 16:9", "fmtDims(MV.exporter.last.blob).then(d => (MV.format.set('16:9', 720), MV.mixer.tick(), [d, document.getElementById('out').width]))", [[1080, 1080], 1280]),
     ("saved under the song's name", WAIT % "!!localStorage.getItem('mv.arr.song.wav')", True),
     # editing
@@ -2222,9 +2227,27 @@ NOSONG_CHECKS = [
     ("export of a part without a song", WAIT.replace("8000", "60000") % """(window._n6 || (window._n6 = (MV.exporter.last = null, MV.arr.setRange(_u1, _u1 + 1), MV.arr.export('video-part'), 1)),
         !MV.exporter.active && !!MV.exporter.last)""", True),
     ("  ...made a video file with silence", "[MV.exporter.last.size > 0, /^video\\/(mp4|webm)$/.test(MV.exporter.last.type), /^mixer_\\d-\\d\\d_to_\\d-\\d\\d\\.(mp4|webm)$/.test(MV.exporter.last.name)]", [True, True, True]),
+    ("  ...an MP4 (ftyp, H.264 and AAC) named .mp4", "mp4Of(MV.exporter.last)", [True, "video/mp4", "ftyp", True, True]),
     ("Record output with no song and no sound", WAIT % "(window._n7 || (window._n7 = (MV.recorder.last = null, MV.params.setOpt('rec.audio', 'none'), MV.recorder.start(), window._n8 = performance.now(), 1)), MV.recorder.active && performance.now() - _n8 > 1500)", True),
     ("  ...stops and saves", WAIT % "(window._n9 || (window._n9 = (MV.recorder.stop(), 1)), !MV.recorder.active && !!MV.recorder.last)", True),
     ("  ...a file that is not empty", "[MV.recorder.last.size > 0, /^video\\/(mp4|webm)$/.test(MV.recorder.last.type), /^mixer_live_/.test(MV.recorder.last.name)]", [True, True, True]),
+    ("  ...an MP4 named .mp4", "mp4Of(MV.recorder.last)", [True, "video/mp4", "ftyp", True, True]),
+    # A stream with no audio track (no Web Audio): the video codec alone, still MP4 (its bytes, when
+    # there are any: a headless canvas may send no frames, and a video-only recorder then writes
+    # nothing, as record.js says); and a codec
+    # string the browser claims but refuses at construction falls through to the next MP4 type.
+    ("a picture-only recorder is MP4 without an audio codec; a refused codec string falls through to the next MP4 type", """(async () => {
+        const pic = document.getElementById('out').captureStream(30); const v = MV.exporter.makeRecorder(new MediaStream(pic.getVideoTracks()), {});
+        const chunks = []; v.rec.ondataavailable = (e) => e.data.size && chunks.push(e.data); const done = new Promise(r => v.rec.onstop = r);
+        v.rec.start(200); const t = pic.getVideoTracks()[0]; for (let i = 0; i < 20; i++) { MV.mixer.tick(); t.requestFrame && t.requestFrame(); await new Promise(r => setTimeout(r, 30)); }
+        v.rec.stop(); await done; pic.getTracks().forEach(x => x.stop());
+        const head = String.fromCharCode(...new Uint8Array(await MV.exporter.finish(chunks, v).slice(4, 8).arrayBuffer()));
+        const MR = window.MediaRecorder; const asked = [];
+        window.MediaRecorder = class extends MR { constructor(s, o) { asked.push(o.mimeType); if (/avc1\\.640028/.test(o.mimeType)) throw new DOMException('no', 'NotSupportedError'); super(s, o); } };
+        window.MediaRecorder.isTypeSupported = (x) => MR.isTypeSupported(x);
+        let f; try { f = MV.exporter.makeRecorder(MV.audio.stream(), {}); } finally { window.MediaRecorder = MR; }
+        return [/mp4a|opus/.test(v.mime), v.ext, MV.exporter.finish(chunks, v).type, head === 'ftyp' || head === '', asked[0], f.mime, f.ext]; })()""",
+     [False, ".mp4", "video/mp4", True, "video/mp4;codecs=avc1.640028,mp4a.40.2", "video/mp4;codecs=avc1.4d002a,mp4a.40.2", ".mp4"]),
     ("  ...the arrangement is saved without a song", WAIT % "(JSON.parse(localStorage.getItem('mv.arr.(no song)') || '{}').blocks || []).length > 0", True),
     ("reload without a song again", lambda: RELOAD[0](), True),
     ("  ...the arrangement came back", "[MV.audio.hasSong, MV.arr.data.blocks.some(b => b.clip === 'red.mp4'), Object.keys(MV.arr.data.lanes).some(k => /\\.opacity$/.test(k))]", [False, True, True]),
@@ -2283,6 +2306,10 @@ window.pxAt = (x, y) => { const c = document.getElementById('out'); const gl = c
 window.fxRun = (chain, passes) => { const fx = MV.mixer.fx; const objs = MV.clips.state().map(s => Object.assign({}, s, { chain: [], show: false }));
   fx.frame({ objects: objs, chain, order: [], beat: 0, bps: 2 }, passes == null ? 1 : passes, 3.3, 1 / 60); return fx.pixels(); };
 window.close3 = (a, b, t) => a.every((v, i) => Math.abs(v - b[i]) <= (t || 3));
+// What a saved video really is: [named .mp4, blob type, first box ('ftyp' for MP4; WebM starts with EBML 1a45dfa3),
+// has an H.264 track (avc1/avc3 sample entry), has an AAC track (mp4a)].
+window.mp4Of = (last) => last.blob.arrayBuffer().then(buf => { const b = new Uint8Array(buf); const text = String.fromCharCode(...b.slice(0, 4096));
+  return [last.name.endsWith('.mp4'), last.type, String.fromCharCode(...b.slice(4, 8)), /avc[13]/.test(text), /mp4a/.test(text)]; });
 """
 HELPERS += PLUGIN_HELPERS
 

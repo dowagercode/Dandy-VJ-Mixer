@@ -105,16 +105,19 @@
         if (tracks.length === picture.getVideoTracks().length) {
           try { tracks.push(...MV.audio.silence().getAudioTracks()); } catch (e) { /* no Web Audio: picture only */ }
         }
-        const silent = tracks.length === picture.getVideoTracks().length; // no audio: name the video codec alone
-        const mime = silent ? pick[0].replace(/,(mp4a[^,;]*|opus)/, "") : pick[0];
-        const rec = new MediaRecorder(new MediaStream(tracks), { mimeType: mime, videoBitsPerSecond: 16e6, audioBitsPerSecond: 256e3 });
+        // MP4 if the browser can write it in any of export.js's types (no audio track: the video codec alone).
+        const made = MV.exporter.makeRecorder(new MediaStream(tracks), { videoBitsPerSecond: 16e6, audioBitsPerSecond: 256e3 });
+        const rec = made.rec;
+        j.file = j.file.replace(/\.(mp4|webm)$/, '') + made.ext;
+        if (made.webm) say(MV.exporter.WEBM_NOTE);
         const chunks = [];
         rec.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
         rec.onstop = () => {
           release(picture, extra);
-          const blob = new Blob(chunks, { type: pick[0].split(';')[0] });
-          this.last = { name: j.file, type: blob.type, size: blob.size, blob };
-          MV.exporter.download(blob, j.file);
+          const blob = MV.exporter.finish(chunks, made);
+          const saved = MV.exporter.named(j.file, blob);
+          this.last = { name: saved, type: blob.type, size: blob.size, blob };
+          MV.exporter.download(blob, saved);
         };
         j.rec = rec;
         j.video = picture.getVideoTracks()[0];

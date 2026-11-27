@@ -1215,7 +1215,7 @@
     ui.stopExport.hidden = !ex;
     ui.exportMenu.hidden = !!ex;
     ui.exportMenu.options[2].disabled = ui.exportMenu.options[3].disabled = !range;
-    if (ex) note = { text: 'Exporting ' + ex.file + ' in real time: ' + stamp(MV.audio.time) + ' of ' + stamp(ex.b) + '. Keep this tab in front.', until: performance.now() + 300 };
+    if (ex) note = { text: 'Exporting ' + ex.file + ' in real time: ' + stamp(MV.audio.time) + ' of ' + stamp(ex.b) + '. Keep this tab in front.' + (ex.webm ? ' ' + MV.exporter.WEBM_NOTE : ''), until: performance.now() + 300 };
     ui.rec.classList.toggle('on', armed);
     ui.rec.classList.toggle('live', !!pass);
     ui.follow.classList.toggle('on', follow);
