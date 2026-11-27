@@ -1525,6 +1525,7 @@
       if (e.metaKey || e.ctrlKey || e.altKey || !selCard) return;
       if (e.key !== 'Delete' && e.key !== 'Backspace') return;
       if (typing(e)) return;
+      if (e.target.type === 'range') return; // a focused slider resets just itself (params.js)
       e.preventDefault();
       e.stopImmediatePropagation();
       FX.reset(selCard.target, selCard.uid);

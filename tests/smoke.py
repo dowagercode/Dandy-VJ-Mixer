@@ -598,6 +598,21 @@ CHECKS = [
         document.querySelectorAll('.mdlog div').length > 100, document.querySelectorAll('.mdlog .jump').length > 10]""", [7, True, True]),
     ("report is text", "(r => [r.includes('CONTROLS'), r.includes('Mon: CC 24 (ch 1) -> decay'), r.includes('JUMP')])(MV.midiDebug.report())", [True, True, True]),
     ("monitor closes", "(MV.midiDebug.toggle(false), document.getElementById('mididebug').hidden)", True),
+    ("Delete on a focused slider puts it back to its default", """(() => { const id = Object.keys(MV.params.specs).find(k => /zoom$/.test(k) && MV.params.specs[k].max === 1.4 && MV.params.rowParts(k)); const r = MV.params.rowParts(id); if (!r) return 'no row';
+      MV.params.set(id, 1.2); r.range.focus();
+      r.range.dispatchEvent(new KeyboardEvent('keydown', {key: 'Delete', bubbles: true, cancelable: true}));
+      return Math.abs(MV.params.values[id] - MV.params.specs[id].def) < 1e-9; })()""", True),
+    ("typing a number on a focused slider opens a box; Return sets it", """(() => { const id = Object.keys(MV.params.specs).find(k => /zoom$/.test(k) && MV.params.specs[k].max === 1.4 && MV.params.rowParts(k)); const r = MV.params.rowParts(id); r.range.focus();
+      r.range.dispatchEvent(new KeyboardEvent('keydown', {key: '1', bubbles: true, cancelable: true}));
+      const box = r.row.querySelector('.valedit'); if (!box) return 'no box';
+      box.value = '1.25'; box.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true, cancelable: true}));
+      return [MV.params.values[id], !!r.row.querySelector('.valedit'), r.out.hidden]; })()""", [1.25, False, False]),
+    ("a typed value is in the units shown (50 on a % slider is 0.5); Esc leaves it", """(() => { const id = Object.keys(MV.params.specs).find(k => /%$/.test(MV.params.specs[k].fmt(1)) && MV.params.specs[k].max === 1 && MV.params.rowParts(k));
+      if (!id) return 'no % slider'; const r = MV.params.rowParts(id); r.out.click();
+      const box = r.row.querySelector('.valedit'); box.value = '50'; box.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true}));
+      const a = MV.params.values[id]; r.out.click(); const b2 = r.row.querySelector('.valedit'); b2.value = '90';
+      b2.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}));
+      return [Math.round(a * 100) / 100, Math.round(MV.params.values[id] * 100) / 100]; })()""", [0.5, 0.5]),
 ]
 
 # Clip checks: two 2-second test videos (one red, one blue) loaded as if dropped on the page:

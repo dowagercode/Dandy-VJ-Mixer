@@ -78,6 +78,65 @@
     if (MV.params.onSet) MV.params.onSet(id, values[id]);
   }
 
+  // A typed value is in the units the slider shows: "50" on a slider that shows
+  // "50%" means 0.5. The scale is worked out from the slider's own format, by
+  // comparing the number it shows for a value with the value itself.
+  function shownNumber(text) {
+    const m = /[-+]?\d*[.,]?\d+(e[-+]?\d+)?/i.exec(String(text));
+    return m ? parseFloat(m[0].replace(',', '.')) : NaN;
+  }
+  function displayScale(p) {
+    for (const v of [p.max, p.min, p.def]) {
+      if (!v) continue;
+      const s = shownNumber(p.fmt(v)) / v;
+      if (isFinite(s) && s !== 0) return s;
+    }
+    return 1;
+  }
+
+  // Type a value into a slider's row: a box takes the place of its value readout.
+  // Return sets it, Esc or clicking away leaves it as it was.
+  function editValue(id, first) {
+    const r = rows[id];
+    const p = specs[id];
+    if (!r || !p || r.editing) return;
+    const box = document.createElement('input');
+    box.type = 'text';
+    box.className = 'valedit';
+    box.inputMode = 'decimal';
+    box.setAttribute('aria-label', p.label + ' value');
+    const scale = displayScale(p);
+    box.value = first != null ? first : String(+(values[id] * scale).toPrecision(6));
+    r.editing = box;
+    r.out.hidden = true;
+    r.out.after(box);
+    box.focus();
+    if (first == null) box.select();
+    else box.setSelectionRange(box.value.length, box.value.length);
+    let done = false;
+    const close = (commit) => {
+      if (done) return;
+      done = true;
+      if (commit) {
+        const n = shownNumber(box.value);
+        if (isFinite(n)) {
+          set(id, n / scale);
+          if (MV.midi) MV.midi.touched(id);
+        }
+      }
+      box.remove();
+      r.out.hidden = false;
+      r.editing = null;
+      if (commit != null) r.range.focus();
+    };
+    box.addEventListener('keydown', (e) => {
+      e.stopPropagation(); // keys here are typing, never shortcuts
+      if (e.key === 'Enter') { e.preventDefault(); close(true); }
+      else if (e.key === 'Escape') { e.preventDefault(); close(false); }
+    });
+    box.addEventListener('blur', () => close(null));
+  }
+
   function learnDot(id, label) {
     const dot = document.createElement('button');
     dot.className = 'learn';
@@ -144,11 +203,28 @@
         if (MV.midi) MV.midi.touched(id);
       });
       range.addEventListener('dblclick', () => this.reset(id));
+      // With the slider focused (clicked): Delete or Backspace puts it back to its
+      // default, and typing a number opens a box for the value; Return sets it.
+      range.addEventListener('keydown', (e) => {
+        if (e.metaKey || e.ctrlKey || e.altKey || document.body.classList.contains('mapping')) return;
+        if (e.key === 'Delete' || e.key === 'Backspace') {
+          e.preventDefault();
+          e.stopPropagation(); // not also the arrangement's block delete
+          this.reset(id);
+        } else if (/^[0-9.,+-]$/.test(e.key)) {
+          e.preventDefault();
+          e.stopPropagation();
+          editValue(id, e.key);
+        }
+      });
 
       const mod = document.createElement('div');
       mod.className = 'mod';
       const dot = document.createElement('i');
       mod.appendChild(dot);
+
+      out.title = 'Click to type a value';
+      out.addEventListener('click', () => { if (!document.body.classList.contains('mapping')) editValue(id, null); });
 
       row.append(label, out, learnDot(id, p.label), range, mod);
       rows[id] = { row, range, out, dot };

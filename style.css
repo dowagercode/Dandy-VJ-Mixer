@@ -932,3 +932,7 @@ body.mode-perform.sized-arr #arrange { height: var(--arr-h); }
 .arow.newtrack { height: 18px; }
 .arow.newtrack .aname { color: var(--faint); font-size: var(--fs-xs); }
 #targetName { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* A slider's value being typed (params.js editValue): sits where the readout was. */
+.row .valedit { grid-area: value; width: 7ch; justify-self: end; font: inherit; font-size: var(--fs-s); font-variant-numeric: tabular-nums; text-align: right; color: var(--text); background: var(--field); border: 1px solid var(--accent2); border-radius: 3px; padding: 0 4px; }
+.row output { cursor: text; }
