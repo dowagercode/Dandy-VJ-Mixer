@@ -1445,7 +1445,10 @@
     drawTransport();
     MV.midi.tick();
     drawMeter(now, began, gapMs);
-    if (manual !== true) requestAnimationFrame(frame);
+    if (manual !== true) {
+      MV.keepalive.frame();
+      requestAnimationFrame(frame);
+    }
   }
 
   // ---- start ----------------------------------------------------------------
@@ -1596,6 +1599,7 @@
     MV.push2.init({ button: $('pushScreen'), note: $('pushNote'), picture: $('pushPicture'), mirror: $('pushMirror'), mirrorButton: $('pushMirrorBtn'), diag: $('midiDiag') });
     last = performance.now();
     requestAnimationFrame(frame);
+    MV.keepalive.start((now) => frame(now, true)); // goes on drawing in a hidden tab
   }
 
   start();
