@@ -2019,6 +2019,29 @@ MOD_CHECKS = [
         lo.value = 0.8; lo.dispatchEvent(new Event('input')); hi.value = 0.2; hi.dispatchEvent(new Event('input')); MV.params.set('macro2', 0); MV.mod.step(0);
         return [mN('decay').toFixed(2), JSON.stringify(MV.mod.config.macros[1].maps[0])]; })()""", ["0.80", '{"id":"decay","min":0.8,"max":0.2}']),
     ("mod: the audio bands are sources too: their settings show the marker", WAIT % "(window._mb || (window._mb = (mclear(), MV.mod.manual = false, 1))) && MV.params.rowParts('zoom').row.classList.contains('modded') && MV.mod.modded('zoom')", True),
+    # Moves start from the sliders' own values (P.base), never from base + modulation:
+    # an LFO's wobble must not be baked into a slider by a drag, a nudge, Fit or ungroup.
+    ("base: helpers; one object showing, an LFO (square, +0.1 travel) on its X", FRAMES % """(() => { mclear(); mreset(1); MV.mixer.setMode('perform'); hideAll(); MV.clips.show(oid(0));
+        window._bo = oid(0); MV.clips.resetTransform(_bo); MV.layers.select([_bo], _bo); MV.mixer.tick();
+        window.bLfo = (on) => { mclear(); if (on) { mset(1, {shape: 4}); MV.mod.addTarget(1, {k: 'id', v: _bo + '.x', depth: 0.1}); MV.mod.reset(1); } MV.mod.step(0); MV.mixer.tick(); };
+        window.bDrag = (dx) => { const c = MV.scene.screenOf(_bo); sev('pointerdown', c.x, c.y); sev('pointermove', c.x + dx / 2, c.y); sev('pointermove', c.x + dx, c.y); sev('pointerup', c.x + dx, c.y); MV.mixer.tick(); };
+        window.bx = () => MV.params.base[_bo + '.x'];
+        bLfo(true); return [MV.params.base[_bo + '.x'], MV.params.values[_bo + '.x'] > 0.01, MV.mod.modded(_bo + '.x')]; })()""", [0, True, True]),
+    ("  ...a drag moves the base by the drag alone (the same as with no LFO)", FRAMES % """(() => { bLfo(false); MV.params.set(_bo + '.x', 0); MV.mixer.tick(); bDrag(60); const d0 = bx();
+        MV.params.set(_bo + '.x', 0); bLfo(true); bDrag(60); const d1 = bx(); MV.mod.step(0);
+        return [d0 > 0.05, mnear(d1, d0, 1e-3), MV.params.values[_bo + '.x'] > d1 + 0.01]; })()""", [True, True, True]),
+    ("  ...an arrow-key nudge adds its step to the base", "(MV.params.set(_bo + '.x', 0.25), MV.mod.step(0), MV.mixer.tick(), key('ArrowRight'), [+bx().toFixed(4), MV.params.values[_bo + '.x'] > 0.31])", [0.3, True]),
+    ("  ...Fit places the bases as it would with no LFO, and Undo fit puts the bases back", FRAMES % """(() => { const P = MV.params, k = (id) => [P.base[id + '.x'], P.base[id + '.y'], P.base[id + '.scale']].map(x => +x.toFixed(4));
+        const start = () => { P.set(_bo + '.x', 0.6); P.set(_bo + '.y', 0.2); P.set(_bo + '.scale', 1.6); };
+        bLfo(false); start(); MV.mixer.tick(); MV.scene.fit(); const a = k(_bo); MV.scene.undoFit(); const back = k(_bo);
+        bLfo(true); start(); MV.mod.step(0); MV.mixer.tick(); MV.scene.fit(); const b = k(_bo); MV.scene.undoFit(); const back2 = k(_bo);
+        return [JSON.stringify(a) === JSON.stringify(b), a[2] !== 1.6, back, back2]; })()""", [True, True, [0.6, 0.2, 1.6], [0.6, 0.2, 1.6]]),
+    ("  ...ungroup bakes the group's own transform, not its LFO's (nor the member's)", FRAMES % """(() => { const P = MV.params; const run = (lfo) => { MV.clips.resetTransform(_bo); P.set(_bo + '.x', 0.2);
+          MV.layers.select([_bo], _bo); P_fire('layer.group'); const g = MV.layers.selection()[0]; P.set(g + '.x', 0.3); P.set(g + '.rz', 20);
+          mclear(); if (lfo) { mset(1, {shape: 4}); MV.mod.addTarget(1, {k: 'id', v: g + '.x', depth: 0.1}); MV.mod.addTarget(1, {k: 'id', v: g + '.rz', depth: 0.1}); MV.mod.addTarget(1, {k: 'id', v: _bo + '.x', depth: 0.1}); MV.mod.reset(1); }
+          MV.mod.step(0); MV.mixer.tick(); const moved = P.values[g + '.x'] !== P.base[g + '.x']; MV.layers.ungroup(g); MV.mod.step(0); return [moved, [_bo + '.x', _bo + '.y', _bo + '.rz'].map(id => +P.base[id].toFixed(4))]; };
+        const a = run(false), b = run(true); mclear(); MV.clips.resetTransform(_bo); MV.layers.select([]);
+        return [a[0], b[0], JSON.stringify(a[1]) === JSON.stringify(b[1]), a[1][2]]; })()""", [False, True, True, 20]),
     ("mod: clean up (one harmless target and a name left, for the reload check)", """(() => { mclear(); for (let n = 1; n <= 8; n++) mreset(n); for (let n = 1; n <= 16; n++) { MV.mod.rename(n, ''); MV.params.set('macro' + n, 0); }
         MV.params.reset('mix'); MV.params.reset('decay'); MV.params.reset('zoom'); MV.params.reset('rotate'); MV.mod.addTarget(8, {k: 'id', v: 'lfo7.phase', depth: 0.1}); MV.mod.rename(16, 'Keep');
         MV.mixer.togglePane('lfo', false); MV.mixer.togglePane('macros', false); MV.mod.manual = false; return [MV.mod.modulating, MV.mod.macroMapping, document.getElementById('modpane').hidden]; })()""", [False, False, True]),

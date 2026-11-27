@@ -230,8 +230,9 @@
     list = list.filter((id) => MV.layers.parentOf(id) === parent);
     const deep = (parent ? depthOf(parent) + 1 : 0) + 1 + Math.max(0, ...list.map(height));
     if (deep > MAX_DEPTH) { api.why = 'Groups go ' + MAX_DEPTH + ' deep at most.'; return null; }
-    // Its anchor: the middle of the members' places (depth from the 3D ones).
-    const v = P.values;
+    // Its anchor: the middle of the members' places (depth from the 3D ones), from
+    // the sliders' own values, so an LFO moving a member does not move the anchor.
+    const v = P.base;
     let x = 0, y = 0, z = 0, nz = 0;
     for (const id of list) { x += v[id + '.x']; y += v[id + '.y']; if (is3d(id)) { z += v[id + '.z']; nz++; } }
     const r4 = (q) => Math.round(q * 1e4) / 1e4;
@@ -252,13 +253,15 @@
 
   // Ungroup: the members take the group's place in the stack and its transform is
   // baked into theirs (and its opacity into their opacity), so they stay where
-  // they were on the picture. Returns the members.
+  // they were on the picture. Returns the members. The sliders' own values are
+  // baked, not what modulation adds this frame: an LFO on the group or a member
+  // is not frozen into the members' sliders.
   function ungroup(g) {
     if (!exists(g)) return [];
-    const get = (id) => P.values[id];
+    const get = (id) => P.base[id];
     const mem = MV.layers.members(g);
     const d3g = is3d(g);
-    const flat = flattened(g);
+    const flat = flattened(g, get);
     const G2 = part(g, false, get);
     const G3 = d3g ? part(g, true, get) : G2;
     const op = get(g + '.opacity');
