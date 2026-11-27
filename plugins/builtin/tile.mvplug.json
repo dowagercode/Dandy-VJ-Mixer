@@ -1,0 +1,24 @@
+{
+  "format": 1,
+  "id": "tile",
+  "name": "Tile",
+  "version": "1.0.0",
+  "author": "Music Video Engine",
+  "kind": "effect",
+  "about": "The picture repeated in a grid.",
+  "params": [
+    { "id": "nx", "label": "Across", "min": 1, "max": 16, "def": 2, "integer": true },
+    { "id": "ny", "label": "Down", "min": 1, "max": 16, "def": 2, "integer": true },
+    { "id": "mirror", "label": "Mirror alternate", "type": "switch", "def": 0 }
+  ],
+  "main": ["nx", "ny"],
+  "glsl": [
+    "vec4 effect(vec2 uv) {",
+    "  vec2 g = uv * vec2(p_nx, p_ny);",
+    "  vec2 cell = floor(g);",
+    "  vec2 f = fract(g);",
+    "  if (p_mirror > 0.5) f = mix(f, 1.0 - f, mod(cell, 2.0));",
+    "  return texture(uSrc, f);",
+    "}"
+  ]
+}

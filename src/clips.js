@@ -86,14 +86,45 @@
     { label: 'Key', ids: ['Chroma key'] },
   ].map((g) => ({ label: g.label, ids: g.ids.map(B) }));
   const CHROMA = B('Chroma key');
-  // Fill a <select> with the blend modes, grouped (the Layers list and the Object tab).
+  // Fill a <select> with the blend modes, grouped (the Layers list and the Object
+  // tab), and blend plugins (plugins.js) last under "Plugins", their option value
+  // 'plugin:<id>', as saved. Every menu filled here is filled again when plugins
+  // come or go (refillBlends), keeping its choice.
+  const blendMenus = new Set();
   function fillBlends(sel) {
+    const was = sel.value;
+    sel.textContent = '';
     for (const g of BLEND_GROUPS) {
       const box = g.label ? document.createElement('optgroup') : sel;
       if (g.label) { box.label = g.label; sel.append(box); }
       for (const k of g.ids) box.append(new Option(BLENDS[k], k));
     }
+    const plugs = MV.plugins ? MV.plugins.list('blend') : [];
+    if (plugs.length) {
+      const box = document.createElement('optgroup');
+      box.label = 'Plugins';
+      for (const pl of plugs) box.append(new Option(pl.name, 'plugin:' + pl.id));
+      sel.append(box);
+    }
+    if (blendMenus.size > 200) for (const m of Array.from(blendMenus)) if (!m.isConnected) blendMenus.delete(m);
+    blendMenus.add(sel);
+    if (was) setBlendMenu(sel, was);
   }
+  function refillBlends() {
+    for (const sel of Array.from(blendMenus)) { if (!sel.isConnected) blendMenus.delete(sel); else fillBlends(sel); }
+  }
+  // Show a saved blend in a menu. A plugin blend that is not loaded gets an entry
+  // of its own ("… (not loaded)"), so the menu says what the layer is set to.
+  function setBlendMenu(sel, v) {
+    v = String(v);
+    if (sel.value === v) return;
+    if (/^plugin:/.test(v) && !Array.from(sel.options).some((o) => o.value === v)) {
+      sel.append(new Option(v.slice(7) + ' (not loaded)', v));
+    }
+    sel.value = v;
+  }
+  // A blend menu's value as it is saved: a mode's index, or 'plugin:<id>'.
+  function readBlend(v) { return /^plugin:/.test(String(v)) ? String(v) : parseInt(v, 10) || 0; }
   const MODES = [
     { id: 'loop', label: 'Loop', title: 'Press shows the object and loops the region; press again hides it' },
     { id: 'pingpong', label: 'Ping-pong', title: 'Press shows the object and plays the region forward, then backward, then forward…; press again hides it. Follow actions count one there-and-back as one loop' },
@@ -228,8 +259,84 @@
   // Each object gets its own player for a clip, so one clip can be on two pads at
   // different positions.
   function videoFor(entry, id) {
-    if (!entry.videos[id]) entry.videos[id] = watch(entry, document.createElement('video'));
+    if (!entry.videos[id]) entry.videos[id] = entry.gen ? MV.plugins.genPlayer(entry) : watch(entry, document.createElement('video'));
     return entry.videos[id];
+  }
+
+  // ---- generators (plugins.js) -----------------------------------------------
+  //
+  // A generator plugin is a clip in the pool, 'gen:<plugin id>', that any pad can
+  // hold (the pad card's Generator menu, or MV.clips.addGenerator). Its object is
+  // like a video's: region, Loop / One-shot / Gate, speed, follow actions, look,
+  // frame, blend and effects all work, on the generator's own clock (its length is
+  // the plugin's "length"). Ping-pong is not offered: a generator has no frames to
+  // cache, so a ping-pong pad given one plays it as a loop. Its settings are the
+  // object's: 'o<k>.gen.<param>', defined while the object holds it.
+  const GEN = 'gen:';
+  const genId = (name) => (typeof name === 'string' && name.startsWith(GEN) ? name.slice(GEN.length) : null);
+  // What a pool name is called on a pad: a file's name, or a generator's.
+  function clipLabel(name) {
+    const id = genId(name);
+    if (!id) return name;
+    const pl = MV.plugins && MV.plugins.get(id);
+    return '◇ ' + (pl && pl.kind === 'generator' ? pl.name : id);
+  }
+  function syncGenerators() {
+    if (!MV.plugins) return;
+    const live = new Set();
+    for (const pl of MV.plugins.list('generator')) {
+      const name = GEN + pl.id;
+      live.add(name);
+      let e = pool.get(name);
+      if (!e) { e = { name, gen: pl.id, url: name, error: '', dur: pl.length, videos: {} }; pool.set(name, e); }
+      e.error = pl.error ? pl.name + ': ' + pl.error.split('\n')[0] : '';
+      if (e.dur !== pl.length) { e.dur = pl.length; fitRegions(e); }
+      e.swatch = MV.plugins.swatch(pl);
+      e.url = name + '#' + (e.rev = (e.rev || 0) + 1); // thumbnails and the preview notice the change
+    }
+    for (const e of pool.values()) {
+      if (e.gen && !live.has(e.name)) e.error = 'the generator plugin ' + e.gen + ' is not loaded';
+    }
+    for (const o of objects.values()) syncGenParams(o);
+    window.dispatchEvent(new Event('mv:pool'));
+  }
+  // An object's generator settings follow its clip: defined while it holds a
+  // generator (the values kept by param id when the plugin is loaded again),
+  // forgotten when it holds something else.
+  function syncGenParams(o) {
+    // The clip it holds, or (not yet shown since the page loaded) the one its pad has.
+    const p = pads[padIndexOf(o.id)];
+    const id = o.clip ? o.clip.gen : p ? genId(p.clip) : null;
+    const pl = id && MV.plugins.get(id);
+    const want = pl && pl.kind === 'generator' ? pl.params : [];
+    const had = o.genParams || [];
+    const keepV = {};
+    for (const s of had) { const k = o.id + '.gen.' + s.id; if (P.specs[k]) keepV[s.id] = P.values[k]; }
+    if (o.genOf === (pl || null) && had === want) return;
+    for (const s of had) if (!want.some((x) => x.id === s.id)) P.undefine(o.id + '.gen.' + s.id);
+    for (const s of want) {
+      const k = o.id + '.gen.' + s.id;
+      P.define(Object.assign({}, s, { id: k }));
+      if (s.id in keepV) P.apply(k, keepV[s.id]);
+    }
+    o.genParams = want;
+    o.genOf = pl || null;
+    if (MV.clips.onGenParams) MV.clips.onGenParams(o.id);
+  }
+  // Put generator plugin id on pad i (the selected pad if i is null).
+  function addGenerator(id, i) {
+    const e = pool.get(GEN + id);
+    if (!e || e.error) return false;
+    if (i == null) i = selPad;
+    if (i == null || i < 0) i = nextEmpty(0);
+    const p = pads[i];
+    if (p && p.mode === 'pingpong') p.mode = 'loop';
+    place(i, e, { show: true });
+    if (pads[i].mode === 'pingpong') pads[i].mode = 'loop';
+    savePads();
+    paintPads();
+    selectPad(i);
+    return true;
   }
 
   function addToPool(file) {
@@ -261,6 +368,7 @@
     o.clip = entry;
     o.video = entry ? videoFor(entry, o.id) : blank;
     fx.setVideo(o.id, entry ? o.video : null);
+    syncGenParams(o);
   }
 
   // ---- objects --------------------------------------------------------------
@@ -350,6 +458,7 @@
     };
     objects.set(id, o);
     MV.effects.addTarget(id);
+    syncGenParams(o);
     if (MV.clips.onObjects) MV.clips.onObjects({ added: id });
     return o;
   }
@@ -361,7 +470,9 @@
     if (o.clip) o.video.pause();
     if (o.fadeVideo) o.fadeVideo.pause();
     for (const k of XFORM.concat(LOOK, FRAME, KEY)) P.undefine(id + '.' + k);
+    for (const s of o.genParams || []) P.undefine(id + '.gen.' + s.id);
     P.unbutton(id + '.show');
+    P.dropOpt(id + '.frame.plugin');
     P.unbutton(id + '.reset');
     P.dropOpt(id + '.blend');
     P.dropOpt(id + '.frame.pat');
@@ -1031,6 +1142,11 @@
         if (v && !v.paused) v.pause();
         continue;
       }
+      if (padEntry(p).gen) {
+        // A generator in the preview: its picture, still.
+        if (padEntry(p).swatch) layers.push({ v: padEntry(p).swatch, id: p.obj });
+        continue;
+      }
       const v = player(c);
       const url = padEntry(p).url;
       if (v._url !== url || v._pad !== p || v._in !== p.in) {
@@ -1070,10 +1186,11 @@
     if (run) {
       for (const l of layers) {
         g.globalAlpha = P.clamp(P.values[l.id + '.opacity'] ?? 1, 0, 1);
-        const op = OPS[P.opt(l.id + '.blend', 0)];
+        const bv = P.opt(l.id + '.blend', 0);
+        const op = typeof bv === 'string' ? 'source-over' : OPS[bv];
         if (op === null) continue;
         g.globalCompositeOperation = op || 'source-over';
-        cover(g, l.v, l.v.videoWidth, l.v.videoHeight);
+        cover(g, l.v, l.v.videoWidth || l.v.width, l.v.videoHeight || l.v.height);
       }
       g.globalAlpha = 1;
       g.globalCompositeOperation = 'source-over';
@@ -1151,6 +1268,15 @@
           u.shown = -1;
         }
         const url = padEntry(p).url;
+        const ge = padEntry(p);
+        if (ge.gen) {
+          // A generator: its picture (plugins.js makes one at 1 s) stands for the flipbook.
+          if (ge.swatch) u.strip.getContext('2d').drawImage(ge.swatch, 0, 0, TW, TH);
+          u.len = Math.max(padOut(p) - p.in, MIN_LOOP);
+          u.ready = 1;
+          u.want = 1;
+          continue;
+        }
         if (grabber._url !== url) {
           grabber._url = url;
           grabber.src = url;
@@ -1231,7 +1357,7 @@
       u.root.classList.toggle('missing', missing || err);
       u.root.classList.toggle('selected', i === selPad);
       u.root.classList.toggle('picked', !!p && p.obj === selObj);
-      u.name.textContent = p ? (p.mode === 'pingpong' ? '⇄ ' : '') + p.clip : '';
+      u.name.textContent = p ? (p.mode === 'pingpong' ? '⇄ ' : '') + clipLabel(p.clip) : '';
       u.root.classList.toggle('pp', !!p && p.mode === 'pingpong');
       u.root.draggable = !!p;
       u.root.title = !p ? 'Pad ' + (i + 1) + ': empty. Drop a video here.'
@@ -1436,6 +1562,16 @@
     const load = button('Load…', 'Put another video on this pad (its object keeps its place)', () => file.click());
     load.classList.add('load');
     btns.append(file);
+    // A generator plugin instead of a video (plugins.js): shown while one is loaded.
+    const gen = (card.gen = el('select', 'genpick'));
+    gen.setAttribute('aria-label', 'Put a generator on this pad');
+    gen.title = 'Put a generator plugin on this pad instead of a video: a picture made by a shader, with its own settings. Load generator plugins in Setup (Plugins) or drop them on the page.';
+    gen.addEventListener('change', () => {
+      const id = gen.value;
+      gen.value = '';
+      if (id) addGenerator(id, selPad);
+    });
+    btns.append(gen);
 
     const modes = (card.modes = el('div', 'seg pmodes'));
     modes.setAttribute('role', 'group');
@@ -1567,7 +1703,7 @@
     const d = padDur(p);
     card.root.style.setProperty('--c', MV.colours.css(slotKey(i)));
     card.title.textContent = 'Pad ' + (i + 1);
-    card.clip.textContent = !p ? 'empty' : !e ? p.clip + ' (missing: load it again)' : e.error || p.clip;
+    card.clip.textContent = !p ? 'empty' : !e ? clipLabel(p.clip) + (genId(p.clip) ? ' (its plugin is not loaded)' : ' (missing: load it again)') : e.error || clipLabel(p.clip);
     card.clip.title = p ? p.clip : '';
     card.clip.classList.toggle('on', !!e && !e.error);
     card.root.classList.toggle('empty', !p);
@@ -1581,7 +1717,8 @@
     const url = e && !e.error ? e.url : '';
     if (card.video._url !== url) {
       // A fresh player per clip, so the old one's events cannot reach the new clip's entry.
-      const v = url ? watch(e, el('video')) : el('video');
+      // A generator's is its picture (plugins.js).
+      const v = url ? (e.gen ? MV.plugins.genPlayer(e) : watch(e, el('video'))) : el('video');
       v._url = url;
       card.video.removeAttribute('src');
       card.video.replaceWith(v);
@@ -1610,8 +1747,9 @@
     card.time.textContent = d ? stamp(p.in) + ' – ' + stamp(padOut(p)) + ' of ' + stamp(d) : p && e && !e.error ? 'loading…' : '–';
     for (const b of card.modes.children) {
       b.classList.toggle('on', !!p && b.dataset.mode === p.mode);
-      b.disabled = !p;
+      b.disabled = !p || (b.dataset.mode === 'pingpong' && !!genId(p.clip));
     }
+    paintGenMenu();
     card.end.value = p ? p.end : 'hide';
     card.end.disabled = !p || p.mode !== 'oneshot';
     card.end.hidden = card.endLabel.hidden = !p || p.mode !== 'oneshot';
@@ -1631,6 +1769,20 @@
     card.note.textContent = noteText(i);
     const pn = pushNote(i);
     card.note.title = pn < 0 ? 'Not on Push (only the top eight rows are)' : 'On Push in User mode: note ' + pn + ' (row ' + (Math.floor(i / COLS) + 1) + ' from the top, column ' + ((i % COLS) + 1) + ')';
+  }
+
+  // The pad card's Generator menu: one entry per generator plugin loaded.
+  function paintGenMenu() {
+    const sel = card.gen;
+    if (!sel) return;
+    const list = MV.plugins ? MV.plugins.list('generator').filter((pl) => !pl.error) : [];
+    const sig = list.map((pl) => pl.id + ':' + pl.name).join('|');
+    sel.hidden = !list.length;
+    if (sel._sig === sig) return;
+    sel._sig = sig;
+    sel.textContent = '';
+    sel.append(new Option('◇ Generator…', ''));
+    for (const pl of list) sel.append(new Option(pl.name, pl.id));
   }
 
   function paintCardHead() {
@@ -1675,7 +1827,7 @@
     const p = pads[padIndexOf(o.id)];
     const d = dur(o);
     const loop = !p || p.mode !== 'oneshot';
-    if (d && p && p.mode === 'pingpong') { ppTick(o, v); return; }
+    if (d && p && p.mode === 'pingpong' && !o.clip.gen) { ppTick(o, v); return; }
     o.pp = null;
 
     if (d) {
@@ -2034,6 +2186,14 @@
 
   MV.clips = {
     blends: BLENDS,
+    readBlend,
+    setBlendMenu,
+    refillBlends,
+    clipLabel,
+    addGenerator,
+    isGenerator: (name) => !!genId(name),
+    onGenParams: null, // (object id) its generator settings were defined or changed (main.js shows them)
+    genParams(id) { const o = objects.get(id); return o && o.genParams ? o.genParams.map((s) => id + '.gen.' + s.id) : []; },
     blendGroups: BLEND_GROUPS,
     fillBlends,
     say,
@@ -2073,6 +2233,19 @@
         fmt: (v) => Math.round(v) + (autoUnit() === 'bars' ? (Math.round(v) === 1 ? ' bar' : ' bars') : ' s') });
       buildCard();
       if (opts.preview) buildPreview(opts.preview);
+      // Generator plugins are clips in the pool before the pads come back.
+      syncGenerators();
+      MV.plugins.onChange((what) => {
+        if (!what.added && !what.removed && !what.replaced) { syncGenerators(); refillBlends(); paintPads(); paintCard(); return; }
+        const pl = what.added || what.removed || what.replaced;
+        if (pl.kind === 'generator') {
+          syncGenerators();
+          if (what.removed) for (const o of objects.values()) if (o.clip && o.clip.gen === pl.id && o.shown) hideObj(o, true);
+        }
+        if (pl.kind === 'blend') refillBlends();
+        paintPads();
+        paintCard();
+      });
       restorePads(P.opt('pads', []));
       const was = P.opt('ui.pad', 0);
       selPad = Number.isInteger(was) && was < pads.length ? was : 0;
@@ -2183,6 +2356,15 @@
         f.px = v[id + '.frame.px'];
         f.shadow = v[id + '.frame.shadow'];
         f.col = hsl(v[id + '.frame.hue'], v[id + '.frame.light']);
+        // A frame plugin's style, when one is chosen (plugins.js): its id and settings.
+        f.plugin = P.opt(id + '.frame.plugin', null);
+        f.pp = f.plugin ? MV.plugins.values(f.plugin) : null;
+        // A blend plugin's settings; a generator's (fx.js draws it on the object's clock).
+        s.bpp = typeof s.mode === 'string' ? MV.plugins.values(s.mode.slice(7)) : null;
+        if (o.clip && o.clip.gen) {
+          const g = s.gen || (s.gen = { p: {} });
+          for (const q of o.genParams || []) g.p[q.id] = v[id + '.gen.' + q.id];
+        } else s.gen = null;
         // The chroma key, while the blend is Chroma key (fx.js keys before the frame pass).
         if (s.mode === CHROMA) {
           const k = s.key || (s.key = {});
@@ -2333,7 +2515,13 @@
       const o = objects.get(id);
       const i = padIndexOf(id);
       const clip = i >= 0 && pads[i] ? pads[i].clip : o ? o.name : '';
-      return 'Object ' + String(id).slice(1) + (clip ? ' · ' + clip : '');
+      return 'Object ' + String(id).slice(1) + (clip ? ' · ' + clipLabel(clip) : '');
+    },
+    // The pool name of what an object holds (its pad's clip), or ''.
+    clipOf(id) {
+      const o = objects.get(id);
+      const i = padIndexOf(id);
+      return i >= 0 && pads[i] ? pads[i].clip : o && o.clip ? o.clip.name : '';
     },
     show(id) { const i = padIndexOf(id); if (i >= 0) showPad(i); },
     hide(id) { const o = objects.get(id); if (o) hideObj(o); },

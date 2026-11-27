@@ -1,0 +1,32 @@
+{
+  "format": 1,
+  "id": "trails",
+  "name": "Trails",
+  "version": "1.0.0",
+  "author": "Music Video Engine examples",
+  "kind": "effect",
+  "about": "Bright things leave fading trails that drift outward: a feedback effect with a memory of its own.",
+  "license": "CC0",
+  "feedback": true,
+  "params": [
+    { "id": "decay", "label": "Decay", "min": 0.5, "max": 0.999, "def": 0.92, "anchor": 0.999, "curve": 2, "unit": "{v:3}" },
+    { "id": "zoom", "label": "Drift", "min": 0.9, "max": 1.1, "def": 1.01, "anchor": 1, "curve": 2, "unit": "{x:3}" },
+    { "id": "tint", "label": "Tint", "type": "choice", "choices": ["none", "warm", "cold"], "def": 0 },
+    { "id": "pulse", "label": "Beat pulse", "type": "switch", "def": 0 }
+  ],
+  "main": ["decay", "zoom", "tint"],
+  "glsl": [
+    "// uPrev is what this effect made the step before: zoom it a little, fade it,",
+    "// and keep whichever is brighter, it or the picture coming in.",
+    "vec4 effect(vec2 uv) {",
+    "  vec2 q = (uv - 0.5) / p_zoom + 0.5;",
+    "  vec4 prev = texture(uPrev, q);",
+    "  vec4 now = texture(uSrc, uv);",
+    "  float k = p_decay;",
+    "  if (p_pulse > 0.5) k *= 1.0 - 0.15 * (1.0 - fract(uBeat));",
+    "  vec3 tint = p_tint == 1.0 ? vec3(1.0, 0.85, 0.7) : p_tint == 2.0 ? vec3(0.7, 0.85, 1.0) : vec3(1.0);",
+    "  vec3 old = prev.rgb * k * tint;",
+    "  return vec4(max(now.rgb, old), max(now.a, prev.a * k));",
+    "}"
+  ]
+}

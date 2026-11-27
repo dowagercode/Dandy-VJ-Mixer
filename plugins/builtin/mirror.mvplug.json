@@ -1,0 +1,22 @@
+{
+  "format": 1,
+  "id": "mirror",
+  "name": "Mirror",
+  "version": "1.0.0",
+  "author": "Music Video Engine",
+  "kind": "effect",
+  "about": "One half (or quarter) of the picture reflected onto the rest.",
+  "params": [
+    { "id": "mode", "label": "Mode", "type": "choice", "choices": ["left → right", "top → bottom", "quad"], "def": 0 },
+    { "id": "offset", "label": "Offset", "min": -0.5, "max": 0.5, "def": 0, "unit": "{+v:2}" }
+  ],
+  "main": ["mode", "offset"],
+  "glsl": [
+    "vec4 effect(vec2 uv) {",
+    "  float m = 0.5 + p_offset;",
+    "  if (p_mode != 1.0 && uv.x > m) uv.x = 2.0 * m - uv.x;   // the left side reflected onto the right",
+    "  if (p_mode != 0.0 && uv.y < m) uv.y = 2.0 * m - uv.y;   // the top reflected onto the bottom",
+    "  return texture(uSrc, fold(uv));",
+    "}"
+  ]
+}

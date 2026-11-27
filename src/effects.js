@@ -80,20 +80,10 @@
       { id: 'cy', label: 'Centre y', min: -0.5, max: 0.5, def: 0, fmt: signed(2) },
       { id: 'zoom', label: 'Zoom', min: 0.25, max: 4, def: 1, anchor: 1, curve: 2, fmt: (v) => '×' + v.toFixed(2) },
     ] },
-    mirror: { name: 'Mirror', main: ['mode', 'offset'], about: 'One half (or quarter) of the picture reflected onto the rest.', params: [
-      { id: 'mode', label: 'Mode', min: 0, max: 2, def: 0, fmt: (v) => ['left → right', 'top → bottom', 'quad'][Math.round(v)] },
-      { id: 'offset', label: 'Offset', min: -0.5, max: 0.5, def: 0, fmt: signed(2) },
-    ] },
     split: { name: 'RGB split', main: ['amount', 'angle'], about: 'Red and blue pulled apart from green, sideways or out from the centre.', params: [
       { id: 'amount', label: 'Amount', min: 0, max: 0.1, def: 0.01, anchor: 0, curve: 2, fmt: num(3) },
       { id: 'angle', label: 'Angle', min: -180, max: 180, def: 0, fmt: deg },
       { id: 'radial', label: 'Radial', min: 0, max: 1, def: 0, fmt: pct },
-    ] },
-    wave: { name: 'Wave', main: ['amount', 'speed'], about: 'Ripples the picture with a moving sine wave.', params: [
-      { id: 'amount', label: 'Amount', min: 0, max: 0.2, def: 0.02, anchor: 0, curve: 2, fmt: num(3) },
-      { id: 'freq', label: 'Frequency', min: 0.5, max: 40, def: 6, anchor: 0.5, curve: 2, fmt: num(1) },
-      { id: 'speed', label: 'Speed', min: -4, max: 4, def: 0.5, anchor: 0, curve: 2, fmt: (v) => v.toFixed(2) + ' Hz' },
-      { id: 'angle', label: 'Direction', min: -180, max: 180, def: 0, fmt: deg },
     ] },
     glow: { name: 'Glow', main: ['amount', 'threshold'], about: 'The bright parts bleed light around them.', params: [
       { id: 'threshold', label: 'Threshold', min: 0, max: 1, def: 0.6, fmt: pct },
@@ -107,11 +97,6 @@
       { id: 'amount', label: 'Amount', min: 0, max: 4, def: 1.5, anchor: 0, curve: 1.6, fmt: num(2) },
       { id: 'threshold', label: 'Threshold', min: 0, max: 1, def: 0.1, anchor: 0, curve: 1.6, fmt: num(2) },
       { id: 'mix', label: 'Original', min: 0, max: 1, def: 0, fmt: pct },
-    ] },
-    tile: { name: 'Tile', main: ['nx', 'ny'], about: 'The picture repeated in a grid.', params: [
-      { id: 'nx', label: 'Across', min: 1, max: 16, def: 2, fmt: int },
-      { id: 'ny', label: 'Down', min: 1, max: 16, def: 2, fmt: int },
-      { id: 'mirror', label: 'Mirror alternate', min: 0, max: 1, def: 0, fmt: sw },
     ] },
     strobe: { name: 'Strobe', main: ['rate', 'amount'], about: 'Flashes to black or white at a steady rate (on song time while the song plays), or with Sync on, locked to the beat.', params: [
       { id: 'rate', label: 'Rate', min: 0.5, max: 30, def: 4, anchor: 0.5, curve: 1.8, fmt: (v) => v.toFixed(1) + ' Hz' },
@@ -141,9 +126,27 @@
       { id: 'hue', label: 'Hue rotate', min: -180, max: 180, def: 0, anchor: 0, curve: 1.4, fmt: deg },
     ] },
   };
-  // The Add effect menu's order.
+  // Wave, Mirror and Tile are plugins (plugins/builtin, loaded by plugins.js
+  // through the same path as anyone's), so they are not in TYPES until then.
+
+  // The Add effect menu's order. Plugin effects go on the end as they load.
   const MENU = ['transform', 'feedback', 'kaleido', 'mirror', 'tile', 'wave', 'split', 'blur', 'glow', 'edge', 'colour', 'key', 'dither', 'vhs', 'strobe'];
   const DEFAULT_CHAIN = ['feedback1', 'dither1'];
+
+  // Plugin effects (plugins.js) are types too, named by the plugin's id. A type
+  // name is lowercase letters, digits and _, not ending in a digit (the instance
+  // number follows it).
+  const TYPE = '[a-z](?:[a-z0-9_]*[a-z_])?';
+  const UID_RE = new RegExp('^(' + TYPE + ')(\\d+)$');
+  const ID_RE = new RegExp('^(' + TYPE + ')(\\d+)\\.([a-z][a-z0-9_]*)$');
+  const BUILTIN = Object.keys(TYPES);
+  // A plugin effect that is not loaded (a chain saved with it, the plugin removed
+  // or not loaded on this computer) is a placeholder: its type is { missing: true,
+  // plugin: 'id@major' }, its instances keep their settings in inst.held (saved
+  // with the chain) and their lanes and mappings wait, as for a removed effect.
+  function placeholderType(type, ref) {
+    return { name: type, missing: true, plugin: ref || type, params: [], main: [], about: 'A plugin effect that is not loaded.' };
+  }
 
   const TARGETS = ['mix'];
   // An object ('o3') or a group of layers ('g2', groups.js): both have a chain.
@@ -173,7 +176,9 @@
     const m = /^(([og])(\d+)\.)?(.+)$/.exec(id);
     const target = m[1] ? m[2] + m[3] : 'mix';
     const rest = m[4];
-    const spec = (type, p) => TYPES[type].params.find((s) => s.id === p) || null;
+    // A placeholder's settings are known only by their ids.
+    const spec = (type, p) => TYPES[type].params.find((s) => s.id === p)
+      || (TYPES[type].missing && /^[a-z][a-z0-9_]*$/.test(p) ? { id: p, label: p, min: -1e9, max: 1e9, def: 0, fmt: (v) => String(v) } : null);
     const out = (type, n, p) => {
       if (p === 'on') return { target, type, n, param: null, on: true, pat: false };
       if (p === 'pat' && TYPES[type].pattern) return { target, type, n, param: null, on: false, pat: true };
@@ -185,7 +190,7 @@
       if (FB.some((s) => s.id === rest)) return out('feedback', 1, rest);
       if (rest.startsWith('dither.')) return out('dither', 1, rest.slice(7));
     }
-    const k = /^([a-z]+)(\d+)\.([a-z]+)$/.exec(rest);
+    const k = ID_RE.exec(rest);
     if (!k || !TYPES[k[1]]) return null;
     const n = parseInt(k[2], 10);
     // The mix's first Feedback and Dither only ever use their old ids.
@@ -202,8 +207,16 @@
 
   function displayName(type, n) { return TYPES[type].name + (n > 1 ? ' ' + n : ''); }
 
+  // A plugin effect is saved with its plugin ('id@major'), and a placeholder with
+  // the settings it holds.
   function save(target) {
-    P.setOpt('fx.chain.' + target, chains[target].map((x) => ({ uid: x.uid, type: x.type })));
+    P.setOpt('fx.chain.' + target, chains[target].map((x) => {
+      const T = TYPES[x.type];
+      const e = { uid: x.uid, type: x.type };
+      if (T.plugin) e.plugin = T.plugin;
+      if (x.missing) { e.plugin = x.ref || T.plugin; e.held = Object.assign({}, x.held); }
+      return e;
+    }));
   }
 
   function changed(target, what) {
@@ -215,22 +228,84 @@
   }
 
   // Make an instance and define its sliders and switch.
-  function make(target, type, n) {
+  function make(target, type, n, held, ref) {
     const ids = idsFor(target, type, n);
     const inst = { uid: type + n, type, n, target, key: target + ':' + type + n, ids, name: displayName(type, n), card: null, live: {} };
-    for (const s of TYPES[type].params) P.define(Object.assign({}, s, { id: ids.param(s.id) }));
+    if (TYPES[type].missing) {
+      inst.missing = true;
+      inst.held = held && typeof held === 'object' ? Object.assign({}, held) : {};
+      inst.ref = ref || TYPES[type].plugin;
+      return inst;
+    }
+    inst.params = TYPES[type].params;
+    for (const s of inst.params) P.define(Object.assign({}, s, { id: ids.param(s.id) }));
+    if (held) for (const k in held) if (P.specs[ids.param(k)] && typeof held[k] === 'number') P.apply(ids.param(k), held[k]);
     P.button(ids.on, () => toggle(inst));
     return inst;
   }
 
   function forget(inst) {
-    for (const s of TYPES[inst.type].params) P.undefine(inst.ids.param(s.id));
-    P.unbutton(inst.ids.on);
+    if (!inst.missing) {
+      for (const s of inst.params || TYPES[inst.type].params) P.undefine(inst.ids.param(s.id));
+      P.unbutton(inst.ids.on);
+    }
     P.dropOpt(inst.ids.on);
     if (inst.ids.pat) P.dropOpt(inst.ids.pat);
   }
 
-  function isOn(inst) { return !!P.opt(inst.ids.on, onDefault(inst.target, inst.type, inst.n)); }
+  function isOn(inst) { return !inst.missing && !!P.opt(inst.ids.on, onDefault(inst.target, inst.type, inst.n)); }
+
+  // A plugin's type came, changed (hot reload) or went: every instance of it in
+  // every chain follows, keeping its settings by param id. A placeholder comes to
+  // life; a live instance takes the new params (or, with spec missing, becomes a
+  // placeholder holding its values).
+  function refit(inst, spec) {
+    const vals = inst.missing ? Object.assign({}, inst.held) : {};
+    if (!inst.missing) {
+      for (const s of (inst.params || TYPES[inst.type].params)) {
+        const id = inst.ids.param(s.id);
+        if (P.specs[id]) vals[s.id] = P.values[id];
+        P.undefine(id);
+      }
+      P.unbutton(inst.ids.on);
+    }
+    inst.ids = idsFor(inst.target, inst.type, inst.n);
+    if (spec.missing) {
+      inst.missing = true;
+      inst.held = vals;
+      inst.ref = spec.plugin;
+      inst.params = null;
+    } else {
+      inst.missing = false;
+      inst.held = null;
+      inst.ref = null;
+      for (const s of spec.params) {
+        const id = inst.ids.param(s.id);
+        P.define(Object.assign({}, s, { id }));
+        if (typeof vals[s.id] === 'number') P.apply(id, vals[s.id]);
+      }
+      inst.params = spec.params;
+      P.button(inst.ids.on, () => toggle(inst));
+    }
+    inst.name = displayName(inst.type, inst.n);
+  }
+
+  function setType(type, spec) {
+    TYPES[type] = spec;
+    const i = MENU.indexOf(type);
+    if (spec.missing && i >= 0) MENU.splice(i, 1);
+    if (!spec.missing && i < 0) MENU.push(type);
+    for (const t of TARGETS) {
+      let any = false;
+      for (const inst of chains[t]) {
+        if (inst.type !== type) continue;
+        refit(inst, spec);
+        any = true;
+        changed(t, { replaced: inst });
+      }
+      if (any) save(t);
+    }
+  }
 
   // The lowest number not used by another instance of the type on this target.
   function freeNumber(target, type) {
@@ -246,13 +321,17 @@
     const seen = new Set();
     for (const e of Array.isArray(list) ? list : []) {
       const uid = typeof e === 'string' ? e : e && e.uid;
-      const m = /^([a-z]+)(\d+)$/.exec(uid || '');
-      if (!m || !TYPES[m[1]] || seen.has(uid)) continue;
+      const m = UID_RE.exec(uid || '');
+      if (!m || seen.has(uid)) continue;
+      // A plugin effect that is not loaded: a placeholder that keeps its settings.
+      const ref = e && typeof e.plugin === 'string' && e.plugin.length <= 64 ? e.plugin : null;
+      if (!TYPES[m[1]] && ref && !BUILTIN.includes(m[1])) TYPES[m[1]] = placeholderType(m[1], ref);
+      if (!TYPES[m[1]]) continue;
       seen.add(uid);
-      want.push({ type: m[1], n: parseInt(m[2], 10), uid });
+      want.push({ type: m[1], n: parseInt(m[2], 10), uid, held: e && e.held, ref });
     }
     const old = chains[target];
-    const next = want.map((w) => old.find((x) => x.uid === w.uid) || make(target, w.type, w.n));
+    const next = want.map((w) => old.find((x) => x.uid === w.uid) || make(target, w.type, w.n, w.held, w.ref));
     chains[target] = next;
     save(target);
     for (const x of old) if (!next.includes(x)) { forget(x); changed(target, { removed: x }); }
@@ -264,6 +343,33 @@
     TYPES,
     MENU,
     get targets() { return TARGETS.slice(); },
+    BUILTIN,
+
+    // plugins.js: a plugin effect's type, named by its id. spec: { name, params,
+    // main, about, pattern, plugin: 'id@major' }. Registering again (hot reload)
+    // keeps every instance and its settings. unregister: the plugin went; its
+    // instances become placeholders that keep their settings.
+    registerType(type, spec) {
+      if (BUILTIN.includes(type) && !(TYPES[type] && TYPES[type].plugin)) throw new Error(type + ' is a built-in effect.');
+      setType(type, spec);
+    },
+    unregisterType(type) {
+      const T = TYPES[type];
+      if (!T || !T.plugin || T.missing) return;
+      setType(type, placeholderType(type, T.plugin));
+    },
+    // An arrangement (or anything else) mentions a plugin effect type: until it
+    // is loaded, it is known as a placeholder, so its lanes are kept.
+    expect(type, ref) {
+      if (typeof type !== 'string' || !new RegExp('^' + TYPE + '$').test(type) || TYPES[type]) return;
+      TYPES[type] = placeholderType(type, ref);
+    },
+    // The plugins the chains use: 'id@major' (loaded or not).
+    pluginsUsed() {
+      const out = new Set();
+      for (const t of TARGETS) for (const x of chains[t]) { const T = TYPES[x.type]; if (x.missing) out.add(x.ref || T.plugin); else if (T.plugin) out.add(T.plugin); }
+      return Array.from(out).sort();
+    },
     prefixOf,
     isObj,
     parse,
@@ -305,7 +411,7 @@
     // Add an instance of a type at index (default: the end). It starts switched on,
     // since adding an effect is asking to see it.
     add(target, type, index) {
-      if (!chains[target] || !TYPES[type]) return null;
+      if (!chains[target] || !TYPES[type] || TYPES[type].missing) return null;
       const inst = make(target, type, freeNumber(target, type));
       const c = chains[target];
       c.splice(index == null ? c.length : P.clamp(index, 0, c.length), 0, inst);
@@ -339,6 +445,7 @@
     reset(target, uid) {
       const inst = find(target, uid);
       if (!inst) return;
+      if (inst.missing) return;
       for (const s of TYPES[inst.type].params) P.reset(inst.ids.param(s.id));
     },
 
@@ -357,7 +464,8 @@
     },
     live(id) {
       const p = parse(id);
-      return !!p && !!find(p.target, p.type + p.n);
+      const inst = p && find(p.target, p.type + p.n);
+      return !!inst && !inst.missing;
     },
     label(id) {
       const p = parse(id);
@@ -369,13 +477,14 @@
     },
     switchDefault(id) {
       const p = parse(id);
-      if (!p || !p.on || !find(p.target, p.type + p.n)) return null;
+      const inst = p && find(p.target, p.type + p.n);
+      if (!p || !p.on || !inst || inst.missing) return null;
       return onDefault(p.target, p.type, p.n);
     },
     // Every On switch in a chain right now.
     switchIds() {
       const out = [];
-      for (const t of TARGETS) for (const x of chains[t]) out.push(x.ids.on);
+      for (const t of TARGETS) for (const x of chains[t]) if (!x.missing) out.push(x.ids.on);
       return out;
     },
   };
