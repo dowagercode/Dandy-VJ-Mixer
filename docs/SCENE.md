@@ -82,6 +82,7 @@ On the picture (Perform and Arrange modes):
 
 - **Pad modes, reinterpreted for slots:**
   - Loop: shows and loops; another press hides.
+  - Ping-pong: shows and plays the region forward, then backward, then forward…; another press hides. The backward half is drawn from a GPU frame cache filled while it plays forward (fx.js: 150 MB across objects, up to 300 frames each, scaled to fit); a region too long for it seeks back instead. Follow actions count one there-and-back as one loop.
   - One-shot: shows, plays once, then hides (or holds the last frame; a pad option "End: hide / hold").
   - Gate: shows while held, hides on release.
   - Follow actions stay ("after N loops: show next pad (and hide this)…").
@@ -98,7 +99,7 @@ On the picture (Perform and Arrange modes):
 ## Arrangement
 
 - **Tracks:** one per object that has blocks, or is visible, or was ever recorded, in pad order, named "<pad number> · clip name" with the object colour.
-- **Blocks** (they keep `{ ch→obj, start, end, clip, offset, rate, loop, in, out }`, with `obj` replacing `ch`) = when the object is shown and what its clip does. Gaps are hidden.
+- **Blocks** (they keep `{ ch→obj, start, end, clip, offset, rate, loop, in, out }`, with `obj` replacing `ch`) = when the object is shown and what its clip does. Gaps are hidden. A ping-pong block adds `pp: true`: pos() folds its time into in..out..in, and its offset is a phase along that there-and-back (in .. in + 2L), so cutting a block keeps its direction.
 - **Lanes:** `o<k>.*` and `cam.*` are lanes as now. A dragged block takes its object's lanes along, as it takes channel lanes now.
 - **Drag to timeline** (built earlier): dropping a pad on a track or on empty space below the tracks puts its block on that pad's object track (creating the track).
 - **Migration:** arrangements and saved state from the channel version load best-effort. Old `ch` blocks go to the object of the first pad holding that clip; old `cN.*` lanes are dropped with a status note. Saved pads get objects allocated.

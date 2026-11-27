@@ -419,7 +419,7 @@ body.mapping::after {
 .sbtns { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s1); margin-bottom: 6px; }
 .padcard .sbtns .load { margin-left: auto; }
 .pmodes { margin-bottom: var(--s2); }
-.pmodes .btn { flex: 1; }
+.pmodes .btn { flex: 1; padding-left: 4px; padding-right: 4px; white-space: nowrap; }
 .prow { display: flex; align-items: center; gap: var(--s2); margin-bottom: var(--s2); }
 .prow label { color: var(--dim); }
 .prow input[type=number] {
@@ -433,6 +433,7 @@ body.mapping::after {
 }
 .prow input:disabled, .prow select:disabled { opacity: .35; }
 .pnote { color: var(--dim); white-space: nowrap; }
+.ppnote { white-space: normal; font-size: var(--fs-xs); margin-top: var(--s2); }
 
 /* ---- the Clips pane: Live's Session view ---- */
 

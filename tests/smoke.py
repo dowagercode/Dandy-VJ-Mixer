@@ -760,6 +760,18 @@ CLIP_CHECKS = [
     ("a video dropped on a pad replaces its clip and keeps its object", """(() => { MV.mixer.takeFiles([new File([vid('blue')], 'col.mp4', {type: 'video/mp4'})], {pad: 1});
         const r = [MV.clips.pads[1].clip, MV.clips.pads[1].obj, obj(1).name || 'hidden'];
         hideAll(); MV.clips.restorePads(_keep); return r; })()""", ["col.mp4", "o2", "col.mp4"]),
+    ("another video on a pad (Load…) keeps its region, mode, follow action and object settings", """(() => { const p = MV.clips.pads[1];
+        Object.assign(p, {in: 0.5, out: 1.5, mode: 'pingpong', after: 'next', loops: 3}); MV.mixer.setValue('o2.x', 1.5); MV.mixer.setValue('o2.frame.on', 1);
+        MV.clips.addFiles([new File([vid('ramp')], 'ramp2.mp4', {type: 'video/mp4'})], {pad: 1}); const q = MV.clips.pads[1];
+        return [q.clip, q.in, q.out, q.mode, q.after, q.loops, q.obj, MV.mixer.values['o2.x'], MV.mixer.values['o2.frame.on'], JSON.parse(JSON.stringify(MV.params.opt('pads')[1])).mode]; })()""",
+     ["ramp2.mp4", 0.5, 1.5, "pingpong", "next", 3, "o2", 1.5, 1, "pingpong"]),
+    ("  ...a region past a shorter clip's end is fitted to it once its length is known", WAIT % """(window._fit || (window._fit = (Object.assign(MV.clips.pads[1], {in: 1, out: 3.5}),
+        MV.clips.addFiles([new File([vid('red')], 'short.mp4', {type: 'video/mp4'})], {pad: 1}), 1)),
+        MV.clips.pads[1].clip === 'short.mp4' && MV.clips.pads[1].in === 1 && MV.clips.pads[1].out === null && MV.params.opt('pads')[1].out === null)""", True),
+    ("  ...and an in point past its end gives the whole clip", WAIT % """(window._fit2 || (window._fit2 = (Object.assign(MV.clips.pads[1], {in: 3, out: null}),
+        MV.clips.addFiles([new File([vid('red')], 'short2.mp4', {type: 'video/mp4'})], {pad: 1}), 1)),
+        MV.clips.pads[1].in === 0 && MV.clips.pads[1].out === null && MV.clips.pads[1].mode === 'pingpong')""", True),
+    ("  ...tidy", "(hideAll(), MV.params.reset('o2.x'), MV.params.reset('o2.frame.on'), MV.clips.restorePads(_keep), MV.clips.pads[1].clip)", "blue.mp4"),
     ("Sort A–Z packs the pads in name order; objects travel with their pads, the selected pad follows its clip", FRAMES % """(() => {
         MV.clips.restorePads(_keep.map(p => Object.assign({}, p)).concat([null, {clip: 's10.mp4', in: 0.2, out: null, mode: 'oneshot', obj: 'o30'}, {clip: 's2.mp4', in: 0, out: null, mode: 'loop', obj: 'o31'},
           {clip: 'a.mp4', in: 0, out: null, mode: 'loop', obj: 'o32'}]));
@@ -1185,6 +1197,82 @@ ARR_CHECKS = [
     ("  ...tidy", "(MV.params.setOpt('ui.sizes.perform', {}), MV.params.setOpt('ui.sizes.arrange', {}), MV.mixer.setMode('perform'), MV.mixer.togglePane('arrange', true), document.documentElement.style.getPropertyValue('--arr-h'))", ""),
 ]
 
+# Ping-pong: the ramp clip's brightness rises with time (frame n is 2n of 255 at
+# 30 a second, so the picture says where in the clip it is), so reading the centre
+# pixel shows whether the picture really runs backwards on the way back.
+# ppRun(secs, pick) runs frames for secs seconds, sampling [pos, dir, red, song time, from the cache]
+# each frame (pick() gives { pos, dir }); ppFit checks the samples on the way back
+# against a straight line fitted to the forward ones, and that they get darker.
+# The first pass back may seek where the cache missed frames (a slow headless page
+# hands out few video frames), so only its getting darker is checked; the rounds
+# from a full cache are checked frame by frame.
+PP_HELPERS = """
+window.ppRun = (secs, pick) => new Promise(r => { const out = []; const t0 = performance.now(); const id = setInterval(() => { try {
+    MV.mixer.tick(); const st = pick(); if (st) out.push([st.pos, st.dir, rgb()[0], MV.audio.time, MV.mixer.fx.ppFromCache(window._po) ? 1 : 0]);
+    if (performance.now() - t0 > secs * 1000) { clearInterval(id); r(out); } } catch (e) { clearInterval(id); r('THREW ' + e); } }, 25); });
+window.ppFit = (S) => { if (typeof S === 'string') return S;
+  const fw = S.filter(x => x[1] > 0 && x[0] > 1.15 && x[0] < 2.85), bk = S.filter(x => x[1] < 0 && x[0] > 1.15 && x[0] < 2.85);
+  if (fw.length < 5 || bk.length < 5) return ['few samples', fw.length, bk.length];
+  const n = fw.length, mx = fw.reduce((a, x) => a + x[0], 0) / n, my = fw.reduce((a, x) => a + x[2], 0) / n;
+  const k = fw.reduce((a, x) => a + (x[0] - mx) * (x[2] - my), 0) / fw.reduce((a, x) => a + (x[0] - mx) ** 2, 0);
+  const err = bk.map(x => Math.abs(x[2] - (my + k * (x[0] - mx))));
+  const good = err.filter(e => e < 18).length / err.length;
+  const third = Math.max(1, Math.floor(bk.length / 3));
+  const early = bk.slice(0, third).reduce((a, x) => a + x[2], 0) / third, late = bk.slice(-third).reduce((a, x) => a + x[2], 0) / third;
+  return [k > 40, good >= 0.75 || ['off', good, k, err.map(Math.round)], early > late + 30]; };
+"""
+PP_CHECKS = [
+    ("ping-pong: a ramp clip on a pad, the mode is a button in the pad card", """(eval(window._ppHelpers), MV.params.setOpt('fx.master', false), hideAll(), MV.audio.seek(0), MV.audio.play(), MV.arr.load({blocks: [], lanes: {}}),
+        MV.mixer.takeFiles([vid('ramp')]), window._pi = MV.clips.pads.findIndex(p => p && p.clip === 'ramp.mp4'), MV.clips.selectPad(_pi),
+        Array.from(document.querySelectorAll('.padcard .pmodes button')).map(b => b.textContent))""", ["Loop", "Ping-pong", "One-shot", "Gate"]),
+    ("  ...Ping-pong is saved with the pad, the tile shows ⇄ and the card a note", FRAMES % """(btn('Ping-pong').click(), MV.clips.pads[_pi].in = 1, MV.clips.pads[_pi].out = 3, MV.mixer.tick(),
+        [MV.params.opt('pads')[_pi].mode, pad(_pi).querySelector('.pname').textContent, btn('Ping-pong').classList.contains('on'),
+         !document.querySelector('.padcard .ppnote').hidden, MV.clips.cued != null || /⇄/.test(document.querySelector('.pvlabel').textContent)])""",
+     ["pingpong", "⇄ ramp.mp4", True, True, True]),
+    # at half speed (a 2 s region takes 4 s each way), so a slow headless page still gets enough samples
+    ("  ...the clip goes forward, then back: the picture gets darker again on the way back", """(window._po = oid(_pi), MV.mixer.setValue(_po + '.speed', -1), MV.audio.seek(1), MV.audio.play(), MV.clips.showPad(_pi),
+        ppRun(9, () => MV.clips.ppState(_po)).then(S => (window._pp1 = S, (f => typeof f === 'string' || f[0] === 'few samples' ? f : f[2])(ppFit(S)))))""", True),
+    ("  ...the pad's bar went up and came back down", "(_pp1.some(x => x[1] < 0 && x[0] < 1.5) && _pp1.some(x => x[0] > 2.8))", True),
+    ("  ...one pass forward filled the cache, at reduced size within the budget", """(i => [i.mode, i.stride, i.n, i.filled >= 5, i.w, i.h, i.bytes <= MV.mixer.fx.ppBudget,
+        MV.mixer.fx.ppBudget / 1048576, MV.clips.ppState(_po).full])(MV.mixer.fx.ppInfo(_po))""", ["cache", 1, 61, True, 64, 36, True, 150, True]),
+    ("  ...the next round plays from the cache both ways, still going back", """(MV.audio.seek(1), MV.audio.play(), ppRun(8.5, () => MV.clips.ppState(_po))).then(S => [ppFit(S), MV.clips.object(_po).video.paused,
+        S.filter(x => x[4]).length > S.length * 0.6 || S.map(x => x[4]).join('')])""", [[True, True, True], True, True]),
+    ("  ...a new region frees the cache", FRAMES % """(MV.audio.seek(1), MV.audio.play(), MV.clips.pads[_pi].in = 0.5, MV.clips.showPad(_pi), MV.mixer.tick(),
+        [MV.mixer.fx.ppInfo(_po).key.endsWith('0.500|3.000'), MV.mixer.fx.ppInfo(_po).filled < 30, MV.clips.ppState(_po).full])""", [True, True, False]),
+    ("pos() folds ping-pong time into in..out..in", """(MV.audio.pause(), b => [0.5, 1.5, 2, 3, 4.5, 5].map(t => MV.arr.position(b, t).toFixed(2) + (MV.arr.direction(b, t) < 0 ? '<' : '>')))(
+        {offset: 1, start: 0, rate: 1, loop: true, pp: true, in: 1, out: 3})""", ["1.50>", "2.50>", "3.00>", "2.00<", "1.50>", "2.00>"]),
+    ("  ...an offset past out starts on the way back; at half speed too", """[MV.arr.position({offset: 4, start: 0, rate: 1, loop: true, pp: true, in: 1, out: 3}, 0.5).toFixed(2),
+        MV.arr.position({offset: 1, start: 2, rate: 0.5, loop: true, pp: true, in: 1, out: 3}, 8).toFixed(2)]""", ["1.50", "2.00"]),
+    ("  ...cut in two, the second half goes on the same way", """(MV.arr.load({blocks: [{obj: _po, start: 0, end: 8, clip: 'ramp.mp4', offset: 1, rate: 1, loop: true, pp: true, in: 1, out: 3}], lanes: {}}),
+        (s => s.blocks.map(b => [b.start, b.offset.toFixed(2), MV.arr.position(b, 1).toFixed(2)]))(MV.arr.slice(3, 6)))""", [[0, "4.00", "1.00"]]),
+    ("old arrangement files (no ping-pong flag) still load and loop; a stray flag is dropped", """(MV.arr.openText(JSON.stringify({version: 1, blocks: [
+          {obj: _po, start: 0, end: 4, clip: 'ramp.mp4', offset: 1, rate: 1, loop: true, in: 1, out: 3},
+          {obj: _po, start: 5, end: 6, clip: 'ramp.mp4', offset: 1, rate: 1, loop: false, pp: true, in: 1, out: 3}], lanes: {}}), 'old.arrangement.json'),
+        MV.arr.data.blocks.map(b => ['pp' in b, MV.arr.position(b, b.start + 2.5).toFixed(2)]))""", [[False, "1.50"], [False, "3.00"]]),
+    ("dragging a ping-pong pad to the timeline makes a ping-pong block, there and back long", """(MV.arr.load({blocks: [], lanes: {}}),
+        (b => [b.pp, b.loop, b.in, b.out, b.end - b.start])(MV.arr.place(_po, 2, MV.clips.dragData(_pi))))""", [True, True, 0.5, 3, 5]),
+    ("  ...its turns are drawn, and the first turn's handle sets one direction's length", """(() => { MV.arr.load({blocks: [{obj: _po, start: 0, end: 8, clip: 'ramp.mp4', offset: 1, rate: 1, loop: true, pp: true, in: 1, out: 2}], lanes: {}});
+        MV.arr.setView(0, 20); MV.mixer.tick(); const i = MV.arr.tracks.indexOf(_po); tev(i, 'pointermove', 1); const cur = trk(i).style.cursor;
+        const ro = MV.arr.readout; tev(i, 'pointerdown', 1); tev(i, 'pointermove', 1.3); tev(i, 'pointermove', 1.5); const b = MV.arr.data.blocks[0];
+        const got = [cur, ro, b.in, b.out, b.offset, MV.arr.position(b, 2).toFixed(2), MV.arr.readout]; tev(i, 'pointerup', 1.5); MV.arr.redraw(); return got; })()""",
+     ["col-resize", "ping-pong 1.00 s each way · 2 beats", 1, 2.5, 1, "2.00", "ping-pong 1.50 s each way · 3 beats"]),
+    ("  ...starting on the way back, it keeps the picture at the start", """(() => { MV.arr.load({blocks: [{obj: _po, start: 0, end: 8, clip: 'ramp.mp4', offset: 2.5, rate: 1, loop: true, pp: true, in: 1, out: 2}], lanes: {}});
+        MV.mixer.tick(); const i = MV.arr.tracks.indexOf(_po); const b = MV.arr.data.blocks[0]; const p0 = MV.arr.position(b, 0);
+        tev(i, 'pointerdown', 1.5); tev(i, 'pointermove', 2); tev(i, 'pointermove', 2.5); tev(i, 'pointerup', 2.5);
+        return [p0, MV.arr.position(b, 0), MV.arr.direction(b, 0), b.out, MV.arr.position(b, 2.5 - 1e-6).toFixed(2)]; })()""", [1.5, 1.5, -1, 3, "3.00"]),
+    ("Rec records a ping-pong pad as ping-pong blocks", WAIT.replace("8000", "20000") % """(window._ppr || (window._ppr = (MV.arr.load({blocks: [], lanes: {}}), MV.clips.pads[_pi].in = 1,
+        MV.clips.showPad(_pi), MV.audio.seek(10), MV.arr.toggleRecord(), window._ppT = MV.audio.time, 1)),
+        MV.arr.recording && MV.audio.time > _ppT + 9)""", True),
+    # (a busy page can see the song clock jump, which starts a fresh pass, so there may be several blocks)
+    ("  ...the blocks: ping-pong, their region and speed, and one of them is on the way back", """(MV.arr.toggleRecord(), MV.audio.pause(), (bs => [bs.length >= 1, bs.every(b => b.pp === true && b.loop && b.in === 1 && b.out === 3),
+        bs.some(b => b.offset > 3 || b.offset + (b.end - b.start) * b.rate > 3.1), bs[0].rate])(MV.arr.data.blocks.filter(b => b.obj === _po)))""", [True, True, True, 0.5]),
+    ("following the song, a ping-pong block goes back with the right picture", """(MV.arr.load({blocks: [{obj: _po, start: 12, end: 30, clip: 'ramp.mp4', offset: 1, rate: 0.5, loop: true, pp: true, in: 1, out: 3}], lanes: {}}),
+        MV.audio.seek(12), MV.audio.play(), ppRun(9, () => { const f = MV.clips.object(_po).follow; return f && !f.blank ? { pos: f.pos, dir: f.dir } : null; })
+          .then(S => (MV.audio.pause(), ppFit(S))))""", [True, True, True]),
+    ("  ...paused, it seeks to the frame", FRAMES % """(MV.audio.seek(12 + 5), MV.mixer.tick(), (f => [f.dir, f.pos.toFixed(2)])(MV.clips.object(_po).follow))""", [-1, "2.50"]),
+    ("  ...tidy", "(MV.arr.load({blocks: [], lanes: {}}), MV.params.reset(_po + '.speed'), MV.clips.clearPad(_pi), MV.clips.pads[_pi])", None),
+]
+
 # Helpers defined in the page before the clip checks: vid(name) makes a File from the
 # test videos, rgb() reads the centre pixel of the picture (rgbAt(x, y) any pixel,
 # from the bottom left), pad(i) is pad i's element,
@@ -1215,6 +1303,11 @@ def make_videos(tmp):
     if not shutil.which("ffmpeg"):
         return None
     out = {}
+    # A 4 s clip whose brightness rises with time, for ping-pong (long GOP, as a camera makes).
+    path = os.path.join(tmp, "ramp.mp4")
+    subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "color=c=black:s=64x36:r=30:d=4,format=yuv420p,geq=lum='60*T':cb=128:cr=128",
+                    "-c:v", "libx264", "-pix_fmt", "yuv420p", "-color_range", "pc", "-g", "60", path], check=True)
+    out["ramp"] = base64.b64encode(open(path, "rb").read()).decode()
     for name, colour in (("red", "0xff0000"), ("blue", "0x0000ff")):
         path = os.path.join(tmp, name + ".mp4")
         subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-f", "lavfi", "-i", f"color=c={colour}:s=64x36:r=30:d=2",
@@ -1297,12 +1390,18 @@ try:
     call("Emulation.setFocusEmulationEnabled", {"enabled": True})
     call("Page.navigate", {"url": "file://" + ROOT + "/index.html"})
     time.sleep(4)
+    # The keep-alive worker (keepalive.js) draws a frame on each of its ticks whenever
+    # the browser has handed out none for 50 ms, which in a headless browser is nearly
+    # always: drawn back to back, those frames starve requestAnimationFrame (the
+    # "feedback loop runs" check waited on it for ever) and the timed checks. The checks
+    # drive frames themselves, so the worker is told frames are coming; it runs, unused.
+    call("Runtime.evaluate", {"expression": "window._kq = setInterval(() => MV.keepalive && MV.keepalive.frame(), 10)"})
     vids = make_videos(prof)
     if vids:
-        call("Runtime.evaluate", {"expression": "window._vids = " + json.dumps(vids) + ";" + HELPERS})
+        call("Runtime.evaluate", {"expression": "window._vids = " + json.dumps(vids) + ";" + HELPERS + "window._ppHelpers = " + json.dumps(PP_HELPERS) + ";"})
     else:
         print("skip  clip checks (no ffmpeg)")
-    checks = CHECKS + (CLIP_CHECKS + ARR_CHECKS if vids else [])
+    checks = CHECKS + (CLIP_CHECKS + ARR_CHECKS + PP_CHECKS if vids else [])
     if os.environ.get("CHECKS_FILE"):  # debugging aid: run a JSON list of [name, js, want] instead
         checks = [tuple(c) for c in json.load(open(os.environ["CHECKS_FILE"]))]
     for name, js, want in checks:

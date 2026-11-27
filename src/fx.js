@@ -801,6 +801,7 @@ ${body}
       const sz = S.bufferSize(aspect);
       if (o.size && o.size.w === sz.w && o.size.h === sz.h) return;
       o.size = sz;
+      ppFree(o);
       dropTarget(o.adj);
       o.adj = makeTarget(false, gl.CLAMP_TO_EDGE, sz.w, sz.h);
       dropScratch(o.scratch);
@@ -816,11 +817,140 @@ ${body}
     function dropObj(id) {
       const o = objs.get(id);
       if (!o) return;
+      ppFree(o);
       gl.deleteTexture(o.srcTex);
       if (o.fadeTex) gl.deleteTexture(o.fadeTex);
       for (const t of [o.adj, o.prev, o.mixd, o.framed]) dropTarget(t);
       dropScratch(o.scratch);
       objs.delete(id);
+    }
+
+
+    // ---- the ping-pong frame cache (see the top of the file) ----------------
+    const PP_BUDGET = 150 * 1024 * 1024; // bytes, across every object
+    const PP_FPS = 30;      // slots a second of the region (stride 1)
+    const PP_MAX = 300;     // slots an object may have
+    const PP_MIN_W = 256;   // narrower than this, try every other frame, then give up
+    const PP_IDLE = 20000;  // ms unasked-for before a cache is freed
+    const PP_TOL = 4;       // a slot this many slots away still stands in for a missing one
+    const NEUTRAL = { bright: 1, contrast: 1, sat: 1, hue: 0 };
+    const ONE = [1, 1];
+    let ppBytes = 0;
+    let ppAsked = new Set(); // the objects that asked for a cache last frame
+
+    function ppFree(o) {
+      const c = o.pp;
+      if (!c) return;
+      for (const f of c.slots) if (f) dropTarget(f);
+      ppBytes -= c.bytes;
+      o.pp = null;
+    }
+
+    // How a region a..b gets cached in `share` bytes at the object's buffer size:
+    // { stride, n, w, h }, or null (too long: seek instead).
+    function ppPlan(o, a, b, share) {
+      // No bigger than the object's buffer, nor than the video itself.
+      const vw = o.video && o.video.videoWidth;
+      const W0 = vw && vw < o.size.w ? vw : o.size.w;
+      const H0 = Math.max(2, Math.round((W0 * o.size.h) / o.size.w));
+      for (const stride of [1, 2]) {
+        const n = Math.floor((Math.max(0, b - a) * PP_FPS) / stride) + 1;
+        if (n > PP_MAX) continue;
+        const k = Math.min(1, Math.sqrt(share / (n * W0 * H0 * 4)));
+        const w = Math.max(2, Math.round(W0 * k));
+        const h = Math.max(2, Math.round(H0 * k));
+        if (w >= Math.min(PP_MIN_W, W0)) return { stride, n, w, h };
+      }
+      return null;
+    }
+
+    // The object's cache for this frame's request (s.pp), made or remade as needed.
+    function ppCache(o, req, share, now) {
+      let c = o.pp;
+      if (c && (c.key !== req.key || c.share > share * 1.01)) { ppFree(o); c = null; }
+      if (!c) {
+        if (!o.size) return null;
+        const plan = ppPlan(o, req.a, req.b, share);
+        c = o.pp = { key: req.key, a: req.a, b: req.b, share, plan, slots: plan ? new Array(plan.n).fill(null) : [],
+          filled: 0, bytes: 0, used: now, last: null };
+      }
+      c.used = now;
+      return c;
+    }
+
+    // The slot nearest time t that holds a frame (within PP_TOL slots, or any
+    // distance when wide), or null.
+    function ppNearest(c, t, wide) {
+      if (!c || !c.plan || !c.filled) return null;
+      const k0 = Math.round(((t - c.a) * PP_FPS) / c.plan.stride);
+      const n = c.plan.n;
+      const tol = wide ? n : PP_TOL;
+      for (let d = 0; d <= tol; d++) {
+        const lo = P_clamp(k0 - d, 0, n - 1);
+        const hi = P_clamp(k0 + d, 0, n - 1);
+        if (c.slots[lo]) return c.slots[lo];
+        if (c.slots[hi]) return c.slots[hi];
+      }
+      return null;
+    }
+    function P_clamp(v, a, b) { return v < a ? a : v > b ? b : v; }
+
+    // Room for `bytes` more: free other objects' caches, those not asked for this
+    // frame first, then the least recently used.
+    function ppRoom(keep, bytes, asked) {
+      while (ppBytes + bytes > PP_BUDGET) {
+        let worst = null;
+        for (const o of objs.values()) {
+          if (o === keep || !o.pp) continue;
+          const score = (asked.has(o.id) ? 1e15 : 0) + o.pp.used;
+          if (!worst || score < worst.score) worst = { o, score };
+        }
+        if (!worst) return false;
+        ppFree(worst.o);
+      }
+      return true;
+    }
+
+    function watchFrames(v) {
+      if (!v || v._rvfc || !v.requestVideoFrameCallback) return;
+      v._rvfc = true;
+      const cb = (when, meta) => {
+        v._mt = meta.mediaTime;
+        v._mtWall = performance.now();
+        ppOnFrame(v, meta.mediaTime);
+        v.requestVideoFrameCallback(cb);
+      };
+      v.requestVideoFrameCallback(cb);
+    }
+
+    // A new video frame (requestVideoFrameCallback): an object filling its
+    // ping-pong cache keeps it at once, so no frame is missed between display frames.
+    function ppOnFrame(v, t) {
+      for (const o of objs.values()) {
+        if (o.video !== v || !o.ppCap || !o.pp || !o.pp.plan || !o.size || v.seeking || v.readyState < 2) continue;
+        upload(o.srcTex, v, o.scale, o.size.w / o.size.h);
+        o.hasFrame = true;
+        ppCapture(o, o.pp, t, ppAsked);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      }
+    }
+
+    // Keep the frame just uploaded to o.srcTex (video time t), if its slot is empty.
+    function ppCapture(o, c, t, asked) {
+      if (!c.plan) return;
+      if (t === c.last) return;
+      c.last = t;
+      if (t < c.a - 0.02 || t > c.b + 0.02) return;
+      const k = Math.round(((t - c.a) * PP_FPS) / c.plan.stride);
+      if (k < 0 || k >= c.plan.n || c.slots[k]) return;
+      const bytes = c.plan.w * c.plan.h * 4;
+      if (!ppRoom(o, bytes, asked)) return;
+      const tgt = makeTarget(false, gl.CLAMP_TO_EDGE, c.plan.w, c.plan.h);
+      adjustPass(tgt, o.srcTex, o.scale, NEUTRAL);
+      c.slots[k] = tgt;
+      c.filled++;
+      c.bytes += bytes;
+      ppBytes += bytes;
     }
 
     const mix = makeTarget(false, gl.CLAMP_TO_EDGE);
@@ -1134,7 +1264,30 @@ ${body}
         const o = obj(id);
         o.video = el;
         o.hasFrame = false;
+        watchFrames(el);
       },
+
+      // The ping-pong cache of object id: { key, mode: 'cache'|'seek', filled, n,
+      // stride, w, h, bytes }, or null if it has none.
+      ppInfo(id) {
+        const o = objs.get(id);
+        const c = o && o.pp;
+        if (!c) return null;
+        return { key: c.key, mode: c.plan ? 'cache' : 'seek', filled: c.filled, n: c.plan ? c.plan.n : 0,
+          stride: c.plan ? c.plan.stride : 0, w: c.plan ? c.plan.w : 0, h: c.plan ? c.plan.h : 0, bytes: c.bytes };
+      },
+      // Can object id's cache (with this key) show time t: a frame within a few
+      // slots of it, or with wide (a full cache) the nearest one at all.
+      ppHas(id, key, t, wide) {
+        const o = objs.get(id);
+        return !!(o && o.pp && o.pp.key === key && ppNearest(o.pp, t, wide));
+      },
+      // For tests and the docs: the budget, and the bytes held now.
+      get ppBudget() { return PP_BUDGET; },
+      get ppBytes() { return ppBytes; },
+
+      // For tests: did object id show a cached frame last frame.
+      ppFromCache(id) { const o = objs.get(id); return !!(o && o.fromCache); },
 
       // An object is gone (its pad was cleared): let its buffers go.
       drop(id) { dropObj(id); },
@@ -1204,15 +1357,36 @@ ${body}
       frame(state, passes, time, stepLen) {
         let any = false;
         const list = [];
+        // Ping-pong: who asks for a cache this frame (they share the budget), and
+        // caches nobody has asked for in a while go.
+        const nowMs = performance.now();
+        const asked = new Set();
+        for (const s of state.objects || []) if (s.pp) asked.add(s.id);
+        ppAsked = asked;
+        const share = PP_BUDGET / Math.max(1, asked.size);
+        for (const o of objs.values()) if (o.pp && !asked.has(o.id) && nowMs - o.pp.used > PP_IDLE) ppFree(o);
         for (const s of state.objects || []) {
           const o = obj(s.id);
           const t = s.fade == null ? 1 : s.fade;
           if (o.fading && t >= 1) { o.fading = false; o.fadeVideo = null; }
           const v = s.show ? o.video : null;
-          if (v && v.readyState >= 2 && v.videoWidth) {
+          // A ping-pong object going backwards (or forwards from a full cache) shows
+          // a cached frame instead of its player's.
+          const c = s.pp ? ppCache(o, s.pp, share, nowMs) : null;
+          o.ppCap = !!(c && s.show && s.pp.capture);
+          const cached = c && s.show && s.pp.show != null ? ppNearest(c, s.pp.show, true) : null;
+          o.fromCache = !!cached;
+          if (cached) {
+            adjustPass(o.adj, cached.tex, ONE, s);
+          } else if (v && v.readyState >= 2 && v.videoWidth) {
             sizeObj(o, v.videoWidth / v.videoHeight);
             upload(o.srcTex, v, o.scale, o.size.w / o.size.h);
             o.hasFrame = true;
+            const c2 = c || (s.pp ? ppCache(o, s.pp, share, nowMs) : null); // the size may only now be known
+            // Keep what was uploaded too, at the player's time (requestVideoFrameCallback,
+            // ppOnFrame, keeps each frame as it comes; this fills in where it is missing
+            // or slow, as in a busy headless browser).
+            if (c2 && s.pp.capture && !v.seeking) ppCapture(o, c2, v.currentTime, asked);
           }
           const fv = s.show && o.fading ? o.fadeVideo : null;
           if (fv && fv.readyState >= 2 && fv.videoWidth && o.size) {
@@ -1225,7 +1399,7 @@ ${body}
           wake(s.chain || [], o.live, o.size || MIX_SIZE);
           if (!o.live) { o.ext = null; ran[s.id] = []; continue; }
           any = true;
-          if (has) adjustPass(o.adj, o.srcTex, o.scale, s);
+          if (has && !cached) adjustPass(o.adj, o.srcTex, o.scale, s);
           o.pic = o.adj.tex;
           if (o.fading) {
             if (o.fadeVideo && o.fadeHasFrame) adjustPass(o.prev, o.fadeTex, o.fadeScale, s);

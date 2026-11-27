@@ -5,7 +5,7 @@
 // hides it; Shift-press starts it over without hiding.
 //
 //   pads      the grid. Each pad holds a clip (by file name), a region (in..out), a
-//             mode (loop, one-shot, gate), a follow action, what a one-shot does at
+//             mode (loop, ping-pong, one-shot, gate), a follow action, what a one-shot does at
 //             its end (hide, or hold its last frame) and its object's id. Saved.
 //   objects   one per pad with a clip, by a stable id 'o<k>' (allocated once from a
 //             counter saved with the pads, opt 'objs.next', and stored on the pad as
@@ -31,13 +31,23 @@
 //               its opacity over that time; a new clip on a showing slot (Load…)
 //               crossfades inside the object (fx.js) over the same time.
 //   follow      a pad can do something after it has played its region N times (a
-//               one-shot: when it reaches its out point): show the next, previous, a
+//               ping-pong pad: N times there and back; a one-shot: when it reaches
+//               its out point): show the next, previous, a
 //               random or the first pad (and hide this one), or launch the next scene.
 //   autopilot   opt 'scene.auto': Next by itself every N bars or seconds.
 //   quantise    pads, scenes, Go, Next and follow actions go through MV.tempo.queue,
 //               which fires them on the next beat or bar when launch quantise is on.
 //   render cap  at most CAP objects show at once; showing one more hides the one
 //               shown longest ago, with a note in the pane's head.
+//   ping-pong   a ping-pong pad plays its region forward, then backward, then
+//               forward… The forward half plays the video (fx.js keeps each new
+//               frame in its ping-pong cache); the backward half is drawn from that
+//               cache, timed by the clip's speed on MV.tempo.now(). Once one whole
+//               forward pass is cached, the forward half plays from the cache too
+//               (no seek back to In at the turn). A region too long for the cache
+//               seeks backwards instead (choppy; the pad card says so). o.pp holds
+//               the state: u, the phase 0..2L (L the region's length; past L it is
+//               going back), and whether the cache is full.
 (function () {
   const MV = window.MV;
   const P = MV.params;
@@ -59,6 +69,7 @@
   const BLENDS = ['Normal', 'Add', 'Screen', 'Multiply', 'Difference', 'Lighten', 'Darken'];
   const MODES = [
     { id: 'loop', label: 'Loop', title: 'Press shows the object and loops the region; press again hides it' },
+    { id: 'pingpong', label: 'Ping-pong', title: 'Press shows the object and plays the region forward, then backward, then forward…; press again hides it. Follow actions count one there-and-back as one loop' },
     { id: 'oneshot', label: 'One-shot', title: 'Press shows the object and plays the region once; then it hides (or holds its last frame: End)' },
     { id: 'gate', label: 'Gate', title: 'The object shows (looping) only while the pad or key is held down' },
   ];
@@ -139,6 +150,28 @@
 
   // ---- the pool -------------------------------------------------------------
 
+  // A region kept from an earlier clip (a pad given another file) fitted to this
+  // clip's length once it is known: an out point past the end becomes the whole
+  // tail; an in point at or past the end gives the whole clip.
+  function fitRegions(entry) {
+    const d = entry && !entry.error ? entry.dur : 0;
+    if (!(d > 0)) return false;
+    let changed = false;
+    for (const p of pads) {
+      if (!p || p.clip !== entry.name) continue;
+      if (p.in >= d - MIN_LOOP) { p.in = 0; p.out = null; changed = true; }
+      else if (p.out != null && p.out > d - 0.02) { p.out = null; changed = true; }
+    }
+    if (changed) {
+      savePads();
+      for (const o of objects.values()) {
+        const p = pads[padIndexOf(o.id)];
+        if (p && o.clip === entry && !o.follow) { o.in = p.in; o.out = p.out; }
+      }
+    }
+    return changed;
+  }
+
   // Every player of a pool clip (object, thumbnail, preview) reports its length
   // and errors back to the entry.
   function watch(entry, v) {
@@ -146,7 +179,7 @@
     v.playsInline = true;
     v.preload = 'auto';
     v.addEventListener('loadedmetadata', () => {
-      if (isFinite(v.duration) && v.duration > 0) entry.dur = v.duration;
+      if (isFinite(v.duration) && v.duration > 0) { entry.dur = v.duration; fitRegions(entry); }
       MV.clips.repaint();
     });
     v.addEventListener('error', () => {
@@ -346,6 +379,7 @@
     o.playing = true;
     o.holding = false;
     o.video.currentTime = p.in;
+    if (o.pp) { o.pp.u = 0; o.pp.pos = p.in; o.pp.at = MV.tempo.now(); o.pp.fill = { from: p.in, prev: p.in }; } // from the start; a full cache stays
     if (!o.shown) setVis(o, true, opts && opts.cut);
     capShown(o);
     touch(o);
@@ -592,19 +626,21 @@
     paintCard();
   }
 
-  // Put a clip on pad i. A pad keeps its object (and so its place in the scene),
-  // mode and follow action when its clip is replaced; a showing one crossfades to
-  // the new clip. A first clip shows straight away while nothing else shows.
+  // Put a clip on pad i. Replacing a pad's clip keeps everything else about the
+  // pad: its region (clamped to the new clip once its length is known, see
+  // fitRegions), mode, follow action, end and object (so its place in the scene,
+  // transform, frame, look, chain, blend and arrangement lanes stay, and the MIDI
+  // note stays with the pad). What belongs to the old file goes by itself: the
+  // thumbnails and the ping-pong cache are keyed by the file's url. A showing pad
+  // crossfades to the new clip. A first clip shows straight away while nothing
+  // else shows.
   function place(i, entry, opts) {
     const old = pads[i];
-    const p = (pads[i] = {
-      clip: entry.name, in: 0, out: null,
-      mode: old ? old.mode : 'loop',
-      after: old ? old.after : 'none',
-      loops: old ? old.loops : 1,
-      end: old ? old.end : 'hide',
-      obj: old && old.obj ? old.obj : allocId(),
-    });
+    const p = (pads[i] = old
+      ? Object.assign({}, old, { clip: entry.name })
+      : { clip: entry.name, in: 0, out: null, mode: 'loop', after: 'none', loops: 1, end: 'hide', obj: null });
+    if (!p.obj) p.obj = allocId();
+    fitRegions(entry);
     const o = makeObject(p.obj, i);
     if (o.shown || (opts && opts.show) || !anyShown()) showPad(i);
   }
@@ -969,7 +1005,9 @@
       if (v.paused) v.play().catch(() => {});
       if (v.readyState >= 2) layers.push({ v, id: p.obj });
     }
-    const text = run ? 'Preview · scene ' + (cued + 1) + ' (flat, no effects)' : 'Preview · pad ' + (selPad + 1) + ' (no effects)';
+    const sp = pads[selPad];
+    const text = run ? 'Preview · scene ' + (cued + 1) + ' (flat, no effects)'
+      : 'Preview · pad ' + (selPad + 1) + (sp && sp.mode === 'pingpong' ? ' ⇄ ping-pong' : '') + ' (no effects)';
     if (preview.label.textContent !== text) preview.label.textContent = text;
     if (!showing || document.hidden) return;
     // Redraw only when there is something new to show: every canvas update costs
@@ -1066,7 +1104,7 @@
         const d = grabber.duration;
         if (!(isFinite(d) && d > 0)) continue; // cannot be read; the pad shows its name only
         const entry = padEntry(p);
-        if (entry && !entry.dur) { entry.dur = d; for (let k = 0; k < pads.length; k++) paintPadRegion(k); }
+        if (entry && !entry.dur) { entry.dur = d; fitRegions(entry); for (let k = 0; k < pads.length; k++) paintPadRegion(k); }
         const a = Math.min(p.in, d);
         const b = Math.min(p.out == null ? d : p.out, d);
         u.len = Math.max(b - a, MIN_LOOP);
@@ -1094,7 +1132,13 @@
       if (u.thumb.hidden === on) u.thumb.hidden = !on;
       if (!on) continue;
       const step = Math.max(u.len / FLIPS, 1 / FLIP_FPS);
-      const k = Math.floor(now / 1000 / step) % u.ready;
+      let k = Math.floor(now / 1000 / step) % u.ready;
+      // A ping-pong pad's flipbook goes forward and back too.
+      if (pads[i].mode === 'pingpong' && u.ready > 1) {
+        const n = 2 * u.ready - 2;
+        k = Math.floor(now / 1000 / step) % n;
+        if (k >= u.ready) k = n - k;
+      }
       if (k === u.shown) continue;
       u.shown = k;
       u.thumb.getContext('2d').drawImage(u.strip, k * TW, 0, TW, TH, 0, 0, TW, TH);
@@ -1111,7 +1155,7 @@
       const d = dur(o);
       const a = o.in;
       const b = outPoint(o);
-      lit.set(i, d && b > a ? P.clamp((o.video.currentTime - a) / (b - a), 0, 1) : 0);
+      lit.set(i, d && b > a ? P.clamp((posOf(o) - a) / (b - a), 0, 1) : 0);
     }
     return lit;
   }
@@ -1129,7 +1173,8 @@
       u.root.classList.toggle('missing', missing || err);
       u.root.classList.toggle('selected', i === selPad);
       u.root.classList.toggle('picked', !!p && p.obj === selObj);
-      u.name.textContent = p ? p.clip : '';
+      u.name.textContent = p ? (p.mode === 'pingpong' ? '⇄ ' : '') + p.clip : '';
+      u.root.classList.toggle('pp', !!p && p.mode === 'pingpong');
       u.root.draggable = !!p;
       u.root.title = !p ? 'Pad ' + (i + 1) + ': empty. Drop a video here.'
         : missing ? p.clip + ' is missing: load the same file again.'
@@ -1295,7 +1340,7 @@
         // Scrubbing a showing pad scrubs its object too.
         seekCursor(f * d);
         const o = liveObject(p);
-        if (o) { o.video.currentTime = f * d; touch(o); }
+        if (o) { o.video.currentTime = f * d; ppScrub(o, f * d); touch(o); }
       }
     };
     view.addEventListener('pointerdown', (e) => {
@@ -1397,8 +1442,11 @@
     });
     card.loopsText = el('span', 'pnote', 'loops');
     frow.append(fLabel, fPick, loops, card.loopsText);
+    // Ping-pong: how the backward half is drawn (cached frames, or seeking).
+    card.pp = el('div', 'pnote ppnote');
+    card.pp.hidden = true;
 
-    root.append(head, card.clip, view, rbar, card.time, btns, modes, row, frow);
+    root.append(head, card.clip, view, rbar, card.time, btns, modes, row, frow, card.pp);
     return root;
   }
 
@@ -1410,7 +1458,7 @@
   // Where In and Out mark: the showing object's position, or the preview's.
   function cursor(p) {
     const o = liveObject(p);
-    return o && dur(o) ? o.video.currentTime : card.cursor;
+    return o && dur(o) ? posOf(o) : card.cursor;
   }
 
   function setIn(p) {
@@ -1515,6 +1563,8 @@
     // A one-shot follows when it reaches its end; the count is for loops.
     card.loops.disabled = card.loopsText.hidden = !p || p.after === 'none' || p.mode === 'oneshot';
     card.loops.hidden = card.loopsText.hidden;
+    card.loopsText.textContent = p && p.mode === 'pingpong' ? 'there and back' : 'loops';
+    paintPpNote();
     const id = 'pad.' + (i + 1);
     if (card.dot.dataset.learn !== id) {
       card.dot.dataset.learn = id;
@@ -1533,12 +1583,31 @@
     const o = objectOf(p);
     const on = !!o && o.shown;
     if (card.play.classList.contains('on') !== on) { card.play.classList.toggle('on', on); card.play.textContent = on ? 'Hide' : 'Show'; }
+    paintPpNote();
+  }
+
+  // Under the pad card for a ping-pong pad: how its backward half is drawn.
+  function paintPpNote() {
+    const p = padOf(selPad);
+    const pp = !!p && p.mode === 'pingpong';
+    let text = '';
+    if (pp) {
+      const o = objectOf(p);
+      const info = o && fx.ppInfo ? fx.ppInfo(o.id) : null;
+      if (info && info.mode === 'seek') text = 'Ping-pong: the region is too long to cache, so going back seeks the video (may be choppy). Regions up to about ' + PP_LONGEST + ' s (less with several ping-pong pads playing) go back smoothly.';
+      else if (info && o.pp && o.pp.full) text = 'Ping-pong: ' + info.filled + ' frames cached at ' + info.w + '×' + info.h + (info.stride > 1 ? ', every other frame' : '') + '.';
+      else if (o && o.shown) text = 'Ping-pong: caching frames as it plays forward' + (info && info.filled ? ' (' + info.filled + ')' : '') + '; until one pass is in, going back may be choppy.';
+      else text = 'Ping-pong: forward, then backward. The first pass forward caches the frames for going back.';
+    }
+    if (card.pp.hidden !== !pp) card.pp.hidden = !pp;
+    if (card.pp.textContent !== text) { card.pp.textContent = text; card.pp.title = text; }
   }
 
   // ---- once per display frame -----------------------------------------------
 
   function tick(o) {
     o.blank = false;
+    o.ppOut = null;
     fadeTick(o);
     if (o.follow) { followTick(o, o.follow); return; }
     if (!o.clip) return;
@@ -1548,6 +1617,8 @@
     const p = pads[padIndexOf(o.id)];
     const d = dur(o);
     const loop = !p || p.mode !== 'oneshot';
+    if (d && p && p.mode === 'pingpong') { ppTick(o, v); return; }
+    o.pp = null;
 
     if (d) {
       const a = o.in;
@@ -1585,6 +1656,178 @@
     }
   }
 
+
+  // ---- ping-pong (see the top of the file) -----------------------------------
+
+  const PP_LONGEST = 20; // s: about the longest region fx.js caches (300 slots: 10 s every frame, 20 s every other frame)
+  const PP_EDGE = 0.07;  // s: this near In or Out counts as there
+
+  function ppKey(o, a, b) { return (o.clip ? o.clip.url : '') + '|' + a.toFixed(3) + '|' + b.toFixed(3); }
+
+  function ppInfo(o, key) {
+    const info = fx.ppInfo ? fx.ppInfo(o.id) : null;
+    return info && info.key === key ? info : null;
+  }
+
+  // The pp state of an object for region a..b (made fresh when the region changes).
+  function ppState(o, a, b, t) {
+    const key = ppKey(o, a, b);
+    let s = o.pp;
+    if (!s || s.key !== key) {
+      // Starting at In (a press seeks there first): the pass that fills the cache starts now.
+      const fill = Math.abs(t - a) <= PP_EDGE ? { from: a, prev: a } : null;
+      s = o.pp = { key, a, b, u: P.clamp(t - a, 0, b - a), at: MV.tempo.now(), full: false, fill, pos: t, dir: 1 };
+    }
+    // The cache can be freed under us (budget, size): then it is not full any more.
+    if (s.full) { const info = ppInfo(o, key); if (!info || !info.filled) s.full = false; }
+    return s;
+  }
+
+  // The folded position of phase u: forward over in..out, then back.
+  function ppFold(s, u) {
+    const L = s.b - s.a;
+    return u <= L ? s.a + u : s.b - (u - L);
+  }
+
+  // A forward frame from the player at time t: has one whole pass from In to Out
+  // been seen without a jump (so the cache holds all of it)?
+  function ppFill(o, s, t) {
+    const f = s.fill;
+    if (!f || t < f.prev - 0.01 || t > f.prev + 1) s.fill = { from: t, prev: t };
+    else f.prev = t;
+    if (t >= s.b - PP_EDGE && s.fill.from <= s.a + PP_EDGE) {
+      const info = ppInfo(o, s.key);
+      if (info && info.mode === 'cache' && info.filled) s.full = true;
+    }
+  }
+
+  // What fx.frame() is asked for: keep frames (capture), or show the cached frame at `show`.
+  function ppAsk(o, s, capture, show) {
+    o.ppOut = { key: s.key, a: s.a, b: s.b, capture, show };
+  }
+
+  // Showing time t of a stretch that is not cached: seek the player there.
+  function ppSeek(v, t) {
+    if (!v.paused) v.pause();
+    if (!v.seeking && Math.abs(v.currentTime - t) > 0.5 / 30) v.currentTime = t;
+  }
+
+  // Show phase s.u: from the cache if it has that frame, else by seeking.
+  function ppShow(o, s, v) {
+    if (fx.ppHas && fx.ppHas(o.id, s.key, s.pos, s.full)) {
+      if (!v.paused) v.pause();
+      ppAsk(o, s, false, s.pos);
+    } else {
+      ppSeek(v, s.pos);
+      ppAsk(o, s, false, null);
+    }
+  }
+
+  // A ping-pong pad played by hand.
+  function ppTick(o, v) {
+    const a = o.in;
+    const b = outPoint(o);
+    const L = b - a;
+    v.loop = false;
+    const s = ppState(o, a, b, v.currentTime);
+    const now = MV.tempo.now();
+    const dt = Math.max(0, (now - s.at) / 1000);
+    s.at = now;
+    const r = rate(o);
+    const go = o.playing && running() && o.shown;
+    if (Math.abs(v.playbackRate - r) > 0.001) v.playbackRate = r;
+    if (s.u < L && !s.full) {
+      // Forward from the player, keeping its frames.
+      if (!v.seeking) {
+        const t = v.currentTime;
+        if (t < a - 0.05) { v.currentTime = a; s.u = 0; s.fill = { from: a, prev: a }; }
+        else {
+          s.u = P.clamp(t - a, 0, L);
+          if (go) ppFill(o, s, t);
+          if (t >= b - 0.005 || v.ended) { s.u = L; s.fill = null; } // the turn: from here on it goes back
+        }
+      }
+      s.pos = ppFold(s, s.u);
+      s.dir = 1;
+      if (s.u < L) {
+        ppAsk(o, s, go, null);
+        if (go && v.paused) v.play().catch(() => {});
+        else if (!go && !v.paused) v.pause();
+        return;
+      }
+      if (!v.paused) v.pause();
+    } else if (go) {
+      // Backward (or forward from a full cache), on the clock at the clip's speed.
+      s.u += dt * r;
+    }
+    if (s.u >= 2 * L) {
+      s.u = L > 0 ? s.u % (2 * L) : 0;
+      looped(o); // one there and back
+      if (o.pp !== s || !o.shown) return; // the follow action changed things
+      if (!s.full) {
+        // Forward again from the player, from In.
+        s.u = 0;
+        s.pos = a;
+        s.dir = 1;
+        s.fill = { from: a, prev: a };
+        v.currentTime = a;
+        ppAsk(o, s, false, null);
+        if (go && v.paused) v.play().catch(() => {});
+        return;
+      }
+    }
+    s.pos = ppFold(s, s.u);
+    s.dir = s.u < L ? 1 : -1;
+    ppShow(o, s, v);
+  }
+
+  // The arrangement plays a ping-pong block: f = { in, out, pos, dir, rate, run }.
+  // Going forward it plays the player (and keeps its frames) until the cache is
+  // full; going back, or forward from a full cache, it shows cached frames.
+  // Paused or scrubbing, it seeks.
+  function ppFollow(o, f, v, out) {
+    const a = f.in;
+    const b = out == null ? dur(o) : out;
+    v.loop = false;
+    const s = ppState(o, a, b, f.pos);
+    s.pos = f.pos;
+    s.dir = f.dir < 0 ? -1 : 1;
+    s.u = s.dir < 0 ? (b - a) + (b - f.pos) : f.pos - a;
+    const want = f.run && f.rate > 0;
+    if (f.rate > 0 && Math.abs(v.playbackRate - f.rate) > 0.001) v.playbackRate = f.rate;
+    if (!want) {
+      s.fill = null;
+      ppAsk(o, s, false, null);
+      ppSeek(v, f.pos);
+      return;
+    }
+    if (s.dir > 0 && !s.full) {
+      if (!v.seeking && Math.abs(v.currentTime - f.pos) > 0.15) { v.currentTime = f.pos; s.fill = { from: f.pos, prev: f.pos }; }
+      if (!v.seeking) ppFill(o, s, v.currentTime);
+      ppAsk(o, s, true, null);
+      if (v.paused) v.play().catch(() => {});
+      return;
+    }
+    s.fill = null;
+    ppShow(o, s, v);
+  }
+
+  // Where the object's picture is in its clip: a ping-pong object's folded
+  // position, else its player's time.
+  function posOf(o) {
+    return o.pp && o.ppOut ? o.pp.pos : o.video.currentTime;
+  }
+
+  // The pad card scrubbed a showing ping-pong object to time t: forward from there.
+  function ppScrub(o, t) {
+    const s = o.pp;
+    if (!s) return;
+    s.u = P.clamp(t - s.a, 0, Math.max(0, s.b - s.a - 0.01));
+    s.pos = s.a + s.u;
+    s.dir = 1;
+    s.fill = null;
+  }
+
   // A crossfade that has run its time lets the old clip go. While it runs, the
   // old clip plays and pauses with the transport like the object's own.
   function fadeTick(o) {
@@ -1597,7 +1840,8 @@
   }
 
   // The arrangement says what this object shows right now:
-  //   { blank } or { entry, in, out, loop, rate, pos, run }
+  //   { blank } or { entry, in, out, loop, pp, dir, rate, pos, run }
+  //   (pp: ping-pong, pos already folded; dir +1 forward, -1 back)
   // Showing and hiding under the arrangement cut (no fade).
   function followTick(o, f) {
     if (f.blank) {
@@ -1616,6 +1860,8 @@
       o.in = f.in;
       o.out = out;
     }
+    if (f.pp) { ppFollow(o, f, v, out); return; }
+    o.pp = null;
     const whole = f.loop && f.in <= 0 && out == null;
     v.loop = whole;
     const want = f.run && f.rate > 0;
@@ -1806,7 +2052,7 @@
     sortPads,
 
     // What a pad carries when it is dragged out (to the arrangement), or null for
-    // an empty pad: { clip, in, out, mode: 'loop'|'oneshot'|'gate', obj, pad }.
+    // an empty pad: { clip, in, out, mode: 'loop'|'pingpong'|'oneshot'|'gate', obj, pad }.
     // out is in seconds (the clip's length for a whole clip, null while unknown).
     dragData(i) {
       const p = pads[i];
@@ -1836,6 +2082,7 @@
         const id = o.id;
         const vis = o.blank ? 0 : visValue(o);
         s.show = !!o.clip && vis > 0.0005;
+        s.pp = o.ppOut;
         s.alpha = vis * v[id + '.opacity'];
         s.fade = fadeT(o);
         s.mode = P.opt(id + '.blend', 0);
@@ -1863,6 +2110,7 @@
     },
 
     // What an object is doing right now, in the terms the arrangement records.
+    // pp: a ping-pong pad (time is then the folded position, dir +1 or -1).
     // rate 0 means paused. ready is false until the clip's length is known, and
     // while the object is hidden (a gap in its track).
     describe(id) {
@@ -1876,9 +2124,11 @@
         clip: o.name,
         rate: o.playing ? rate(o) : 0,
         loop: !p || p.mode !== 'oneshot',
+        pp: !!p && p.mode === 'pingpong',
+        dir: o.pp && o.ppOut ? o.pp.dir : 1,
         in: o.in,
         out: outPoint(o),
-        time: o.video.currentTime,
+        time: posOf(o),
         seeking: o.video.seeking,
       };
     },
@@ -2005,6 +2255,8 @@
 
     // For tests.
     get pads() { return pads; },
+    // For tests: an object's ping-pong state { u, pos, dir, full, key } (null if none).
+    ppState(id) { const o = objects.get(id); return o && o.pp ? { u: o.pp.u, pos: o.pp.pos, dir: o.pp.dir, full: o.pp.full, key: o.pp.key } : null; },
     showPad,
     release,
     restorePads,

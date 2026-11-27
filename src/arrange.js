@@ -2,9 +2,13 @@
 //
 //   blocks  when each object of the scene shows, and what its clip does then
 //           (gaps: it is hidden):
-//           { obj, start, end, clip, offset, rate, loop, in, out }   obj: 'o3'
+//           { obj, start, end, clip, offset, rate, loop, in, out, pp }   obj: 'o3'
 //           At song time t the clip is at offset + (t - start) * rate, wrapped into
-//           in..out if it loops. rate 0 is a held frame.
+//           in..out if it loops. rate 0 is a held frame. pp: true (with loop true)
+//           is ping-pong: the time folds into in..out..in instead, and offset is
+//           then a phase along that there-and-back, in..in + 2L (L = out - in;
+//           past out it is on the way back), so a block cut in two keeps going the
+//           same way. Blocks without pp (all older files) loop as before.
 //   lanes   automation, one per slider or switch: [[time, value], ...]
 //
 // Record writes down what you do while the song plays: when each object shows
@@ -42,7 +46,7 @@
   let repaintPage = () => {};
   const laneRows = new Map();
   // Dragging clips onto the tracks. A pad, or a chip in the clip bin, carries
-  // CLIP_TYPE = JSON { clip, in, out, mode: 'loop'|'oneshot'|'gate', obj, pad }
+  // CLIP_TYPE = JSON { clip, in, out, mode: 'loop'|'pingpong'|'oneshot'|'gate', obj, pad }
   // (obj: the pad's object; null for a bin chip, which goes on the track it is dropped on).
   const CLIP_TYPE = 'application/x-mv-clip';
   let dragInfo = null;  // that data, read at dragstart (dragover cannot read it)
@@ -243,7 +247,29 @@
     if (!b.loop) return Math.min(x, b.out);
     const len = b.out - b.in;
     if (len <= 0) return b.in;
+    if (b.pp) {
+      const u = phase(b, t);
+      return u <= len ? b.in + u : b.out - (u - len);
+    }
     return b.in + ((((x - b.in) % len) + len) % len);
+  }
+
+  // A ping-pong block's phase at song time t: 0..2L, past L on the way back.
+  function phase(b, t) {
+    const len = b.out - b.in;
+    const x = b.offset + (t - b.start) * b.rate - b.in;
+    return len > 0 ? (((x % (2 * len)) + 2 * len) % (2 * len)) : 0;
+  }
+
+  // Which way a block's clip runs at song time t: 1 forward, -1 back.
+  function dirAt(b, t) {
+    return b.pp && b.loop && phase(b, t) > b.out - b.in ? -1 : 1;
+  }
+
+  // The offset a block starting at song time t would need to go on as b does
+  // there (a ping-pong block's phase, else its position).
+  function offsetAt(b, t) {
+    return b.pp && b.loop && b.out > b.in ? b.in + phase(b, t) : pos(b, t);
   }
 
   function blockAt(ch, t) {
@@ -258,7 +284,7 @@
     for (const k of arr.blocks) {
       if (k === except || k.obj !== ch || k.end <= a || k.start >= b) { out.push(k); continue; }
       if (k.start < a) out.push(Object.assign({}, k, { end: a }));
-      if (k.end > b) out.push(Object.assign({}, k, { start: b, offset: pos(k, b) }));
+      if (k.end > b) out.push(Object.assign({}, k, { start: b, offset: offsetAt(k, b) }));
       if (sel === k) sel = null;
     }
     arr.blocks = out;
@@ -348,16 +374,16 @@
     let b = Number(d.out) > a ? Number(d.out) : dur > a ? dur : a + 2;
     if (dur) b = Math.min(b, dur);
     if (b - a < MIN_LOOP) b = a + MIN_LOOP;
-    return { clip: d.clip, in: a, out: b, loop: d.mode !== 'oneshot' };
+    return { clip: d.clip, in: a, out: b, loop: d.mode !== 'oneshot', pp: d.mode === 'pingpong' };
   }
 
-  // How long a dropped block is: a one-shot its region; a loop one pass of it, but
-  // at least a bar (two seconds at 120 BPM).
+  // How long a dropped block is: a one-shot its region; a loop one pass of it (a
+  // ping-pong one there and back), but at least a bar (two seconds at 120 BPM).
   function blockLen(r) {
     const L = r.out - r.in;
     if (!r.loop) return Math.max(MIN_LEN, L);
     const g = grid();
-    return Math.max(L, g ? g.bar : 2);
+    return Math.max(r.pp ? 2 * L : L, g ? g.bar : 2);
   }
 
   // A clip dropped at song time t (already snapped): on its pad's object's track
@@ -371,6 +397,7 @@
     if (!r || typeof ch !== 'string' || !MV.clips.object(ch)) return null;
     const start = P.clamp(t, 0, Math.max(0, songLength() - MIN_LEN));
     const b = { obj: ch, start, end: start + blockLen(r), clip: r.clip, offset: r.in, rate: 1, loop: r.loop, in: r.in, out: r.out };
+    if (r.pp) b.pp = true;
     snapshot();
     cut(ch, b.start, b.end);
     arr.blocks.push(b);
@@ -380,13 +407,35 @@
   }
 
   // Song time at which a looping block first starts its region again, or null.
+  // For a ping-pong block: the first time it turns at its out point.
   function firstLoop(b) {
     if (!b.loop || !(b.rate > 0)) return null;
     const len = b.out - b.in;
     if (len <= 0) return null;
+    if (b.pp) {
+      const u = phase(b, b.start);
+      const tw = b.start + ((u < len ? len : 3 * len) - u) / b.rate;
+      return tw < b.end - 1e-6 ? tw : null;
+    }
     const p = pos(b, b.start);
     const tw = b.start + (b.out - p) / b.rate;
     return tw < b.end - 1e-6 ? tw : null;
+  }
+
+  // A ping-pong block's turns after its start: [{ t, at: 'out'|'in' }], every L / rate.
+  function turns(b, upTo) {
+    const len = b.out - b.in;
+    if (!b.pp || !b.loop || !(b.rate > 0) || len <= 0) return [];
+    const u = phase(b, b.start);
+    const step = len / b.rate;
+    let t = b.start + ((u < len ? len : 2 * len) - u) / b.rate;
+    let at = u < len ? 'out' : 'in';
+    const out = [];
+    for (; t < Math.min(b.end, upTo) - 1e-6 && out.length < 4000; t += step) {
+      out.push({ t, at });
+      at = at === 'out' ? 'in' : 'out';
+    }
+    return out;
   }
 
   // Song time from which a non-looping block holds its last frame, or null.
@@ -404,7 +453,7 @@
   }
   function loopText(b) {
     const len = b.out - b.in;
-    return 'loop ' + len.toFixed(2) + ' s' + beatsText(len / (b.rate || 1));
+    return (b.pp ? 'ping-pong ' : 'loop ') + len.toFixed(2) + ' s' + (b.pp ? ' each way' : '') + beatsText(len / (b.rate || 1));
   }
 
   // One step of a trim: block b (b0 its fields when the drag began) with its edge
@@ -420,7 +469,20 @@
       if (!b0.loop && b0.rate > 0) lo = Math.max(0, b0.start - (b0.offset - b0.in) / b0.rate);
       const ns = P.clamp(t, Math.min(lo, b0.start), b0.end - MIN_LEN);
       b.start = ns;
-      b.offset = b0.rate ? pos(b0, ns) : b0.offset;
+      b.offset = b0.rate ? offsetAt(b0, ns) : b0.offset;
+    } else if (edge === 'loop' && b0.pp) {
+      // Ping-pong: the handle is the first turn at the out point, so it sets one
+      // direction's length; the picture at the block's start stays the same.
+      const p0 = pos(b0, b0.start);
+      const back = dirAt(b0, b0.start) < 0;
+      const dur = clipDur(b0.clip) || Infinity;
+      const run = b0.rate > 0 ? (t - b0.start) * b0.rate : b0.out - p0;
+      // Forward from p0 the turn comes after out - p0; going back, after (p0 - in) + L.
+      const want = back ? run - (p0 - b0.in) : b0.in + (p0 - b0.in) + run - b0.in;
+      const lo = Math.max(MIN_LOOP, back ? p0 - b0.in + 0.01 : p0 - b0.in + 0.01);
+      const len = P.clamp(want, lo, Math.max(dur - b0.in, MIN_LOOP));
+      b.out = b0.in + len;
+      b.offset = back ? b0.in + 2 * len - (p0 - b0.in) : p0;
     } else if (edge === 'loop') {
       const p0 = pos(b0, b0.start);
       const dur = clipDur(b0.clip) || Infinity;
@@ -566,7 +628,7 @@
     for (const k of arr.blocks) {
       const s0 = Math.max(k.start, a);
       const e0 = Math.min(k.end, b);
-      if (e0 > s0) blocks.push(Object.assign({}, k, { start: s0 - a, end: e0 - a, offset: pos(k, s0) }));
+      if (e0 > s0) blocks.push(Object.assign({}, k, { start: s0 - a, end: e0 - a, offset: offsetAt(k, s0) }));
     }
     const lanes = {};
     for (const id of Object.keys(arr.lanes)) {
@@ -597,17 +659,22 @@
       pass.at[i] = t;
       return;
     }
-    let same = b && b.clip === d.clip && b.rate === d.rate && b.loop === d.loop &&
+    const pp = !!(d.pp && d.loop);
+    let same = b && b.clip === d.clip && b.rate === d.rate && b.loop === d.loop && !!b.pp === pp &&
       Math.abs(b.in - d.in) < 0.001 && Math.abs(b.out - d.out) < 0.001;
     if (same && !d.seeking) {
       // Scrubbed, restarted or drifted: the block no longer predicts where the clip is.
+      // (Ping-pong folds smoothly at its turns, so no wrap to allow for.)
       let off = Math.abs(pos(b, t) - d.time);
-      if (b.loop) off = Math.min(off, Math.abs(b.out - b.in - off));
+      if (b.loop && !pp) off = Math.min(off, Math.abs(b.out - b.in - off));
       if (off > 0.3) same = false;
     }
     if (!same) {
       closeBlock(i);
-      b = pass.open[i] = { obj: i, start: t, end: t, clip: d.clip, offset: d.time, rate: d.rate, loop: d.loop, in: d.in, out: d.out };
+      // A ping-pong block starts at its phase: going back, past out.
+      const offset = pp && d.dir < 0 ? 2 * d.out - d.time : d.time;
+      b = pass.open[i] = { obj: i, start: t, end: t, clip: d.clip, offset, rate: d.rate, loop: d.loop, in: d.in, out: d.out };
+      if (pp) b.pp = true;
       arr.blocks.push(b);
     }
     cut(i, pass.at[i], t, b);
@@ -675,6 +742,8 @@
     let moved = 0, lost = 0, lanes = 0;
     a.blocks = a.blocks.filter((b) => {
       if (!b || typeof b !== 'object' || typeof b.clip !== 'string') { lost++; return false; }
+      // Ping-pong only on a looping block; anything else in the flag is dropped.
+      if ('pp' in b && !(b.pp === true && b.loop)) delete b.pp;
       if (typeof b.obj === 'string') return true;
       const pad = MV.clips.pads.find((p) => p && p.clip === b.clip);
       delete b.ch;
@@ -799,9 +868,42 @@
         g.fillRect(xh, 2, x1 + bw - xh, h - 4);
       }
       // Where a looping block starts its region again: a faint line each time,
-      // the first one a handle for the loop length.
+      // the first one a handle for the loop length. A ping-pong block turns
+      // instead: a faint line with a small ◁ where it turns back at its out point
+      // and ▷ where it turns forward again at its in point.
       const tw = firstLoop(b);
-      if (tw != null) {
+      if (b.pp && b.rate > 0) {
+        const step = (b.out - b.in) / b.rate;
+        const hot = hover && hover.b === b && hover.edge === 'loop';
+        if ((step / view.span) * w >= 3) {
+          const marks = (step / view.span) * w >= 14;
+          for (const k of turns(b, view.t0 + view.span)) {
+            if (tw != null && Math.abs(k.t - tw) < 1e-6) continue;
+            const xk = Math.round(X(k.t, w));
+            if (xk < -8) continue;
+            g.fillStyle = 'rgba(255,255,255,.22)';
+            g.fillRect(xk, 3, 1, h - 6);
+            if (marks) {
+              g.fillStyle = 'rgba(255,255,255,.45)';
+              g.beginPath();
+              if (k.at === 'out') { g.moveTo(xk - 1, h - 7); g.lineTo(xk - 6, h - 4.5); g.lineTo(xk - 1, h - 2); }
+              else { g.moveTo(xk + 2, h - 7); g.lineTo(xk + 7, h - 4.5); g.lineTo(xk + 2, h - 2); }
+              g.fill();
+            }
+          }
+        }
+        if (tw != null) {
+          const xl = Math.round(X(tw, w));
+          g.fillStyle = hot ? '#fff' : 'rgba(255,255,255,.5)';
+          g.fillRect(xl, 2, 1, h - 4);
+          g.beginPath();
+          g.moveTo(xl - 3.5, 2); g.lineTo(xl + 4.5, 2); g.lineTo(xl + 0.5, 7);
+          g.fill();
+          g.beginPath(); // ◁: it turns back here
+          g.moveTo(xl - 1, h - 7); g.lineTo(xl - 6, h - 4.5); g.lineTo(xl - 1, h - 2);
+          g.fill();
+        }
+      } else if (tw != null) {
         const step = (b.out - b.in) / b.rate;
         const hot = hover && hover.b === b && hover.edge === 'loop';
         if ((step / view.span) * w >= 3) {
@@ -826,7 +928,7 @@
         g.rect(x1, 0, x2 - x1 - 4, h);
         g.clip();
         g.fillStyle = missing ? '#ffb4b4' : '#fff';
-        const tag = (missing ? 'missing: ' : '') + b.clip + (b.rate === 0 ? ' (held)' : b.rate !== 1 ? ' ×' + b.rate.toFixed(2) : '');
+        const tag = (missing ? 'missing: ' : '') + (b.pp ? '⇄ ' : '') + b.clip + (b.rate === 0 ? ' (held)' : b.rate !== 1 ? ' ×' + b.rate.toFixed(2) : '');
         g.fillText(tag, Math.max(x1, 0) + 7, h / 2 + 4);
         g.restore();
       }
@@ -1632,6 +1734,8 @@
           f.in = b.in;
           f.out = b.out;
           f.loop = b.loop;
+          f.pp = !!(b.pp && b.loop);
+          f.dir = dirAt(b, t);
           // A clip that does not loop holds its last frame once it has played through.
           const done = !b.loop && b.offset + (t - b.start) * b.rate >= b.out;
           f.rate = done ? 0 : b.rate;
@@ -1745,6 +1849,7 @@
     saveFile: () => saveFile(false),
     openFile: () => openFile(),
     position: pos,
+    direction: dirAt,
     value: evalLane,
     thin,
     redraw() { dirty = true; draw(); },

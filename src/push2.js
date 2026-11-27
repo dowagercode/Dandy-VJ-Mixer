@@ -275,7 +275,7 @@
     const C = MV.clips, T = MV.tempo;
     const sel = C.selectedPad;
     const p = C.pads[sel];
-    const mode = p ? { loop: 'loop', oneshot: 'one-shot', gate: 'gate' }[p.mode] || p.mode : '';
+    const mode = p ? { loop: 'loop', pingpong: 'ping-pong', oneshot: 'one-shot', gate: 'gate' }[p.mode] || p.mode : '';
     const q = T.quantise.find((x) => x.id === P.opt('launch.q', 'off'));
     const waiting = T.pending().length;
     const cur = current();
