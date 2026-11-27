@@ -14,7 +14,7 @@
   function fileName() {
     const d = new Date();
     const base = (MV.audio.name || '').replace(/\.[^.\/]+$/, '') || 'mixer';
-    return base + '_live_' + d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + '_' + pad(d.getHours()) + '-' + pad(d.getMinutes());
+    return base + '_live_' + d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + '_' + pad(d.getHours()) + '-' + pad(d.getMinutes()) + '-' + pad(d.getSeconds());
   }
   function mode() { return P.opt('rec.audio', MV.audio.hasSong ? 'song' : 'none'); }
   function m_ss(ms) { const s = Math.floor(ms / 1000); return Math.floor(s / 60) + ':' + pad(s % 60); }
