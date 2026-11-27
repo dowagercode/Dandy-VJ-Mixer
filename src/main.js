@@ -1140,6 +1140,9 @@
     if (id === 'arr.rec') return MV.arr.armed;
     if (id === 'rec.out') return MV.recorder.active;
     if (id === 'arr.follow') return MV.arr.following;
+    if (id === 'arr.touch') return MV.arr.touch;
+    if (id === 'arr.punch') return MV.arr.punch;
+    if (id === 'arr.add') return MV.arr.adding;
     if (id === 'play') return playing();
     return null;
   }
@@ -1382,6 +1385,9 @@
     { label: 'Record output', id: 'rec.out', keys: '⇧R' },
     { label: 'Fit arrangement to screen', id: 'out.fit' },
     { label: 'Follow arrangement', id: 'arr.follow' },
+    { label: 'Arrangement: Latch / Touch', id: 'arr.touch' },
+    { label: 'Arrangement: Punch in/out', id: 'arr.punch' },
+    { label: 'Arrangement: Add pads (overdub)', id: 'arr.add' },
     { label: 'Autopilot', id: 'scene.auto' },
     { label: 'MIDI map mode', id: 'ui.map', keys: 'M' },
     { label: 'Layer: bring to front', id: 'layer.front' },

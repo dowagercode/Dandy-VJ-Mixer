@@ -149,7 +149,7 @@ CHECKS = [
     ("picture is not black", "MV.mixer.fx.probe() > 0.005", True),
     # with no clips loaded there are no objects yet: the mix, the camera, the audio amounts
     ("sliders: 18 + 7 for the camera, none for objects yet", "document.querySelectorAll('.row input[type=range]').length", 25),
-    ("learn dots: 39 + the pad card's + one per scene row", "document.querySelectorAll('.learn').length", 44),
+    ("learn dots: 42 + the pad card's + one per scene row", "document.querySelectorAll('.learn').length", 47),
     # frame rate: at 5 a second, half a second makes two or three pictures, not thirty
     ("frame rate slider is on the Mix tab", "!!document.querySelector('#groups .group [id=\"p-out.fps\"]')", True),
     ("low frame rate makes fewer pictures", """new Promise(r => { MV.mixer.setValue('out.fps', 5); const p0 = MV.mixer.pictures, s0 = MV.mixer.steps; let n = 0;
@@ -1656,6 +1656,107 @@ PP_CHECKS = [
     ("  ...tidy", "(MV.arr.load({blocks: [], lanes: {}}), MV.params.reset(_po + '.speed'), MV.clips.clearPad(_pi), MV.clips.pads[_pi])", None),
 ]
 
+# Overdub modes: Latch / Touch, Punch in/out and Add, on the 40-second test song with
+# red.mp4 and blue.mp4 still on pads 1 and 2. Times come from the song as it runs.
+# _ovA / _ovB: the two objects; _ovL: a lane on A's opacity rising 0.2 -> 0.6 over the
+# song (old(t) = 0.2 + 0.01 t); a block of blue.mp4 on B over the whole song;
+# _ovPos(t): where the arranged blue block on B has its clip at t.
+OV_SETUP = """(MV.audio.pause(), hideAll(), MV.arr.armed && MV.arr.toggleRecord(),
+    window._ovA = oid(0), window._ovB = oid(1), window._ovL = _ovA + '.opacity', window._ovOld = (t) => 0.2 + 0.01 * t,
+    window._ovNear = (a, b) => Math.abs(a - b) < 0.02,
+    window._ovSplit = () => { const bs = MV.arr.data.blocks.filter(b => b.obj === _ovB).sort((a, b) => a.start - b.start); const f = bs[0], l = bs[bs.length - 1], mid = bs.slice(1, -1);
+      return { n: bs.length, f, l, a: mid.length ? mid[0].start : null, b: mid.length ? mid[mid.length - 1].end : null, first: mid[0] || {},
+        joined: bs.every((b, i) => i === 0 || Math.abs(b.start - bs[i - 1].end) < 1e-6) }; },
+    window._ovPos = (t) => { const b = MV.arr.data.blocks.find(b => b.obj === _ovB && b.start <= t && t < b.end); return b ? MV.arr.position(b, t) : null; },
+    MV.params.setOpt('arr.touch', %s), MV.params.setOpt('arr.punch', %s), MV.params.setOpt('arr.add', %s), MV.arr.setRange(%s),
+    MV.arr.load({blocks: [{obj: _ovB, start: 0, end: 40, clip: 'blue.mp4', offset: 0, rate: 1, loop: true, in: 0, out: 2}], lanes: {[_ovL]: [[0, 0.2], [40, 0.6]]}}),
+    window._ovBefore = JSON.stringify(MV.arr.data), MV.audio.seek(%s), true)"""
+OV_CHECKS = [
+    ("overdub: Latch is the default; the switch, Punch and Add sit by Rec with learn dots", FRAMES % """(MV.params.setOpt('arr.touch', false), MV.params.setOpt('arr.punch', false), MV.params.setOpt('arr.add', false), MV.mixer.tick(),
+        [document.getElementById('arrTouch').textContent, MV.arr.touch, !!document.querySelector('[data-learn="arr.touch"]'), !!document.querySelector('[data-learn="arr.punch"]'),
+         !!document.querySelector('[data-learn="arr.add"]'), ['arr.touch', 'arr.punch', 'arr.add'].every(id => MV.params.target(id) && MV.params.target(id).type === 'button')])""",
+     ["Latch", False, True, True, True, True]),
+    ("  ...a learned button toggles Touch, lights it, the label says Touch", FRAMES % """(() => { const P2 = 'Ableton Push 2 User Port'; window._fo2 = MV.midi.fakeOutput(P2); MV.midi.toggleLearn('arr.touch');
+        MV.midi.inject(P2, [0xb0, 22, 127]); MV.midi.inject(P2, [0xb0, 22, 0]); MV.mixer.tick(); const off = MV.arr.touch; _fo2.sent.length = 0;
+        MV.midi.inject(P2, [0xb0, 22, 127]); MV.midi.inject(P2, [0xb0, 22, 0]); MV.mixer.tick(); const lit = _fo2.sent.filter(m => m[0] === 0xb0 && m[1] === 22).length;
+        const r = [off, MV.arr.touch, lit > 0, document.getElementById('arrTouch').textContent]; MV.midi.toggleLearn('arr.touch'); MV.midi.fakeOutput(P2, false); return r; })()""",
+     [False, True, True, "Touch"]),
+    ("  ...and it is saved", WAIT % "(JSON.parse(localStorage.getItem('mv.mixer.v1')).opts || {})['arr.touch'] === true", True),
+    ("  ...all three are in the palette", """(() => { MV.params.setOpt('arr.touch', false); MV.palette.open(); const i = document.activeElement; i.value = 'arrangement'; i.dispatchEvent(new Event('input'));
+        const l = MV.palette.labels(); MV.palette.close(); return ['Latch / Touch', 'Punch in/out', 'Add pads'].map(w => l.some(x => x.includes(w))); })()""", [True, True, True]),
+
+    # Latch, as before: a slider moved once is held until Rec stops; a pad pressed then hidden leaves a gap.
+    ("Latch: record", OV_SETUP % ("false", "false", "false", "null", "1"), True),
+    ("  ...move a slider, press a pad, hide it", WAIT % """(window._la || (window._la = (MV.arr.toggleRecord(), 1)), MV.arr.recording && MV.audio.time > 2 &&
+        (window._la1 || (window._la1 = (MV.mixer.setValue(_ovL, 0.9), MV.clips.show(_ovB), MV.audio.time))) && MV.audio.time > _la1 + 1 &&
+        (window._la2 || (window._la2 = (MV.clips.hide(_ovB), MV.audio.time))) && MV.audio.time > _la2 + 1)""", True),
+    ("  ...the lane holds to the end and the object stays hidden after the press", """(MV.arr.toggleRecord(), MV.audio.pause(), window._la3 = MV.audio.time,
+        [_ovNear(MV.arr.value(_ovL, _la1 - 0.3), _ovOld(_la1 - 0.3)), MV.arr.value(_ovL, _la1 + 0.5).toFixed(2), MV.arr.value(_ovL, _la3 - 0.1).toFixed(2),
+         _ovPos(_la2 + 0.5) === null, _ovPos(_la1 - 0.3) !== null])""", [True, "0.90", "0.90", True, True]),
+    ("  ...undo takes the pass back", "(MV.arr.undo(), JSON.stringify(MV.arr.data) === _ovBefore)", True),
+
+    # Touch, mouse: held from _tm1 to _tm2 (no input between), then the old curve is back after the ramp.
+    ("Touch: record", OV_SETUP % ("true", "false", "false", "null", "1"), True),
+    ("  ...hold a slider with the mouse in the middle of the lane, then let go", WAIT % """(window._tm || (window._tm = (MV.arr.toggleRecord(), 1)), MV.arr.recording && MV.audio.time > 2 &&
+        (window._tm1 || (window._tm1 = (MV.arr.hold(_ovL, true), MV.mixer.setValue(_ovL, 0.9), MV.audio.time))) && MV.audio.time > _tm1 + 1 &&
+        (window._tm2 || (window._tm2 = (window._tmHeld = MV.arr.latched.includes(_ovL), MV.arr.hold(_ovL, false), MV.audio.time))) && MV.audio.time > _tm2 + 1)""", True),
+    ("  ...still written while held without moving; the old curve resumes after it, no jump", """(() => { const back = !MV.arr.latched.includes(_ovL) && _ovNear(MV.mixer.values[_ovL], _ovOld(MV.audio.time));
+        MV.arr.toggleRecord(); MV.audio.pause(); const v = (t) => MV.arr.value(_ovL, t);
+        const ramp = [0.05, 0.1, 0.15, 0.2].map(d => v(_tm2 + d)); const glide = ramp.every((x, i) => x < 0.9 + 1e-6 && x > _ovOld(_tm2 + 0.25) - 1e-6 && (i === 0 || x <= ramp[i - 1] + 1e-6));
+        return [_tmHeld, back, _ovNear(v(_tm1 - 0.3), _ovOld(_tm1 - 0.3)), v(_tm1 + 0.5).toFixed(2), v(_tm2 - 0.05).toFixed(2), glide,
+          _ovNear(v(_tm2 + 0.4), _ovOld(_tm2 + 0.4)), _ovNear(v(_tm2 + 0.9), _ovOld(_tm2 + 0.9))]; })()""", [True, True, True, "0.90", "0.90", True, True, True]),
+    ("  ...undo takes the pass back", "(MV.arr.undo(), JSON.stringify(MV.arr.data) === _ovBefore)", True),
+
+    # Touch, MIDI knob: written while it moves; let go 300 ms after its last message.
+    ("Touch: a knob", "(" + OV_SETUP % ("true", "false", "false", "null", "1") + ", MV.midi.toggleLearn(_ovL), MV.midi.inject('Test Knobs', [0xb0, 41, 0]), MV.midi.describe(_ovL))", "Test Knobs: CC 41 (ch 1)"),
+    ("  ...turned up while recording, then left alone", WAIT % """(window._tk || (window._tk = (MV.arr.toggleRecord(), 1)), MV.arr.recording && MV.audio.time > 2 &&
+        (window._tk1 || (window._tk1 = (() => { for (let v = 0; v <= 127; v += 8) MV.midi.inject('Test Knobs', [0xb0, 41, v]); MV.midi.inject('Test Knobs', [0xb0, 41, 127]);
+          window._tkNow = performance.now(); window._tkOn = MV.arr.latched.includes(_ovL); return MV.audio.time; })())) &&
+        (window._tkOff || (!MV.arr.latched.includes(_ovL) && (window._tkOff = performance.now() - _tkNow))) && MV.audio.time > _tk1 + 1.2)""", True),
+    ("  ...it was let go after the timeout, and the old curve came back", """(() => { MV.arr.toggleRecord(); MV.audio.pause(); const v = (t) => MV.arr.value(_ovL, t);
+        const r = [_tkOn, _tkOff >= 300 && _tkOff < 3000, v(_tk1).toFixed(2), _ovNear(v(_tk1 + 0.3), _ovOld(_tk1 + 0.3)), _ovNear(v(_tk1 + 1), _ovOld(_tk1 + 1)),
+          _ovNear(v(_tk1 - 0.3), _ovOld(_tk1 - 0.3))]; MV.midi.toggleLearn(_ovL); return r; })()""", [True, True, "1.00", True, True, True]),
+    ("  ...undo", "(MV.arr.undo(), JSON.stringify(MV.arr.data) === _ovBefore)", True),
+
+    # Touch, a pad: the press is written until it is hidden, then the old block plays on.
+    ("Touch: a pad press", OV_SETUP % ("true", "false", "false", "null", "1"), True),
+    ("  ...pressed over the arranged block, then hidden", WAIT % """(window._tp || (window._tp = (MV.arr.toggleRecord(), 1)), MV.arr.recording && MV.audio.time > 2 &&
+        (window._tp1 || (window._tp1 = (MV.clips.show(_ovB), MV.audio.time))) && MV.audio.time > _tp1 + 1 &&
+        (window._tp2 || (window._tp2 = (MV.clips.hide(_ovB), MV.audio.time))) &&
+        (window._tpBack || (window._tpBack = !!MV.clips.object(_ovB).follow && MV.clips.shownIds().includes(_ovB))) && MV.audio.time > _tp2 + 1)""", True),
+    ("  ...a block for the press, the old one before and after it, going on as before", """(() => { MV.arr.toggleRecord(); MV.audio.pause();
+        const s = _ovSplit();
+        return [_tpBack, s.n >= 3, s.f.start, Math.abs(s.a - _tp1) < 0.15, Math.abs(s.b - _tp2) < 0.15, s.first.offset < 0.3, s.joined, s.l.end,
+          Math.abs(MV.arr.position(s.l, _tp2 + 0.5) - (_tp2 + 0.5) % 2) < 0.01]; })()""", [True, True, 0, True, True, True, True, 40, True]),
+    ("  ...undo", "(MV.arr.undo(), JSON.stringify(MV.arr.data) === _ovBefore)", True),
+
+    # Add (in Latch): presses add blocks; the old block is split, not lost.
+    ("Add: a pad press", OV_SETUP % ("false", "false", "true", "null", "1"), True),
+    ("  ...pressed over the arranged block, then hidden", WAIT % """(window._ta || (window._ta = (MV.arr.toggleRecord(), 1)), MV.arr.recording && MV.audio.time > 2 &&
+        (window._ta1 || (window._ta1 = (MV.clips.show(_ovB), MV.audio.time))) && MV.audio.time > _ta1 + 1 &&
+        (window._ta2 || (window._ta2 = (MV.clips.hide(_ovB), MV.audio.time))) && MV.audio.time > _ta2 + 1)""", True),
+    ("  ...the old block is split around the new one and resumes after it", """(() => { MV.arr.toggleRecord(); MV.audio.pause();
+        const s = _ovSplit();
+        return [s.n >= 3, s.f.start, Math.abs(s.a - _ta1) < 0.15, Math.abs(s.b - _ta2) < 0.15, s.joined, s.l.end,
+          Math.abs(MV.arr.position(s.l, _ta2 + 0.5) - (_ta2 + 0.5) % 2) < 0.01]; })()""", [True, 0, True, True, True, 40, True]),
+    ("  ...undo", "(MV.arr.undo(), JSON.stringify(MV.arr.data) === _ovBefore)", True),
+
+    # Punch 3..5 s, from 1 s: moves and a press in the pre-roll are played, not written;
+    # what is held at the punch-in is written from 3 to 5; nothing after 5 changes.
+    ("Punch: the selected part shows red punch markers", FRAMES % ("(" + OV_SETUP % ("false", "true", "false", "3, 5", "1") + ", MV.arr.setView(0, 20), MV.mixer.tick(), document.querySelector('.arange').classList.contains('punch') && !document.querySelector('.arange').hidden)"), True),
+    ("  ...record from a pre-roll", WAIT.replace("8000", "15000") % """(window._pu || (window._pu = (MV.arr.toggleRecord(), 1)), MV.arr.recording && MV.audio.time > 1.6 &&
+        (window._pu1 || (window._pu1 = (MV.mixer.setValue(_ovL, 0.9), MV.clips.show(_ovB), window._puPre = MV.arr.latched.length, MV.audio.time))) && MV.audio.time > 3.6 &&
+        (window._pu2 || (window._pu2 = (MV.mixer.setValue(_ovL, 0.7), MV.audio.time))) && MV.audio.time > 5.3 &&
+        (window._pu3 || (window._pu3 = (MV.mixer.setValue(_ovL, 0.1), MV.clips.hide(_ovB), window._puPost = MV.arr.latched.length, MV.audio.time))) && MV.audio.time > 6.2)""", True),
+    ("  ...only 3..5 was written: the lane and the blocks outside it are as they were", """(() => { MV.arr.toggleRecord(); MV.audio.pause(); const v = (t) => MV.arr.value(_ovL, t);
+        const s = _ovSplit();
+        return [_pu1 < 3, _puPre, _puPost, [1.5, 2.5, 2.95].every(t => _ovNear(v(t), _ovOld(t))), _pu2 < 4.95, v((_pu2 + 5) / 2).toFixed(2), v(4.98).toFixed(2), [5.02, 5.5, 6.1, 10].every(t => _ovNear(v(t), _ovOld(t))),
+          [s.f.start, s.f.end, s.a, s.b, s.l.start, s.l.end], s.joined, Math.abs(MV.arr.position(s.l, 6) - 0) < 0.01, Math.abs(MV.arr.position(s.first, 3.5) - ((3.5 - _pu1) % 2)) < 0.15]; })()""",
+     [True, 0, 0, True, True, "0.70", "0.70", True, [0, 3, 3, 5, 5, 40], True, True, True]),
+    ("  ...undo", "(MV.arr.undo(), JSON.stringify(MV.arr.data) === _ovBefore)", True),
+    ("  ...tidy", "(MV.params.setOpt('arr.punch', false), MV.params.setOpt('arr.add', false), MV.params.setOpt('arr.touch', false), MV.arr.setRange(null), MV.arr.load({blocks: [], lanes: {}}), hideAll(), true)", True),
+]
+
 # Without a song file: the page is reloaded (so no song is loaded) and everything runs
 # on the silent clock. RELOAD[0] is set once the browser is connected.
 RELOAD = [None]
@@ -1843,7 +1944,7 @@ try:
         call("Runtime.evaluate", {"expression": "window._vids = " + json.dumps(vids) + ";" + HELPERS})
         return ready and (after == before or "localStorage differs: " + str(before)[:200] + " -> " + str(after)[:200])
     RELOAD[0] = reload
-    checks = CHECKS + (CLIP_CHECKS + BLEND_CHECKS + ARR_CHECKS + PP_CHECKS + NOSONG_CHECKS if vids else [])
+    checks = CHECKS + (CLIP_CHECKS + BLEND_CHECKS + ARR_CHECKS + PP_CHECKS + OV_CHECKS + NOSONG_CHECKS if vids else [])
     if os.environ.get("CHECKS_FILE"):  # debugging aid: run a JSON list of [name, js, want] instead
         checks = [tuple(c) for c in json.load(open(os.environ["CHECKS_FILE"]))]
     for name, js, want in checks:

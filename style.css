@@ -780,6 +780,11 @@ body.mapping::after {
 .apick { display: flex; align-items: center; gap: 6px; padding: 2px 0; color: var(--text); cursor: pointer; white-space: nowrap; }
 .apick input { margin: 0; accent-color: var(--accent2); }
 .arange { position: absolute; top: 0; bottom: 0; left: var(--gut); background: #3ff0d022; border-inline: 1px solid var(--accent2); pointer-events: none; }
+/* Punch on: the selected part is where Rec writes; red punch-in / punch-out markers on the ruler */
+.arange.punch { background: #ff3b3b14; border-inline: 2px solid #ff3b3b; }
+.arange.punch::before, .arange.punch::after { content: ''; position: absolute; top: 0; width: 0; height: 0; border-top: 8px solid #ff3b3b; }
+.arange.punch::before { left: -2px; border-right: 8px solid transparent; }
+.arange.punch::after { right: -2px; border-left: 8px solid transparent; }
 .aplayhead { position: absolute; top: 0; bottom: 0; left: var(--gut); width: 1px; background: var(--accent); pointer-events: none; }
 
 /* ---- MIDI monitor ---- */

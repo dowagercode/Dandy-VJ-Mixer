@@ -30,7 +30,19 @@
   let arr = { blocks: [], lanes: {} };
   let follow = true;
   let armed = false;
-  let pass = null;      // while recording: { live, open, at: by object id; latch: { id: { at, v } } }
+  let pass = null;      // while recording: { live, open, at, touched: by object id; latch: { id: { at, v, … } }; punch }
+  // Overdub modes (saved opts, buttons arr.touch / arr.punch / arr.add, see below):
+  //   Touch (else Latch): a slider lane is written only while its control is held
+  //     or moving, then the old curve comes back over RAMP seconds; an object only
+  //     while a press plays, until its block ends by itself.
+  //   Punch: with a ruler range, Rec writes only inside it (earlier is pre-roll).
+  //   Add: pad presses add blocks over the old ones instead of rewriting the track.
+  const TOUCH_MS = 300; // a knob is let go after this long without input
+  const RAMP = 0.25;    // seconds from the released value back to the old curve
+  const held = new Set(); // sliders held with the mouse right now (by param id)
+  const touchMode = () => !!P.opt('arr.touch', false);
+  const addMode = () => !!P.opt('arr.add', false);
+  const punchOn = () => !!P.opt('arr.punch', false);
   let lastT = null;
   let lastNow = 0;
   let fileHandle = null; // the file Save writes back to, where the browser allows that
@@ -160,8 +172,9 @@
     return lo - 1;
   }
 
-  function evalLane(id, t) {
-    const lane = arr.lanes[id];
+  function evalLane(id, t) { return evalPts(arr.lanes[id], id, t); }
+
+  function evalPts(lane, id, t) {
     const i = before(lane, t);
     if (i < 0) return lane[0][1];
     if (i >= lane.length - 1 || kind(id) !== 'slider') return lane[i][1];
@@ -228,21 +241,52 @@
   }
 
   // A slider or switch was moved by hand while recording.
+  // L: at (written up to), v (the value), inT / inNow (song and page time of the
+  // last input), orig (the lane before this touch, for Touch and Punch to go back
+  // to), touch (a Touch slider: let go after TOUCH_MS or on pointerup).
   function write(id, v) {
     if (!pass || !kind(id) || !live(id)) return;
     const t = MV.audio.time;
+    if (!inPunch(t)) return; // pre-roll or post-roll: played, not written
     const lane = arr.lanes[id] || (arr.lanes[id] = []);
     let L = pass.latch[id];
     if (!L) {
+      const orig = lane.slice();
       // First touch: pin the old curve just before, so the new move starts from a step, not a long ramp.
       if (lane.length && kind(id) === 'slider') insertPoint(lane, Math.max(0, t - 0.001), evalLane(id, t));
-      L = pass.latch[id] = { at: t, v };
+      L = pass.latch[id] = { at: t, v, orig, touch: touchMode() && kind(id) === 'slider' };
       syncLaneRows();
     }
     removeRange(lane, L.at, t);
     insertPoint(lane, t, v);
     L.at = t;
     L.v = v;
+    L.inT = t;
+    L.inNow = performance.now();
+    dirty = true;
+  }
+
+  // Is song time t inside this pass's punch range (always, without one)?
+  function inPunch(t) {
+    const r = pass && pass.punch;
+    return !r || (t >= r[0] && t < r[1] && !pass.punchedOut);
+  }
+
+  // Stop writing a lane: its value holds up to song time a, and the old curve is
+  // back from b on (a straight line between; none of the old curve after b is
+  // changed). t: the song time now (what was written up to there is undone past b).
+  function finish(id, a, b, t) {
+    const L = pass.latch[id];
+    delete pass.latch[id];
+    const lane = arr.lanes[id];
+    if (!lane) return;
+    const hi = Math.max(b, t, L.at);
+    removeRange(lane, a - 1e-9, hi);
+    insertPoint(lane, a, L.v);
+    if (L.orig.length) {
+      insertPoint(lane, b, evalPts(L.orig, id, b));
+      for (const p of L.orig) if (p[0] > b && p[0] <= hi) insertPoint(lane, p[0], p[1]);
+    }
     dirty = true;
   }
 
@@ -655,9 +699,16 @@
 
   // One frame of recording for an object that is being played by hand: a block
   // while it shows, a gap while it is hidden.
+  // With a punch range the first frame inside it writes from the punch-in on
+  // (a new block starts there); a pressed object in Touch or Add mode
+  // stops being written when its block ends by itself (hidden, or a one-shot
+  // played through), and its old blocks play again from there.
   function recordChannel(i, t) {
     const d = MV.clips.describe(i);
     let b = pass.open[i];
+    if (pass.punch && pass.at[i] < pass.punch[0]) pass.at[i] = pass.punch[0];
+    if (pass.touched[i] && (!d.ready || (!d.loop && d.rate === 0))) { endTouch(i, t); return; }
+    if (!inPunch(t)) return;
     if (!d.ready) {
       closeBlock(i);
       cut(i, pass.at[i], t);
@@ -677,8 +728,16 @@
     if (!same) {
       closeBlock(i);
       // A ping-pong block starts at its phase: going back, past out.
-      const offset = pp && d.dir < 0 ? 2 * d.out - d.time : d.time;
-      b = pass.open[i] = { obj: i, start: t, end: t, clip: d.clip, offset, rate: d.rate, loop: d.loop, in: d.in, out: d.out };
+      let offset = pp && d.dir < 0 ? 2 * d.out - d.time : d.time;
+      // It starts where the last frame left off (at the punch-in, the punch-in), so
+      // no sliver of the old track is left between; it was already playing there.
+      let start = t;
+      if (!pp && pass.at[i] < t) {
+        start = pass.at[i];
+        offset -= (t - start) * d.rate;
+        if (!d.loop) offset = Math.max(d.in, offset);
+      }
+      b = pass.open[i] = { obj: i, start, end: t, clip: d.clip, offset, rate: d.rate, loop: d.loop, in: d.in, out: d.out };
       if (pp) b.pp = true;
       arr.blocks.push(b);
     }
@@ -686,6 +745,48 @@
     b.end = t;
     pass.at[i] = t;
     dirty = true;
+  }
+
+  // A pressed object's block ended by itself (Touch or Add mode): it is no longer
+  // played by hand, and what was arranged after this point plays again.
+  function endTouch(i, t) {
+    closeBlock(i);
+    delete pass.touched[i];
+    pass.live[i] = false;
+    pass.at[i] = t;
+    dirty = true;
+  }
+
+  // The song reached the punch-out: what is open is written up to it, then
+  // nothing more this pass; the arrangement plays everything again.
+  function punchOut(t) {
+    const to = pass.punch[1];
+    for (const i of Object.keys(pass.live)) {
+      if (pass.live[i] && pass.entered) {
+        const b = pass.open[i];
+        if (b) { cut(i, pass.at[i], to, b); b.end = to; }
+        else if (!pass.touched[i]) cut(i, pass.at[i], to);
+      }
+      closeBlock(i);
+      pass.live[i] = false;
+      pass.at[i] = t;
+    }
+    pass.touched = {};
+    for (const id of Object.keys(pass.latch)) finish(id, Math.max(pass.latch[id].inT, to - 0.001), to, t);
+    pass.punchedOut = true;
+    dirty = true;
+  }
+
+  // Touch: a slider let go (pointerup, or TOUCH_MS without input from a knob)
+  // goes back to its old curve.
+  function releaseTouches(t) {
+    const now = performance.now();
+    for (const id of Object.keys(pass.latch)) {
+      const L = pass.latch[id];
+      if (!L.touch || held.has(id)) continue;
+      if (L.upT != null) finish(id, Math.max(L.inT, L.upT), Math.max(L.inT, L.upT) + RAMP, t);
+      else if (now - L.inNow > TOUCH_MS) finish(id, L.inT, L.inT + RAMP, t);
+    }
   }
 
   // ---- recording passes -----------------------------------------------------
@@ -697,7 +798,8 @@
 
   function beginPass(t) {
     snapshot();
-    pass = { live: {}, open: {}, at: {}, latch: {}, before: undo[undo.length - 1] };
+    pass = { live: {}, open: {}, at: {}, latch: {}, touched: {}, before: undo[undo.length - 1],
+      punch: punchOn() && range ? range.slice() : null, entered: false, punchedOut: false };
     for (const i of MV.clips.objectIds()) passStart(i, t);
   }
 
@@ -712,10 +814,13 @@
   function endPass() {
     if (!pass) return;
     for (const i of Object.keys(pass.open)) closeBlock(i);
-    for (const id in pass.latch) {
+    for (const id of Object.keys(pass.latch)) {
       const L = pass.latch[id];
       const lane = arr.lanes[id];
       if (!lane) continue;
+      // Touch, or inside a punch range: the old curve comes back where you stopped.
+      if (L.touch) { finish(id, L.at, L.at + RAMP, L.at); thin(id, 0.004); continue; }
+      if (pass.punch) { finish(id, L.at, L.at + 0.001, L.at); continue; }
       removeRange(lane, L.at, L.at + 0.001);
       insertPoint(lane, L.at + 0.001, L.v); // hold the last value up to where the pass ended
       thin(id, 0.004);
@@ -1093,6 +1198,11 @@
       ui.range.style.width = Math.max(0, x2 - x1) + 'px';
     }
     ui.range.hidden = !range;
+    ui.range.classList.toggle('punch', punchOn());
+    ui.touchBtn.textContent = touchMode() ? 'Touch' : 'Latch';
+    ui.touchBtn.classList.toggle('on', touchMode());
+    ui.punchBtn.classList.toggle('on', punchOn());
+    ui.addBtn.classList.toggle('on', addMode());
     const ex = MV.exporter.active;
     ui.stopExport.hidden = !ex;
     ui.exportMenu.hidden = !!ex;
@@ -1103,6 +1213,7 @@
     ui.follow.classList.toggle('on', follow);
     if (note && performance.now() > note.until) note = null;
     ui.status.textContent = note ? note.text
+      : pass && pass.punch && !inPunch(t) ? (pass.punchedOut ? 'Punched out: playing back.' : 'Pre-roll: recording starts at ' + stamp(pass.punch[0]) + '.')
       : pass ? 'Recording. Play the clips and move the controls.'
       : armed ? 'Armed. Recording starts when the transport plays.'
       : 'Click a lane to add a point, drag to move it, double-click to delete. Shift-drag draws, Alt-drag erases.';
@@ -1317,6 +1428,12 @@
     };
     const rec = button('● Rec', 'Record what you play and move while the song runs (R)', () => MV.arr.toggleRecord());
     rec.id = 'arrRec';
+    const touchBtn = button('Latch', 'Latch: a control you touch is rewritten until Rec stops. Touch: only while you hold or move it; then the old curve comes back (pads: until the pressed block ends)', () => MV.arr.toggleTouch());
+    touchBtn.id = 'arrTouch';
+    const punchBtn = button('Punch', 'Punch in/out: Rec writes only inside the part selected on the time ruler (Shift-drag); play from earlier for a pre-roll', () => MV.arr.togglePunch());
+    punchBtn.id = 'arrPunch';
+    const addBtn = button('Add', 'Add: pad presses add blocks over what is arranged instead of rewriting the track; the old blocks play again after each one', () => MV.arr.toggleAdd());
+    addBtn.id = 'arrAdd';
     const fol = button('Follow', 'On: the arrangement drives the clips and sliders. Off: everything is by hand.', () => MV.arr.toggleFollow());
     const add = el('select');
     add.title = 'Add an empty automation lane to draw in';
@@ -1341,7 +1458,8 @@
     const stopExport = button('Stop export', 'Stop now and keep what has been recorded so far', () => MV.exporter.stop());
     stopExport.hidden = true;
     head.append(
-      el('h2', '', 'Arrangement'), status, rec, P.learnDot('arr.rec', 'record'), fol, P.learnDot('arr.follow', 'follow'),
+      el('h2', '', 'Arrangement'), status, rec, P.learnDot('arr.rec', 'record'),
+      touchBtn, P.learnDot('arr.touch', 'latch / touch'), punchBtn, P.learnDot('arr.punch', 'punch'), addBtn, P.learnDot('arr.add', 'add'), fol, P.learnDot('arr.follow', 'follow'),
       button('Undo', 'Undo the last recording or edit', () => MV.arr.undo()), add,
       button('−', 'Zoom out', () => zoom(1.6)), button('+', 'Zoom in', () => zoom(1 / 1.6)),
       button('Fit', 'Show the whole song', () => setView(0, songLength())),
@@ -1418,7 +1536,7 @@
     const bin = el('div', 'abin');
     bin.title = 'Every loaded clip. Drag one onto an object\'s track; drop videos on the page to add more.';
     root.append(head, bin, rows, imp);
-    ui = { root, status, rec, follow: fol, add, ruler, tracks, trackBox, lanes, playhead, range: rangeEl, exportMenu, stopExport,
+    ui = { root, status, rec, touchBtn, punchBtn, addBtn, follow: fol, add, ruler, tracks, trackBox, lanes, playhead, range: rangeEl, exportMenu, stopExport,
       autoBar, autoToggle, autoCount, autoSmall, picker, bin, wireTrack: null };
     fillBin();
 
@@ -1682,7 +1800,26 @@
         if (m && pass) pass.live[m[1]] = true;
       };
       P.onOpt = (key, v) => write(key, kind(key) === 'toggle' ? (v ? 1 : 0) : v);
-      MV.clips.onTouch = (i) => { if (pass) pass.live[i] = true; };
+      // Touch or Add: a press is written until its block ends by itself (recordChannel).
+      MV.clips.onTouch = (i) => {
+        if (!pass) return;
+        if ((touchMode() || addMode()) && !pass.live[i]) pass.touched[i] = true;
+        pass.live[i] = true;
+      };
+      P.button('arr.touch', () => this.toggleTouch());
+      P.button('arr.punch', () => this.togglePunch());
+      P.button('arr.add', () => this.toggleAdd());
+      // Which sliders are held with the mouse, for Touch (params.js rows are 'p-<id>').
+      document.addEventListener('pointerdown', (e) => {
+        const r = e.target;
+        if (r && r.type === 'range' && r.id && r.id.startsWith('p-')) held.add(r.id.slice(2));
+      }, true);
+      const up = () => {
+        if (pass) for (const id of held) if (pass.latch[id]) pass.latch[id].upT = MV.audio.time;
+        held.clear();
+      };
+      window.addEventListener('pointerup', up, true);
+      window.addEventListener('pointercancel', up, true);
       this.setSong(null); // the arrangement made without a song, until one is loaded
     },
 
@@ -1720,6 +1857,21 @@
 
     toggleFollow() { follow = !follow; },
 
+    // Overdub modes (saved). Punch and Add take effect from the next pass;
+    // Touch for sliders touched from now on.
+    toggleTouch() { P.setOpt('arr.touch', !touchMode()); dirty = true; },
+    togglePunch() {
+      P.setOpt('arr.punch', !punchOn());
+      if (punchOn() && !range) say('Punch: Shift-drag on the time ruler to select where Rec writes.');
+      dirty = true;
+    },
+    toggleAdd() { P.setOpt('arr.add', !addMode()); dirty = true; },
+    get touch() { return touchMode(); },
+    get punch() { return punchOn(); },
+    get adding() { return addMode(); },
+    // For tests: a slider held (true) or let go (false) with the mouse.
+    hold(id, on) { if (on) held.add(id); else { if (pass && pass.latch[id]) pass.latch[id].upT = MV.audio.time; held.delete(id); } },
+
     undo() {
       if (pass || !undo.length) return;
       adopt(JSON.parse(undo.pop()));
@@ -1740,12 +1892,16 @@
       const want = armed && playing;
       if (pass && (!want || jumped)) endPass(); // a jump in song time starts a fresh pass
       if (!pass && want) beginPass(t);
+      if (pass && pass.punch && !pass.punchedOut && t >= pass.punch[1]) punchOut(t);
+      if (pass && inPunch(t)) pass.entered = true;
+      if (pass) releaseTouches(t);
 
       for (const i of MV.clips.objectIds()) {
         const ch = MV.clips.object(i);
         if (pass && !(i in pass.live)) passStart(i, t); // an object that came while recording
         const arranged = arr.blocks.some((b) => b.obj === i);
         const live = pass ? pass.live[i] : !(follow && arranged);
+        if (pass && !live) pass.at[i] = t; // played back: written from where it is first operated
         if (live) {
           ch.follow = null;
           if (pass) recordChannel(i, t);
@@ -1850,6 +2006,8 @@
 
     get data() { return arr; },
     get recording() { return !!pass; },
+    // For tests: the lanes being written right now.
+    get latched() { return pass ? Object.keys(pass.latch) : []; },
     // For tests: the block each channel is recording into right now (null where none).
     get openBlocks() { return pass ? Object.assign({}, pass.open) : {}; },
     // For tests: the objects with a track, in order.
