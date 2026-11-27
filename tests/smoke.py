@@ -907,6 +907,80 @@ ARR_CHECKS = [
         return [n, top > 1.08, MV.arr.data.lanes.zoom.length]; })()""", [3, True, 2]),
     ("a block whose file is not loaded is skipped", FRAMES % """(MV.arr.load({blocks: [{ch: 0, start: 0, end: 7, clip: 'nope.mp4', offset: 0, rate: 1, loop: true, in: 0, out: 1}], lanes: {}}),
         MV.mixer.tick(), [MV.clips.channel(0).blank, document.querySelectorAll('.arow.lane').length])""", [True, 0]),
+    # dragging clips onto the tracks: 120 BPM from beat 1 at 0 s, so at this zoom drops snap to half seconds
+    ("layer tracks are named and coloured", """(window.trk = (i) => document.querySelectorAll('.arow.track canvas')[i],
+        window.tx = (i, t) => { const r = trk(i).getBoundingClientRect(); const v = MV.arr.view; return r.left + (t - v.t0) / v.span * r.width; },
+        window.tev = (i, type, t, o) => { const r = trk(i).getBoundingClientRect(); const e = new PointerEvent(type, Object.assign({clientX: tx(i, t), clientY: r.top + 10, pointerId: 1, bubbles: true}, o));
+          try { trk(i).dispatchEvent(e); } catch (err) {} },
+        window.clipDrag = (d) => { const dt = new DataTransfer(); dt.setData(MV.arr.clipType, JSON.stringify(d)); window.dispatchEvent(new DragEvent('dragstart', {dataTransfer: dt})); return dt; },
+        window.dev = (i, type, t, dt, o) => { const r = trk(i).getBoundingClientRect();
+          trk(i).dispatchEvent(new DragEvent(type, Object.assign({clientX: tx(i, t), clientY: r.top + 10, dataTransfer: dt, bubbles: true, cancelable: true}, o))); },
+        Array.from(document.querySelectorAll('.arow.track .agut')).map(g => g.textContent + ' ' + !!(g.querySelector('.aswatch') || {style: {}}).style.background))""",
+     ["Layer 1 true", "Layer 2 true", "Layer 3 true", "Layer 4 true"]),
+    ("a pad dropped on a track: a ghost while over it, then a block that replaces what it lands on", """(() => { MV.tempo.setBpm(120);
+        MV.arr.load({blocks: [{ch: 1, start: 0, end: 10, clip: 'blue.mp4', offset: 0, rate: 1, loop: true, in: 0, out: 2}], lanes: {}}); MV.arr.setView(0, 20);
+        const dt = clipDrag({clip: 'red.mp4', in: 0.5, out: 1.5, mode: 'loop', ch: 0, pad: 0});
+        dev(1, 'dragover', 4.1, dt); const g = MV.arr.ghost; const ghost = g && [g.ch, g.start, g.end, g.clip];
+        dev(1, 'drop', 4.1, dt);
+        const bs = MV.arr.data.blocks.filter(b => b.ch === 1).sort((a, b) => a.start - b.start).map(b => [b.clip, +b.start.toFixed(2), +b.end.toFixed(2), b.loop, +b.offset.toFixed(2), b.rate]);
+        return [ghost, bs, MV.arr.selected && MV.arr.selected.clip, MV.arr.ghost]; })()""",
+     [[1, 4, 6, "red.mp4"], [["blue.mp4", 0, 4, True, 0, 1], ["red.mp4", 4, 6, True, 0.5, 1], ["blue.mp4", 6, 10, True, 0, 1]], "red.mp4", None]),
+    ("  ...undo takes it back", "(MV.arr.undo(), MV.arr.data.blocks.length)", 1),
+    ("  ...a one-shot is its region long; Alt does not snap", """(() => { const dt = clipDrag({clip: 'red.mp4', in: 0.2, out: 1.4, mode: 'oneshot', ch: 2, pad: 3});
+        dev(0, 'drop', 4.1, dt, {altKey: true}); const b = MV.arr.data.blocks.find(b => b.ch === 0);
+        return [Math.abs(b.start - 4.1) < 0.05 && b.start !== 4, +(b.end - b.start).toFixed(2), b.loop, b.in, b.out, b.offset]; })()""", [True, 1.2, False, 0.2, 1.4, 0.2]),
+    ("  ...a gate pad loops", """(dev(3, 'drop', 2, clipDrag({clip: 'blue.mp4', in: 0, out: 0.5, mode: 'gate', ch: 3, pad: 4})),
+        (b => [b.loop, b.start, b.end])(MV.arr.data.blocks.find(b => b.ch === 3)))""", [True, 2, 4]),
+    ("  ...saved", WAIT % "(localStorage.getItem('mv.arr.song.wav') || '').includes('\"in\":0.2,\"out\":1.4')", True),
+    ("the clip bin has a chip per clip that carries the whole clip", """(() => { MV.arr.fillBin(); const chips = Array.from(document.querySelectorAll('#arrange .abin .achip'));
+        const chip = chips.find(c => c.dataset.clip === 'red.mp4'); const dt = new DataTransfer(); chip.dispatchEvent(new DragEvent('dragstart', {dataTransfer: dt, bubbles: true}));
+        const d = JSON.parse(dt.getData(MV.arr.clipType)); return [chips.length === MV.clips.pool.size, chip.draggable, d.clip, d.in, Math.round(d.out * 10) / 10, d.mode, d.pad]; })()""",
+     [True, True, "red.mp4", 0, 2, "loop", None]),
+    # trimming with the mouse
+    ("hovering a block's edge shows the trim cursor", """(MV.arr.load({blocks: [{ch: 0, start: 4, end: 8, clip: 'red.mp4', offset: 0, rate: 1, loop: true, in: 0, out: 2},
+        {ch: 0, start: 9, end: 12, clip: 'blue.mp4', offset: 0, rate: 1, loop: true, in: 0, out: 2}], lanes: {}}), MV.arr.setView(0, 20),
+        tev(0, 'pointermove', 7.95), [trk(0).style.cursor, (tev(0, 'pointermove', 6.5), trk(0).style.cursor)])""", ["ew-resize", ""]),
+    ("dragging the right edge sets the end and cuts into the neighbour", """(tev(0, 'pointerdown', 8), tev(0, 'pointermove', 9), tev(0, 'pointermove', 10.1), tev(0, 'pointerup', 10.1),
+        MV.arr.data.blocks.filter(b => b.ch === 0).sort((a, b) => a.start - b.start).map(b => [b.clip, b.start, b.end, b.offset]))""",
+     [["red.mp4", 4, 10, 0], ["blue.mp4", 10, 12, 1]]),
+    ("dragging the left edge moves the start and keeps the picture in place", """(tev(0, 'pointerdown', 4), tev(0, 'pointermove', 5.1), tev(0, 'pointerup', 5.1),
+        (b => [b.start, b.end, b.offset, MV.arr.position(b, 6.3).toFixed(2)])(MV.arr.data.blocks.find(b => b.clip === 'red.mp4')))""", [5, 10, 1, "0.30"]),
+    ("  ...out past where it began, wrapping round the loop", """(tev(0, 'pointerdown', 5), tev(0, 'pointermove', 3.1), tev(0, 'pointerup', 3.1),
+        (b => [b.start, b.offset, MV.arr.position(b, 6.3).toFixed(2)])(MV.arr.data.blocks.find(b => b.clip === 'red.mp4')))""", [3, 1, "0.30"]),
+    ("  ...each trim is one undo", "(MV.arr.undo(), MV.arr.undo(), MV.arr.undo(), MV.arr.data.blocks.map(b => [b.start, b.end]))", [[4, 8], [9, 12]]),
+    ("  ...a one-shot cannot start before its in point", """(MV.arr.load({blocks: [{ch: 0, start: 4, end: 8, clip: 'red.mp4', offset: 0.5, rate: 1, loop: false, in: 0.5, out: 1.5}], lanes: {}}),
+        tev(0, 'pointerdown', 4), tev(0, 'pointermove', 2), tev(0, 'pointerup', 2), tev(0, 'pointerdown', 8), tev(0, 'pointermove', 4.01), tev(0, 'pointerup', 4.01),
+        (b => [b.start, b.offset, +b.end.toFixed(2)])(MV.arr.data.blocks[0]))""", [4, 0.5, 4.1]),
+    ("the first loop line is a handle for the loop length", """(() => { MV.arr.load({blocks: [{ch: 2, start: 0, end: 8, clip: 'red.mp4', offset: 0, rate: 1, loop: true, in: 0, out: 1}], lanes: {}});
+        MV.arr.setView(0, 20); tev(2, 'pointermove', 1); const cur = trk(2).style.cursor;
+        tev(2, 'pointerdown', 1); tev(2, 'pointermove', 1.3); tev(2, 'pointermove', 1.55); const b = MV.arr.data.blocks[0]; const mid = [b.in, b.out, MV.arr.readout];
+        tev(2, 'pointermove', 3.4); const top = b.out; tev(2, 'pointerup', 3.4); MV.arr.redraw();
+        return [cur, mid, top, MV.arr.readout, document.querySelector('#arrange .panehead .hint').textContent]; })()""",
+     ["col-resize", [0, 1.5, "loop 1.50 s · 3 beats"], 2, None, "Loop length 2.00 s · 4 beats."]),
+    ("  ...undo puts the loop back", "(MV.arr.undo(), MV.arr.data.blocks[0].out)", 1),
+    # resizable dividers between the panes
+    ("dividers sit on the pane edges", """(MV.mixer.setMode('perform'), MV.mixer.togglePane('arrange', true), MV.mixer.togglePane('clips', true), MV.mixer.togglePane('inspector', true),
+        window.dvd = (k) => document.querySelector('.divider[data-edge=' + k + ']'),
+        window.dragDiv = (k, dx, dy) => { const d = dvd(k); const r = d.getBoundingClientRect(); const x = r.left + r.width / 2, y = r.top + r.height / 2;
+          const ev = (type, x, y) => { try { d.dispatchEvent(new PointerEvent(type, {clientX: x, clientY: y, pointerId: 2, bubbles: true})); } catch (e) {} };
+          ev('pointerdown', x, y); ev('pointermove', x + dx / 2, y + dy / 2); ev('pointermove', x + dx, y + dy); ev('pointerup', x + dx, y + dy); },
+        window.box = (id) => document.getElementById(id).getBoundingClientRect(),
+        ['clips', 'inspector', 'split'].map(k => !dvd(k).hidden && Math.abs((k === 'split' ? dvd(k).getBoundingClientRect().top + 3 - box('arrange').top
+          : dvd(k).getBoundingClientRect().left + 3 - box(k === 'clips' ? 'clips' : 'console').right)) < 1.5))""", [True, True, True]),
+    ("dragging them resizes the panes, within limits", """(() => { const c0 = box('clips').width, i0 = box('console').width, a0 = box('arrange').height;
+        dragDiv('clips', 100, 0); dragDiv('inspector', 60, 0); dragDiv('split', 0, -50);
+        const got = [Math.round(box('clips').width - c0), Math.round(box('console').width - i0), Math.round(box('arrange').height - a0)];
+        dragDiv('inspector', -900, 0); got.push(Math.round(box('console').width)); dragDiv('inspector', 76, 0);
+        return got.concat([MV.params.opt('ui.sizes.perform').clips - Math.round(c0), MV.params.opt('ui.sizes.perform').inspector]); })()""",
+     [100, 60, 50, 220, 100, 296]),
+    ("  ...saved per mode, so they come back", WAIT % "(JSON.parse(localStorage.getItem('mv.mixer.v1')).opts['ui.sizes.perform'] || {}).clips > 600", True),
+    ("  ...each mode has its own", """(() => { const w = box('clips').width; MV.mixer.setMode('arrange'); MV.mixer.togglePane('clips', true);
+        const there = box('clips').width; const s0 = box('stage').height; dragDiv('split', 0, 40); const s1 = box('stage').height;
+        MV.mixer.togglePane('clips', false); MV.mixer.setMode('perform');
+        return [Math.round(w - there), Math.round(s1 - s0), Math.round(box('clips').width) === Math.round(w)]; })()""", [100, 40, True]),
+    ("  ...double-click puts one back", """(dvd('clips').dispatchEvent(new MouseEvent('dblclick', {bubbles: true})),
+        [Math.round(box('clips').width), 'clips' in MV.params.opt('ui.sizes.perform')])""", [544, False]),
+    ("  ...tidy", "(MV.params.setOpt('ui.sizes.perform', {}), MV.params.setOpt('ui.sizes.arrange', {}), MV.mixer.setMode('perform'), MV.mixer.togglePane('arrange', true), document.documentElement.style.getPropertyValue('--arr-h'))", ""),
 ]
 
 # Helpers defined in the page before the clip checks: vid(name) makes a File from the

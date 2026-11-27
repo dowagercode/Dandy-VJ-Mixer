@@ -35,6 +35,15 @@
   let ui = null;
   let repaintPage = () => {};
   const laneRows = new Map();
+  // Dragging clips onto the tracks. A pad, or a chip in the clip bin, carries
+  // CLIP_TYPE = JSON { clip, in, out, mode: 'loop'|'oneshot'|'gate', ch, pad }.
+  const CLIP_TYPE = 'application/x-mv-clip';
+  let dragInfo = null;  // that data, read at dragstart (dragover cannot read it)
+  let ghost = null;     // { ch, start, end, clip } where a drop would land
+  let hover = null;     // { ch, b, edge: 'l'|'r'|'loop' } the handle under the pointer
+  let readout = null;   // { ch, t, text } loop length shown while its handle is dragged
+  const MIN_LEN = 0.1;  // shortest block a trim leaves
+  const MIN_LOOP = 0.05;
   const followState = [];
   for (let i = 0; i < N; i++) followState.push({});
 
@@ -285,6 +294,259 @@
     save();
   }
 
+  // ---- beat grid, snapping, placing and trimming ----------------------------
+
+  // The tempo's beat grid on song time: { beat, bar } in seconds and beat 1 at `one`.
+  function grid() {
+    const Tm = MV.tempo;
+    const bpm = Tm && Tm.bpm;
+    if (!(bpm > 0)) return null;
+    const beat = 60 / bpm;
+    return { beat, bar: beat * (Tm.bar || 4), one: Tm.one || 0 };
+  }
+
+  // Snap step at this zoom: beats when a beat is wide enough to aim at, else bars
+  // (or four bars when zoomed far out). w: the track's width in px.
+  function snapStep(w) {
+    const g = grid();
+    if (!g || !w) return 0;
+    const px = (s) => (s / view.span) * w;
+    return px(g.beat) >= 14 ? g.beat : px(g.bar) >= 10 ? g.bar : g.bar * 4;
+  }
+
+  // Alt or Shift held: no snapping.
+  function snap(t, w, e) {
+    if (e && (e.altKey || e.shiftKey)) return t;
+    const step = snapStep(w);
+    if (!step) return t;
+    const one = grid().one;
+    return one + Math.round((t - one) / step) * step;
+  }
+
+  function trackWidth() { return ui && ui.tracks[0] ? ui.tracks[0].clientWidth : 0; }
+
+  function clipDur(name) {
+    const e = MV.clips.pool.get(name);
+    if (e && !e.error && e.dur > 0) return e.dur;
+    return binDur.get(name) || 0;
+  }
+
+  // The region a drag carries, as block fields: { clip, in, out, loop }. A gate pad
+  // plays while held, which a block cannot know, so it loops.
+  function regionOf(d) {
+    if (!d || typeof d.clip !== 'string' || !d.clip) return null;
+    const dur = clipDur(d.clip);
+    const a = Math.max(0, Number(d.in) || 0);
+    let b = Number(d.out) > a ? Number(d.out) : dur > a ? dur : a + 2;
+    if (dur) b = Math.min(b, dur);
+    if (b - a < MIN_LOOP) b = a + MIN_LOOP;
+    return { clip: d.clip, in: a, out: b, loop: d.mode !== 'oneshot' };
+  }
+
+  // How long a dropped block is: a one-shot its region; a loop one pass of it, but
+  // at least a bar (two seconds at 120 BPM).
+  function blockLen(r) {
+    const L = r.out - r.in;
+    if (!r.loop) return Math.max(MIN_LEN, L);
+    const g = grid();
+    return Math.max(L, g ? g.bar : 2);
+  }
+
+  // A clip dropped on track ch at song time t (already snapped). It replaces what
+  // it lands on, is selected and saved; Undo takes it back.
+  function place(ch, t, d) {
+    if (pass) return null;
+    if (!MV.audio.loaded) { say('Load a song first: the arrangement runs on song time.'); return null; }
+    const r = regionOf(d);
+    if (!r || ch < 0 || ch >= N) return null;
+    const start = P.clamp(t, 0, Math.max(0, songLength() - MIN_LEN));
+    const b = { ch, start, end: start + blockLen(r), clip: r.clip, offset: r.in, rate: 1, loop: r.loop, in: r.in, out: r.out };
+    snapshot();
+    cut(ch, b.start, b.end);
+    arr.blocks.push(b);
+    sel = b;
+    save();
+    return b;
+  }
+
+  // Song time at which a looping block first starts its region again, or null.
+  function firstLoop(b) {
+    if (!b.loop || !(b.rate > 0)) return null;
+    const len = b.out - b.in;
+    if (len <= 0) return null;
+    const p = pos(b, b.start);
+    const tw = b.start + (b.out - p) / b.rate;
+    return tw < b.end - 1e-6 ? tw : null;
+  }
+
+  // Song time from which a non-looping block holds its last frame, or null.
+  function holdFrom(b) {
+    if (b.loop || !(b.rate > 0)) return null;
+    const th = b.start + (b.out - b.offset) / b.rate;
+    return th < b.end ? Math.max(b.start, th) : null;
+  }
+
+  function beatsText(sec) {
+    const g = grid();
+    if (!g) return '';
+    const n = Math.round((sec / g.beat) * 100) / 100;
+    return ' · ' + n + (n === 1 ? ' beat' : ' beats');
+  }
+  function loopText(b) {
+    const len = b.out - b.in;
+    return 'loop ' + len.toFixed(2) + ' s' + beatsText(len / (b.rate || 1));
+  }
+
+  // One step of a trim: block b (b0 its fields when the drag began) with its edge
+  // at song time t. 'l' moves the start and the offset with it, so the picture
+  // under the rest stays put; 'r' moves the end; 'loop' (the first loop line)
+  // makes the region longer or shorter.
+  function trimTo(b, b0, edge, t) {
+    if (edge === 'r') {
+      b.end = Math.max(b0.start + MIN_LEN, t);
+    } else if (edge === 'l') {
+      let lo = 0;
+      // A clip that plays once cannot start before its in point.
+      if (!b0.loop && b0.rate > 0) lo = Math.max(0, b0.start - (b0.offset - b0.in) / b0.rate);
+      const ns = P.clamp(t, Math.min(lo, b0.start), b0.end - MIN_LEN);
+      b.start = ns;
+      b.offset = b0.rate ? pos(b0, ns) : b0.offset;
+    } else if (edge === 'loop') {
+      const p0 = pos(b0, b0.start);
+      const dur = clipDur(b0.clip) || Infinity;
+      const out = b0.rate > 0 ? p0 + (t - b0.start) * b0.rate : b0.out;
+      b.offset = p0;
+      b.out = P.clamp(out, Math.max(b0.in + MIN_LOOP, p0 + 0.01), Math.max(dur, b0.in + MIN_LOOP));
+    }
+    dirty = true;
+  }
+
+  // A trim was let go: a block grown over a neighbour cuts it.
+  function endTrim(b, edge) {
+    if (edge === 'l' || edge === 'r') cut(b.ch, b.start, b.end, b);
+    save();
+  }
+
+  // The handle at x px on track ch (w px wide): a block's left or right edge
+  // (within 6 px, less on a narrow block) or its first loop line, or null.
+  function handleAt(ch, x, w) {
+    let best = null;
+    let bd = Infinity;
+    for (const b of arr.blocks) {
+      if (b.ch !== ch) continue;
+      const x1 = X(b.start, w);
+      const x2 = X(b.end, w);
+      if (x < x1 - 6 || x > x2 + 6) continue;
+      const zone = P.clamp((x2 - x1) / 3, 2, 6);
+      // Where two blocks touch, the one the pointer is over wins.
+      const dl = Math.abs(x - x1) + (x < x1 ? 0.5 : 0);
+      const dr = Math.abs(x - x2) + (x > x2 ? 0.5 : 0);
+      if (dl <= zone + 0.5 && dl < bd) { bd = dl; best = { b, edge: 'l' }; }
+      if (dr <= zone + 0.5 && dr < bd) { bd = dr; best = { b, edge: 'r' }; }
+      const tw = firstLoop(b);
+      if (tw != null) {
+        const xl = X(tw, w);
+        const d = Math.abs(x - xl);
+        if (d <= 4 && x > x1 + zone && x < x2 - zone && d < bd) { bd = d; best = { b, edge: 'loop' }; }
+      }
+    }
+    return best;
+  }
+
+  // Video files dropped from the desktop on track ch at time t: the page takes
+  // them as it takes any drop (pads, pool), then the first video becomes a block.
+  function placeFiles(ch, t, files) {
+    if (MV.mixer && MV.mixer.takeFiles) MV.mixer.takeFiles(files);
+    const vid = files.find((f) => /^video\//.test(f.type) || /\.(mp4|m4v|mov|webm|mkv|avi)$/i.test(f.name));
+    if (!vid) return;
+    const t0 = performance.now();
+    const go = () => {
+      const e = MV.clips.pool.get(vid.name);
+      if (e && (e.dur > 0 || e.error || performance.now() - t0 > 5000)) {
+        if (place(ch, t, { clip: vid.name, in: 0, out: e.dur || 0, mode: 'loop' })) say('Placed ' + vid.name + ' on layer ' + (ch + 1) + '.');
+        fillBin();
+        return;
+      }
+      if (performance.now() - t0 < 5000) setTimeout(go, 100);
+    };
+    go();
+  }
+
+  // ---- the clip bin ---------------------------------------------------------
+
+  // A chip per clip in MV.clips.pool, draggable onto the tracks with the whole
+  // clip as its region. Rebuilt when the pool changes: on a 'mv:pool' event on
+  // window, or when draw() notices (it compares a short signature now and then).
+  const thumbs = new Map(); // url -> small canvas with the clip's first frame
+  const binDur = new Map(); // clip name -> duration seen by the thumbnail grabber
+  let binSig = '';
+  let binCount = 0;
+
+  function poolSig() {
+    let s = '';
+    for (const e of MV.clips.pool.values()) s += e.name + (e.error ? '!' : '') + e.url + '|';
+    return s;
+  }
+
+  function grabThumb(entry, cb) {
+    if (thumbs.has(entry.url)) { cb(thumbs.get(entry.url)); return; }
+    const v = document.createElement('video');
+    v.muted = true;
+    v.preload = 'auto';
+    v.playsInline = true;
+    const url = entry.url;
+    const done = () => { v.removeAttribute('src'); v.load(); };
+    v.addEventListener('loadeddata', () => {
+      if (isFinite(v.duration) && v.duration > 0) binDur.set(entry.name, v.duration);
+      v.currentTime = Math.min(0.1, (v.duration || 0.2) / 2);
+    }, { once: true });
+    v.addEventListener('seeked', () => {
+      const c = document.createElement('canvas');
+      c.width = 64;
+      c.height = 36;
+      try { c.getContext('2d').drawImage(v, 0, 0, c.width, c.height); } catch (err) { /* not drawable */ }
+      thumbs.set(url, c);
+      done();
+      cb(c);
+    }, { once: true });
+    v.addEventListener('error', done, { once: true });
+    v.src = url;
+  }
+
+  function fillBin() {
+    if (!ui) return;
+    binSig = poolSig();
+    const bin = ui.bin;
+    bin.textContent = '';
+    const entries = Array.from(MV.clips.pool.values()).sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+    if (!entries.length) {
+      bin.append(el('span', 'hint', 'Clips: drop videos on the page, then drag them (or pads) onto a layer.'));
+      return;
+    }
+    for (const e of entries) {
+      const chip = el('div', 'achip' + (e.error ? ' missing' : ''));
+      chip.draggable = !e.error;
+      chip.dataset.clip = e.name;
+      chip.title = e.name + (e.error ? ' (could not be read)' : '. Drag onto a layer: the whole clip, looping.');
+      chip.style.setProperty('--hue', hue(e.name));
+      const th = el('canvas', 'athumb');
+      th.width = 64;
+      th.height = 36;
+      const g = th.getContext('2d');
+      g.fillStyle = 'hsl(' + hue(e.name) + ' 55% 32%)';
+      g.fillRect(0, 0, th.width, th.height);
+      if (!e.error) grabThumb(e, (c) => g.drawImage(c, 0, 0, th.width, th.height));
+      chip.append(th, el('span', 'aname', e.name));
+      chip.addEventListener('dragstart', (ev) => {
+        const data = { clip: e.name, in: 0, out: clipDur(e.name), mode: 'loop', ch: null, pad: null };
+        ev.dataTransfer.setData(CLIP_TYPE, JSON.stringify(data));
+        ev.dataTransfer.setData('text/plain', e.name);
+        ev.dataTransfer.effectAllowed = 'copy';
+      });
+      bin.append(chip);
+    }
+  }
+
   // The stretch a..b as an arrangement of its own, starting at zero.
   function slice(a, b) {
     const blocks = [];
@@ -395,6 +657,8 @@
     arr = ok ? { blocks: data.blocks, lanes: data.lanes } : { blocks: [], lanes: {} };
     for (const id of Object.keys(arr.lanes)) if (!kind(id) || !Array.isArray(arr.lanes[id])) delete arr.lanes[id];
     sel = null;
+    hover = null;
+    readout = null;
     syncLaneRows();
     dirty = true;
   }
@@ -449,10 +713,29 @@
     return n;
   }
 
+  // Faint bar lines (and beat lines when there is room) under the blocks.
+  function drawGrid(g, w, h) {
+    const G = grid();
+    if (!G) return;
+    const px = (s) => (s / view.span) * w;
+    for (const [step, alpha] of [[G.beat, 0.035], [G.bar, 0.08]]) {
+      if (px(step) < (step === G.bar ? 6 : 12)) continue;
+      g.fillStyle = 'rgba(255,255,255,' + alpha + ')';
+      const k0 = Math.ceil((view.t0 - G.one) / step);
+      for (let t = G.one + k0 * step; t < view.t0 + view.span; t += step) g.fillRect(Math.round(X(t, w)), 0, 1, h);
+    }
+  }
+
+  function grip(g, x, h, on) {
+    g.fillStyle = on ? '#fff' : 'rgba(255,255,255,.45)';
+    g.fillRect(x - 1.5, 5, 3, h - 10);
+  }
+
   function drawTrack(i) {
     const { g, w, h } = prep(ui.tracks[i]);
     if (!w) return;
     g.font = '11px ui-monospace, Menlo, monospace';
+    drawGrid(g, w, h);
     for (const b of arr.blocks) {
       if (b.ch !== i) continue;
       const x1 = X(b.start, w);
@@ -460,8 +743,33 @@
       if (x2 < 0 || x1 > w) continue;
       const entry = MV.clips.pool.get(b.clip);
       const missing = !entry || entry.error;
+      const bw = Math.max(1, x2 - x1 - 1);
       g.fillStyle = 'hsl(' + hue(b.clip) + ' 55% ' + (missing ? 14 : b.rate === 0 ? 22 : 32) + '%)';
-      g.fillRect(x1, 2, Math.max(1, x2 - x1 - 1), h - 4);
+      g.fillRect(x1, 2, bw, h - 4);
+      // A clip that plays once and holds its last frame: the held part darker.
+      const th = holdFrom(b);
+      if (th != null) {
+        const xh = X(th, w);
+        g.fillStyle = 'rgba(0,0,0,.42)';
+        g.fillRect(xh, 2, x1 + bw - xh, h - 4);
+      }
+      // Where a looping block starts its region again: a faint line each time,
+      // the first one a handle for the loop length.
+      const tw = firstLoop(b);
+      if (tw != null) {
+        const step = (b.out - b.in) / b.rate;
+        const hot = hover && hover.b === b && hover.edge === 'loop';
+        if ((step / view.span) * w >= 3) {
+          g.fillStyle = 'rgba(255,255,255,.22)';
+          for (let t = tw + step; t < b.end - 1e-6; t += step) g.fillRect(Math.round(X(t, w)), 3, 1, h - 6);
+        }
+        const xl = Math.round(X(tw, w));
+        g.fillStyle = hot ? '#fff' : 'rgba(255,255,255,.5)';
+        g.fillRect(xl, 2, 1, h - 4);
+        g.beginPath(); // a small tab at the top marks it as something to drag
+        g.moveTo(xl - 3.5, 2); g.lineTo(xl + 4.5, 2); g.lineTo(xl + 0.5, 7);
+        g.fill();
+      }
       if (b === sel) {
         g.strokeStyle = '#fff';
         g.lineWidth = 1.5;
@@ -474,9 +782,40 @@
         g.clip();
         g.fillStyle = missing ? '#ffb4b4' : '#fff';
         const tag = (missing ? 'missing: ' : '') + b.clip + (b.rate === 0 ? ' (held)' : b.rate !== 1 ? ' ×' + b.rate.toFixed(2) : '');
-        g.fillText(tag, Math.max(x1, 0) + 5, h / 2 + 4);
+        g.fillText(tag, Math.max(x1, 0) + 7, h / 2 + 4);
         g.restore();
       }
+      if (hover && hover.b === b && (hover.edge === 'l' || hover.edge === 'r')) grip(g, hover.edge === 'l' ? x1 + 2 : x1 + bw - 2, h, true);
+      else if (b === sel && x2 - x1 > 14) { grip(g, x1 + 3, h, false); grip(g, x1 + bw - 3, h, false); }
+    }
+    if (ghost && ghost.ch === i) {
+      const x1 = X(ghost.start, w);
+      const x2 = X(ghost.end, w);
+      g.fillStyle = 'rgba(63,240,208,.22)';
+      g.fillRect(x1, 2, Math.max(2, x2 - x1 - 1), h - 4);
+      g.strokeStyle = css('--accent2', '#3fd');
+      g.setLineDash([3, 3]);
+      g.lineWidth = 1;
+      g.strokeRect(x1 + 0.5, 2.5, Math.max(2, x2 - x1 - 2), h - 5);
+      g.setLineDash([]);
+      if (ghost.clip && x2 - x1 > 30) {
+        g.save();
+        g.beginPath();
+        g.rect(x1, 0, x2 - x1 - 4, h);
+        g.clip();
+        g.fillStyle = '#dffaf4';
+        g.fillText(ghost.clip, Math.max(x1, 0) + 7, h / 2 + 4);
+        g.restore();
+      }
+    }
+    if (readout && readout.ch === i) {
+      const x = X(readout.t, w);
+      const tw = g.measureText(readout.text).width + 10;
+      const lx = P.clamp(x + 6, 0, w - tw);
+      g.fillStyle = 'rgba(8,8,12,.88)';
+      g.fillRect(lx, 3, tw, h - 6);
+      g.fillStyle = '#fff';
+      g.fillText(readout.text, lx + 5, h / 2 + 4);
     }
   }
 
@@ -525,6 +864,7 @@
 
   function draw() {
     if (!ui) return;
+    if (++binCount % 30 === 0 && !dragInfo && poolSig() !== binSig) fillBin();
     const t = MV.audio.time;
     const w = ui.ruler.clientWidth;
     if (dirty && w) {
@@ -823,7 +1163,16 @@
     };
     const ruler = mk('', 'ruler');
     const tracks = [];
-    for (let i = 0; i < N; i++) tracks.push(mk('Video ' + (i + 1), 'track'));
+    for (let i = 0; i < N; i++) {
+      const c = mk('', 'track');
+      // The layer's name with a swatch of its colour (colours.js), as on its pads and strip.
+      const gut = c.previousSibling;
+      const sw = el('i', 'aswatch');
+      sw.style.background = MV.colours ? MV.colours.css(String(i)) : '';
+      gut.append(sw, el('span', 'aname', 'Layer ' + (i + 1)));
+      gut.title = 'Layer ' + (i + 1) + '. Drag a pad or a clip from the bin here.';
+      tracks.push(c);
+    }
     // Automation bar: collapse all lanes, make them thin, or pick which to see.
     const autoBar = el('div', 'abar');
     const autoToggle = button('▾ Automation', 'Collapse or expand the automation lanes (they keep playing)', () => {
@@ -852,9 +1201,13 @@
     const rangeEl = el('div', 'arange');
     rangeEl.hidden = true;
     rows.append(rangeEl);
-    root.append(head, rows, imp);
+    // The clip bin: every clip in the pool, to drag onto a layer.
+    const bin = el('div', 'abin');
+    bin.title = 'Every loaded clip. Drag one onto a layer; drop videos on the page to add more.';
+    root.append(head, bin, rows, imp);
     ui = { root, status, rec, follow: fol, add, ruler, tracks, lanes, playhead, range: rangeEl, exportMenu, stopExport,
-      autoBar, autoToggle, autoCount, autoSmall, picker };
+      autoBar, autoToggle, autoCount, autoSmall, picker, bin };
+    fillBin();
 
     // ruler: click or drag to move through the song; Shift-drag to select a part of it
     let rdrag = null;
@@ -881,24 +1234,54 @@
     ruler.addEventListener('pointercancel', () => { rdrag = null; });
     ruler.addEventListener('dblclick', () => { range = null; });
 
-    // tracks: click a block to select it, drag to move it in time
+    // tracks: click a block to select it, drag to move it in time; drag its edges
+    // to trim it, the first loop line to change its loop length; drop clips on them.
     tracks.forEach((canvas, i) => {
       let drag = null;
       const time = (e) => {
         const r = canvas.getBoundingClientRect();
         return T(e.clientX - r.left, r.width);
       };
+      const setHover = (h) => {
+        const same = h && hover && h.b === hover.b && h.edge === hover.edge;
+        if (!same && (h || hover)) dirty = true;
+        hover = h;
+        canvas.style.cursor = !h ? '' : h.edge === 'loop' ? 'col-resize' : 'ew-resize';
+        if (!drag) readout = h && h.edge === 'loop' ? { ch: i, t: firstLoop(h.b), text: loopText(h.b) } : null;
+      };
       canvas.addEventListener('pointerdown', (e) => {
         if (pass) return;
-        sel = blockAt(i, time(e));
+        const r = canvas.getBoundingClientRect();
+        const h = handleAt(i, e.clientX - r.left, r.width);
+        sel = h ? h.b : blockAt(i, time(e));
         dirty = true;
         if (!sel) return;
-        canvas.setPointerCapture(e.pointerId);
+        try { canvas.setPointerCapture(e.pointerId); } catch (err) { /* synthetic event */ }
+        if (h) {
+          setHover(h);
+          drag = { trim: h.edge, b: sel, b0: Object.assign({}, sel), moved: false, x: e.clientX };
+          return;
+        }
         // Alt-drag moves the block alone and leaves its automation where it is.
         drag = { b: sel, t: time(e), start: sel.start, len: sel.end - sel.start, moved: false, alone: e.altKey };
       });
       canvas.addEventListener('pointermove', (e) => {
-        if (!drag) return;
+        if (!drag) {
+          if (pass) return;
+          const r = canvas.getBoundingClientRect();
+          setHover(handleAt(i, e.clientX - r.left, r.width));
+          return;
+        }
+        if (drag.trim) {
+          if (!drag.moved && Math.abs(e.clientX - drag.x) < 2) return;
+          if (!drag.moved) { snapshot(); drag.moved = true; }
+          trimTo(drag.b, drag.b0, drag.trim, snap(time(e), canvas.clientWidth, e));
+          if (drag.trim === 'loop') {
+            const tw = firstLoop(drag.b);
+            readout = { ch: i, t: tw == null ? drag.b.end : tw, text: loopText(drag.b) };
+          }
+          return;
+        }
         const dt = time(e) - drag.t;
         if (!drag.moved && Math.abs((dt / view.span) * canvas.clientWidth) < 3) return;
         if (!drag.moved) { snapshot(); drag.moved = true; }
@@ -907,12 +1290,73 @@
         dirty = true;
       });
       const end = () => {
-        if (drag && drag.moved) dropBlock(drag.b, drag.start, drag.alone);
+        if (drag && drag.moved) {
+          if (drag.trim) {
+            endTrim(drag.b, drag.trim);
+            if (drag.trim === 'loop') say('Loop length ' + loopText(drag.b).slice(5) + '.');
+          } else {
+            dropBlock(drag.b, drag.start, drag.alone);
+          }
+        }
+        if (drag && drag.trim) readout = null;
         drag = null;
+        dirty = true;
       };
       canvas.addEventListener('pointerup', end);
       canvas.addEventListener('pointercancel', end);
+      canvas.addEventListener('pointerleave', () => { if (!drag) setHover(null); });
+
+      // Drops: a pad or bin chip (CLIP_TYPE), or video files from the desktop.
+      const accepts = (e) => {
+        const types = Array.from((e.dataTransfer && e.dataTransfer.types) || []);
+        return types.includes(CLIP_TYPE) ? 'clip' : types.includes('Files') ? 'files' : null;
+      };
+      canvas.addEventListener('dragover', (e) => {
+        const what = accepts(e);
+        if (!what || pass) return;
+        e.preventDefault();
+        e.stopPropagation(); // not a drop on the page as a whole
+        e.dataTransfer.dropEffect = 'copy';
+        const t = Math.max(0, snap(time(e), canvas.clientWidth, e));
+        const r = what === 'clip' ? regionOf(dragInfo) : null;
+        const len = r ? blockLen(r) : grid() ? grid().bar : 2;
+        if (!ghost || ghost.ch !== i || ghost.start !== t || ghost.end !== t + len) {
+          ghost = { ch: i, start: t, end: t + len, clip: r ? r.clip : '' };
+          dirty = true;
+        }
+      });
+      canvas.addEventListener('dragleave', () => { if (ghost && ghost.ch === i) { ghost = null; dirty = true; } });
+      canvas.addEventListener('drop', (e) => {
+        const what = accepts(e);
+        if (!what) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const stage = document.getElementById('stage');
+        if (stage) stage.classList.remove('over');
+        const t = Math.max(0, snap(time(e), canvas.clientWidth, e));
+        ghost = null;
+        dirty = true;
+        if (pass) return;
+        if (what === 'files') { placeFiles(i, t, Array.from(e.dataTransfer.files)); return; }
+        let d = null;
+        try { d = JSON.parse(e.dataTransfer.getData(CLIP_TYPE)); } catch (err) { /* not ours after all */ }
+        dragInfo = null;
+        if (place(i, t, d)) say('Placed ' + d.clip + ' on layer ' + (i + 1) + '. Drag its edges to trim it.');
+      });
     });
+    // What is being dragged, read as the drag starts: dragover cannot read the data.
+    window.addEventListener('dragstart', (e) => {
+      dragInfo = null;
+      try {
+        const s = e.dataTransfer && e.dataTransfer.getData(CLIP_TYPE);
+        if (s) dragInfo = JSON.parse(s);
+      } catch (err) { /* not a clip */ }
+    });
+    const dragDone = () => { dragInfo = null; if (ghost) { ghost = null; dirty = true; } };
+    window.addEventListener('dragend', dragDone);
+    window.addEventListener('drop', dragDone);
+    // clips.js (or anything else) can say the pool changed; the bin also notices by itself.
+    window.addEventListener('mv:pool', fillBin);
 
     window.addEventListener('keydown', (e) => {
       if (e.metaKey || e.ctrlKey || e.altKey) return;
@@ -1145,6 +1589,19 @@
       return ok;
     },
 
+    // Dragging clips to the tracks (see CLIP_TYPE). place(ch, t, data) puts one
+    // down as a drop at song time t would (t is used as given: snap it first with
+    // snap(t) to land on the grid). For tests and for other panes.
+    clipType: CLIP_TYPE,
+    place: (ch, t, d) => place(ch, t, d),
+    snap: (t) => snap(t, trackWidth()),
+    get view() { return { t0: view.t0, span: view.span }; },
+    setView: (t0, span) => setView(t0, span),
+    get selected() { return sel; },
+    // For tests: the drop ghost { ch, start, end, clip } and the loop length readout.
+    get ghost() { return ghost; },
+    get readout() { return readout && readout.text; },
+    fillBin,
     get range() { return range; },
     setRange(a, b) { range = a == null ? null : [Math.min(a, b), Math.max(a, b)]; },
     slice,

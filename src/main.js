@@ -98,6 +98,7 @@
       b.classList.toggle('on', !!open[b.dataset.pane]);
       b.disabled = setup;
     }
+    applySizes();
     MV.arr.redraw();
   }
 
@@ -121,7 +122,137 @@
     for (const b of $('modes').children) b.addEventListener('click', () => setMode(b.dataset.mode));
     for (const b of $('panes').children) if (b.dataset.pane) b.addEventListener('click', () => togglePane(b.dataset.pane));
     $('monitor').addEventListener('click', () => MV.midiDebug.toggle());
+    buildDividers();
     applyLayout();
+  }
+
+  // ---- pane dividers --------------------------------------------------------
+
+  // Thin hit areas over the pane edges in #work, placed from the panes' own boxes
+  // (so they follow panes being opened and closed, and the modes):
+  //   clips      the Clips pane's right edge: its width, --clips-w (420 to 1000 px)
+  //   inspector  the inspector's right edge: --inspector-w (220 to 560 px)
+  //   split      the arrangement's top edge: in Perform the arrangement's height
+  //              (--arr-h), in Arrange the picture's height (--stage-h); each side
+  //              keeps at least 120 px.
+  // Sizes are saved per mode as opt 'ui.sizes.<mode>' = { clips, inspector, split }
+  // in px; double-click a divider to forget its size. None in the stacked layouts.
+  const DIV_MIN = 120;
+  const dividers = {};
+  const stacked = () => window.matchMedia('(max-width: 1100px)').matches;
+
+  function sizes() { return Object.assign({}, P.opt('ui.sizes.' + mode, {})); }
+
+  function setVar(name, px) {
+    const st = document.documentElement.style;
+    if (px == null) st.removeProperty(name);
+    else st.setProperty(name, Math.round(px) + 'px');
+  }
+
+  // Saved sizes, kept within this window (a size saved on a bigger screen must not
+  // squeeze the picture away); nothing is saved here.
+  function applySizes() {
+    const s = sizes();
+    const wr = $('work').getBoundingClientRect();
+    if (wr.width && s.clips != null) s.clips = Math.min(s.clips, Math.max(420, wr.width - (s.inspector || 296) - 240));
+    if (wr.width && s.inspector != null) s.inspector = Math.min(s.inspector, Math.max(220, wr.width - 240));
+    if (wr.height && s.split != null) s.split = Math.min(s.split, Math.max(DIV_MIN, wr.height - DIV_MIN - (mode === 'arrange' ? 60 : 0)));
+    setVar('--clips-w', s.clips);
+    setVar('--inspector-w', s.inspector);
+    const split = s.split != null && (mode === 'perform' || mode === 'arrange') ? s.split : null;
+    setVar('--arr-h', mode === 'perform' ? split : null);
+    setVar('--stage-h', mode === 'arrange' ? split : null);
+    document.body.classList.toggle('sized-arr', mode === 'perform' && split != null);
+    placeDividers();
+  }
+
+  function saveSize(key, px) {
+    const s = sizes();
+    if (px == null) delete s[key];
+    else s[key] = Math.round(px);
+    P.setOpt('ui.sizes.' + mode, s);
+  }
+
+  let placing = 0;
+  function placeDividersSoon() {
+    if (!placing) placing = requestAnimationFrame(() => { placing = 0; placeDividers(); });
+  }
+
+  function placeDividers() {
+    if (!dividers.clips) return;
+    const open = panes();
+    const on = (mode === 'perform' || mode === 'arrange') && !stacked();
+    const wr = $('work').getBoundingClientRect();
+    const put = (d, show, r, vertical) => {
+      d.hidden = !show;
+      if (!show) return;
+      if (vertical) Object.assign(d.style, { left: r.right - wr.left + 'px', top: r.top - wr.top + 'px', height: r.height + 'px', width: '' });
+      else Object.assign(d.style, { left: r.left - wr.left + 'px', top: r.top - wr.top + 'px', width: r.width + 'px', height: '' });
+    };
+    put(dividers.clips, on && open.clips, $('clips').getBoundingClientRect(), true);
+    put(dividers.inspector, on && open.inspector, $('console').getBoundingClientRect(), true);
+    put(dividers.split, on && open.arrange, $('arrange').getBoundingClientRect(), false);
+  }
+
+  function buildDividers() {
+    const work = $('work');
+    for (const key of ['clips', 'inspector', 'split']) {
+      const d = document.createElement('div');
+      d.className = 'divider ' + (key === 'split' ? 'h' : 'v');
+      d.dataset.edge = key;
+      d.hidden = true;
+      d.title = (key === 'split' ? 'Drag to resize the picture and the arrangement' : key === 'clips' ? 'Drag to resize the clips pane' : 'Drag to resize the inspector')
+        + '. Double-click to reset.';
+      work.append(d);
+      dividers[key] = d;
+      let drag = null;
+      d.addEventListener('pointerdown', (e) => {
+        if (e.button) return;
+        e.preventDefault();
+        try { d.setPointerCapture(e.pointerId); } catch (err) { /* synthetic event */ }
+        const r = (id) => $(id).getBoundingClientRect();
+        drag = { x: e.clientX, y: e.clientY, work: r('work') };
+        if (key === 'clips') drag.w = r('clips').width;
+        if (key === 'inspector') drag.w = r('console').width;
+        if (key === 'split') { drag.arr = r('arrange').height; drag.stage = r('stage').height; }
+        d.classList.add('active');
+        document.body.classList.add('resizing', key === 'split' ? 'resizing-h' : 'resizing-v');
+      });
+      d.addEventListener('pointermove', (e) => {
+        if (!drag) return;
+        drag.px = sizeFor(key, drag, e.clientX - drag.x, e.clientY - drag.y);
+        setVar(key === 'clips' ? '--clips-w' : key === 'inspector' ? '--inspector-w' : mode === 'perform' ? '--arr-h' : '--stage-h', drag.px);
+        if (key === 'split' && mode === 'perform') document.body.classList.add('sized-arr');
+        placeDividers();
+        MV.arr.redraw();
+      });
+      const end = () => {
+        if (!drag) return;
+        if (drag.px != null) saveSize(key, drag.px);
+        drag = null;
+        d.classList.remove('active');
+        document.body.classList.remove('resizing', 'resizing-h', 'resizing-v');
+        applySizes();
+      };
+      d.addEventListener('pointerup', end);
+      d.addEventListener('pointercancel', end);
+      d.addEventListener('dblclick', () => { saveSize(key, null); applySizes(); MV.arr.redraw(); });
+    }
+    const ro = new ResizeObserver(placeDividersSoon);
+    for (const id of ['work', 'clips', 'console', 'view', 'arrange']) ro.observe($(id));
+    let resizing = 0;
+    window.addEventListener('resize', () => { clearTimeout(resizing); resizing = setTimeout(applySizes, 100); });
+  }
+
+  // The size a divider drag of dx, dy px asks for, kept within its limits.
+  function sizeFor(key, drag, dx, dy) {
+    const W = drag.work.width;
+    const H = drag.work.height;
+    const other = (id) => (panes()[id] ? $(id === 'inspector' ? 'console' : id).getBoundingClientRect().width : 0);
+    if (key === 'clips') return P.clamp(drag.w + dx, 420, Math.max(420, Math.min(1000, W - other('inspector') - 240)));
+    if (key === 'inspector') return P.clamp(drag.w + dx, 220, Math.max(220, Math.min(560, W - other('clips') - 240)));
+    if (mode === 'perform') return P.clamp(drag.arr - dy, DIV_MIN, Math.max(DIV_MIN, H - DIV_MIN));
+    return P.clamp(drag.stage + dy, DIV_MIN, Math.max(DIV_MIN, drag.stage + drag.arr - DIV_MIN));
   }
 
   // ---- top bar: status lights and the ⋯ menu -----------------------------
