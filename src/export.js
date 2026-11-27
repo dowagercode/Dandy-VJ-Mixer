@@ -36,7 +36,7 @@
     pickType,
     download,
     get active() { return job; },
-    last: null,   // { name, type, size } of the newest export
+    last: null,   // { name, type, size, blob } of the newest export
     error: '',
 
     // Record song time a..b. name: file name without extension.
@@ -56,7 +56,7 @@
       rec.onstop = () => {
         for (const t of picture.getTracks()) t.stop();
         const blob = new Blob(chunks, { type: pick[0].split(';')[0] });
-        this.last = { name: file, type: blob.type, size: blob.size };
+        this.last = { name: file, type: blob.type, size: blob.size, blob };
         download(blob, file);
       };
       MV.audio.pause();

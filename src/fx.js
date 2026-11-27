@@ -816,11 +816,17 @@ ${body}
     if (!gl) throw new Error('This browser has no WebGL2.');
     const S = MV.space;
 
-    const W = canvas.width;
-    const H = canvas.height;
+    // The picture's size: the output format (format.js), changed by resize().
+    let W = canvas.width;
+    let H = canvas.height;
+    // Picture pixels per pixel of the default 720 format's short side: pixel
+    // sizes (Dither, frames) and pixel-sized effects scale by it, so a format
+    // at another resolution looks the same, only sharper.
+    let PX = Math.min(W, H) / 720;
+    S.setPicture(W, H);
     // The default camera, which 2D layers are always drawn through.
     const FLAT_CAM = { x: 0, y: 0, z: S.DIST, yaw: 0, pitch: 0, roll: 0, fov: S.FOV };
-    const flatCam = S.camera(FLAT_CAM, W / H);
+    let flatCam = S.camera(FLAT_CAM, W / H);
     // Float buffers keep slow decays smooth; 8-bit ones leave faint trails that never fade.
     const float = !!gl.getExtension('EXT_color_buffer_float');
 
@@ -1092,7 +1098,7 @@ ${body}
       ppBytes += bytes;
     }
 
-    const mix = makeTarget(false, gl.CLAMP_TO_EDGE);
+    let mix = makeTarget(false, gl.CLAMP_TO_EDGE);
     let mixCopy = null;
     // Matte layers (blend modes 28..31) leave their matte here for the Foreground
     // layers above them (mode 27); matteLive: one has been drawn this composite.
@@ -1197,7 +1203,7 @@ ${body}
       gl.uniform2f(u.uRes, target.w, target.h);
       gl.uniform2f(u.uPatSize, pat.w, pat.h);
       gl.uniform1f(u.uTiles, pat.tiles);
-      gl.uniform1f(u.uCell, Math.max(1, Math.round(d.cell)));
+      gl.uniform1f(u.uCell, Math.max(1, Math.round(d.cell * PX)));
       gl.uniform1f(u.uLevels, Math.max(2, Math.round(d.levels)));
       gl.uniform1f(u.uColour, d.colour);
       gl.uniform1f(u.uBias, d.bias);
@@ -1219,7 +1225,8 @@ ${body}
         else gl.uniform2f(loc, a, b);
       };
       const aspect = target.w / target.h;
-      f('uRes', target.w, target.h);
+      // In pixels of the default format, so pixel-sized settings look the same at any resolution.
+      f('uRes', target.w / PX, target.h / PX);
       f('uTime', time);
       f('uAspect', aspect);
       EFFECTS[type].set(f, p, aspect, beat);
@@ -1294,7 +1301,7 @@ ${body}
         o.pad = o.border = 0;
         return;
       }
-      const cell = Math.max(0.5, Math.max(1, Math.round(f.px)) * Math.min(40, perPx || 1));
+      const cell = Math.max(0.5, Math.max(1, Math.round(f.px)) * PX * Math.min(40, perPx || 1));
       const width = Math.max(1, Math.round(f.width));
       const B = f.on ? width * cell : 0;
       const off = shadow ? Math.max(2, Math.round(width / 2) + 1) * cell : 0;
@@ -1476,8 +1483,32 @@ ${body}
 
     return {
       float,
-      width: W,
-      height: H,
+      get width() { return W; },
+      get height() { return H; },
+
+      // The output format changed (format.js): the canvas and every buffer the
+      // size of the picture follow; objects' buffers follow on their next frame.
+      resize(w, h) {
+        w = Math.max(16, Math.round(w));
+        h = Math.max(16, Math.round(h));
+        if (w === W && h === H) return false;
+        W = canvas.width = w;
+        H = canvas.height = h;
+        PX = Math.min(W, H) / 720;
+        S.setPicture(W, H);
+        flatCam = S.camera(FLAT_CAM, W / H);
+        dropTarget(mix);
+        mix = makeTarget(false, gl.CLAMP_TO_EDGE);
+        dropTarget(mixCopy);
+        mixCopy = null;
+        dropScratch(mixScratch);
+        MIX_SIZE.w = W;
+        MIX_SIZE.h = H;
+        // Feedback buffers made for the old size are remade at the new one (pairFor) as they run.
+        shown = mix.tex;
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        return true;
+      },
       effects: Object.keys(EFFECTS).concat('feedback', 'dither'),
 
       // Give a Dither instance (or an object's frame, 'o2:frame') its pattern.
@@ -1694,7 +1725,7 @@ ${body}
           for (const { o, s, t, c } of list) {
             o.unkeyed = null;
             if (s.key && (s.mode | 0) === BL.CHROMA) keyPass(o, s.key);
-            framePass(o, s.frame || {}, s.id + ':frame', o.size.h / H);
+            framePass(o, s.frame || {}, s.id + ':frame', o.size.h / Math.min(W, H));
             const ax = o.size.w / o.size.h;
             o.ext = { hw: ax + (2 * o.border) / o.size.h, hh: 1 + (2 * o.border) / o.size.h, aspect: ax };
             const isMatte = (s.mode | 0) >= BL.MATTE0 && (s.mode | 0) <= BL.MATTE1;

@@ -6,6 +6,12 @@
 // object of height 2 exactly fills the picture's height at the default 40° field
 // of view, so one clip alone looks as it did before there was a 3D space.
 //
+// The picture's format (format.js: 16:9, 9:16, 1:1 ...) never moves anything in
+// the world. The field of view covers the picture's SHORT side: a landscape
+// picture keeps the vertical field of view, a portrait one gives it to the
+// width. So the square in the middle of the picture always shows the same part
+// of the world, and changing the format only reveals or hides what is around it.
+//
 // Matrices are column-major Float32Array(16), as WebGL wants them.
 //
 //   camera(c, aspect)       { view, proj, viewProj, pos, right, up, fwd, tan }
@@ -15,15 +21,28 @@
 //   hitQuad(ray, o, hw, hh) where the ray meets an object's rectangle, or null
 //   project(cam, p)         a world point to the picture (-1..1), or null if behind
 //   bufferSize(aspect)      the size of an object's picture buffer (fx.js) in px
+//   setPicture(w, h)        the picture's size in px (format.js); pic() reads it back
+//   halfTan(fov, aspect)    tan of half the vertical view angle for that picture
 (function () {
   const MV = (window.MV = window.MV || {});
   const RAD = Math.PI / 180;
   const FOV = 40;
   // How far the default camera stands from z = 0: a plane 2 high fills the view.
   const DIST = 1 / Math.tan((FOV / 2) * RAD);
-  // The picture's size, and the cap on an object's buffer (its long side).
+  // The picture's size at the default format (16:9, 720), and the size now.
   const PIC_W = 1280;
   const PIC_H = 720;
+  const pic = { w: PIC_W, h: PIC_H };
+  // Near and far planes: anything nearer than NEAR (or behind the camera) is
+  // clipped by the GPU, cleanly, part way across an object if need be.
+  const NEAR = 0.05;
+  const FAR = 2000;
+
+  // tan of half the vertical view angle: the field of view goes to the short side.
+  function halfTan(fovDeg, aspect) {
+    const t = Math.tan((fovDeg / 2) * RAD);
+    return aspect < 1 ? t / aspect : t;
+  }
 
   function ident() {
     const m = new Float32Array(16);
@@ -44,7 +63,7 @@
   }
 
   function perspective(fovDeg, aspect, near, far) {
-    const f = 1 / Math.tan((fovDeg / 2) * RAD);
+    const f = 1 / halfTan(fovDeg, aspect);
     const m = new Float32Array(16);
     m[0] = f / aspect;
     m[5] = f;
@@ -92,8 +111,8 @@
     v[12] = -dot(right, pos); v[13] = -dot(up, pos); v[14] = -dot(back, pos);
     v[15] = 1;
     const fov = Math.max(5, Math.min(150, c.fov || FOV));
-    const proj = perspective(fov, aspect, 0.05, 100);
-    return { view: v, proj, viewProj: mul(proj, v), pos, right, up, fwd: scl(back, -1), tan: Math.tan((fov / 2) * RAD), aspect };
+    const proj = perspective(fov, aspect, NEAR, FAR);
+    return { view: v, proj, viewProj: mul(proj, v), pos, right, up, fwd: scl(back, -1), tan: halfTan(fov, aspect), aspect };
   }
 
   // o: { x, y, z, rx, ry, rz (degrees), scale }. sx, sy: half width and height of the quad.
@@ -153,18 +172,23 @@
   // How far in front of the camera a point is (along its view axis).
   function depth(cam, p) { return dot(sub(p, cam.pos), cam.fwd); }
 
-  // An object's picture buffer: as high as the picture (so an object that fills
-  // the picture is drawn pixel for pixel), the long side capped at the picture's width.
+  // An object's picture buffer: as high as the picture's short side (what an
+  // object at scale 1, z = 0 covers on screen with the default camera, so it is
+  // drawn pixel for pixel), at most 1440, the long side capped at the picture's.
   function bufferSize(aspect) {
     const a = aspect > 0 && isFinite(aspect) ? aspect : PIC_W / PIC_H;
-    let h = PIC_H;
+    const long = Math.max(pic.w, pic.h, PIC_W);
+    let h = Math.min(Math.min(pic.w, pic.h), 1440);
     let w = Math.round(h * a);
-    if (w > PIC_W) { w = PIC_W; h = Math.max(2, Math.round(PIC_W / a)); }
+    if (w > long) { w = long; h = Math.max(2, Math.round(long / a)); }
     return { w: Math.max(2, w), h };
   }
 
+  function setPicture(w, h) { pic.w = w; pic.h = h; }
+
   MV.space = {
-    FOV, DIST, PIC_W, PIC_H, RAD,
+    FOV, DIST, PIC_W, PIC_H, RAD, NEAR, FAR,
+    pic: () => ({ w: pic.w, h: pic.h }), setPicture, halfTan,
     ident, mul, perspective, camera, model, axes, ray, hitPlane, hitQuad, project, depth, bufferSize,
     dot, sub, add, scl, len, norm, rot3,
   };

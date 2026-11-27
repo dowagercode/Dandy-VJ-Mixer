@@ -85,7 +85,7 @@
   function initial(have) {
     const v = P.values;
     const cam = S.camera({ x: v['cam.x'] || 0, y: v['cam.y'] || 0, z: v['cam.z'] == null ? S.DIST : v['cam.z'], yaw: v['cam.yaw'] || 0,
-      pitch: v['cam.pitch'] || 0, roll: v['cam.roll'] || 0, fov: v['cam.fov'] || S.FOV }, 16 / 9);
+      pitch: v['cam.pitch'] || 0, roll: v['cam.roll'] || 0, fov: v['cam.fov'] || S.FOV }, S.pic().w / S.pic().h);
     const d = (id) => S.depth(cam, [v[id + '.x'] || 0, v[id + '.y'] || 0, v[id + '.z'] || 0]);
     return have.map((id, i) => ({ id, i, d: d(id) })).sort((a, b) => b.d - a.d || a.i - b.i).map((x) => x.id);
   }

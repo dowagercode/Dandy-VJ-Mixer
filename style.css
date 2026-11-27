@@ -214,12 +214,19 @@ body.mode-arrange #arrange { max-height: none; border-left: 1px solid var(--hair
   display: flex;
   align-items: center;
   justify-content: center;
-  background: #000;
+  background: #0c0b10; /* around the picture when its format leaves room (format.js) */
 }
+#stage:fullscreen { background: #000; }
 body.mode-stage #stage { flex: 1; min-height: 220px; aspect-ratio: auto; }
 body.mode-arrange #stage { height: var(--stage-h, 38vh); aspect-ratio: auto; }
 #stage.over { box-shadow: 0 0 0 2px var(--accent2); }
-#out { max-width: 100%; max-height: 100%; aspect-ratio: 16 / 9; display: block; }
+/* format.js sizes the picture to fit the stage (letterboxed, never stretched). */
+#out { max-width: 100%; max-height: 100%; display: block; }
+.format { display: flex; flex-direction: column; gap: 6px; margin-bottom: var(--s2); }
+.fmtrow { display: flex; align-items: center; gap: var(--s2); flex-wrap: wrap; }
+.fmtlabel { min-width: 52px; color: var(--dim); }
+.fmtsize { margin: 0; }
+.fmtnote { margin: 0; min-height: 1em; }
 #drop {
   position: absolute;
   inset: auto 0 12px 0;

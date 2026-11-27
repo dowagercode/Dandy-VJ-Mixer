@@ -807,6 +807,86 @@ LAYER_CHECKS = [
      ["button", "Object 2 3D", True, True]),
 ]
 
+# The output format (format.js) and Fit arrangement to screen (scene.js), with red (o1) and blue (o2) on pads 1 and 2.
+FORMAT_HELPERS = """
+window.fmtSnap = () => JSON.stringify(Object.keys(MV.mixer.values).filter(k => /^(o1|o2|cam)\\./.test(k)).sort().map(k => [k, MV.mixer.values[k]]));
+window.fmtBox = (id) => { const c = MV.scene.corners(id); const r = document.getElementById('out').getBoundingClientRect(); if (!c) return null;
+  const xs = c.map(p => p[0]), ys = c.map(p => p[1]);
+  return { cx: (Math.min(...xs) + Math.max(...xs)) / 2 / r.width, cy: (Math.min(...ys) + Math.max(...ys)) / 2 / r.height, h: (Math.max(...ys) - Math.min(...ys)) / r.height }; };
+window.fmtR = (x) => Math.round(x * 1000) / 1000;
+window.fmtDims = (blob) => new Promise(r => { const v = document.createElement('video'); v.muted = true; let done = false;
+  const fin = (x) => { if (!done) { done = true; r(x); } };
+  v.onloadedmetadata = () => fin([v.videoWidth, v.videoHeight]); v.onerror = () => fin('could not read the video'); setTimeout(() => fin('timeout'), 8000);
+  v.src = URL.createObjectURL(blob); });
+"""
+FORMAT_CHECKS = [
+    ("output format: the Output card has the presets, the size menu and Fit", """(eval(%s), hideAll(), MV.mixer.select('mix'), MV.mixer.openCard('mix', 'output'),
+        [Array.from(document.querySelectorAll('.format .seg .btn')).map(b => b.textContent), Array.from(document.querySelectorAll('.format select option')).map(o => o.textContent),
+         !!document.getElementById('fitBtn'), MV.format.aspect, MV.format.res, document.getElementById('out').width, document.getElementById('out').height])""" % json.dumps(FORMAT_HELPERS),
+     [["16:9", "9:16", "1:1", "4:5", "4:3", "21:9"], ["720", "1080", "4K"], True, "16:9", 720, 1280, 720]),
+    ("  ...each preset sets the canvas (and the renderer) to its size, saved", FRAMES % """(() => { const c = document.getElementById('out'); const out = {};
+        for (const a of MV.format.ASPECTS) { document.querySelector('.format .seg .btn[data-aspect="' + a + '"]').click(); MV.mixer.tick();
+          out[a] = [c.width, c.height, MV.mixer.fx.width === c.width && MV.mixer.fx.height === c.height]; }
+        MV.format.set('9:16', 1080); out['9:16 1080'] = [c.width, c.height]; MV.format.set('16:9', 2160); MV.mixer.tick(); out['16:9 4K'] = [c.width, c.height];
+        MV.format.set('21:9', 2160); out['21:9 4K'] = [c.width, c.height]; out.saved = [MV.params.opt('out.aspect'), MV.params.opt('out.res')];
+        MV.format.set('16:9', 720); MV.mixer.tick(); return [out, MV.mixer.fx.error()]; })()""",
+     [{"16:9": [1280, 720, True], "9:16": [720, 1280, True], "1:1": [720, 720, True], "4:5": [720, 900, True], "4:3": [960, 720, True], "21:9": [1680, 720, True],
+       "9:16 1080": [1080, 1920], "16:9 4K": [3840, 2160], "21:9 4K": [3840, 1646], "saved": ["21:9", 2160]}, 0]),
+    ("  ...the stage shows the picture whole, in its own shape (9:16 pillarboxed)", FRAMES % """(() => { MV.format.set('9:16', 720); MV.mixer.tick(); const r = document.getElementById('out').getBoundingClientRect();
+        const s = document.getElementById('stage').getBoundingClientRect(); const res = [Math.abs(r.width / r.height - 9 / 16) < 0.01 || r.width / r.height, r.height <= s.height + 1, r.width < s.width,
+          Math.abs((r.left + r.right) / 2 - (s.left + s.right) / 2) < 2]; MV.format.set('16:9', 720); return res; })()""", [True, True, True, True]),
+    ("  ...changing the format changes no object or camera value", FRAMES % """(() => { MV.clips.show('o1'); MV.clips.show('o2'); MV.layers.set3d('o2', true);
+        MV.mixer.setValue('o1.x', 0.7); MV.mixer.setValue('o2.z', -3); MV.mixer.setValue('cam.yaw', 4); MV.mixer.tick(); const a = fmtSnap();
+        for (const f of ['9:16', '1:1', '4:5', '4:3', '21:9', '16:9']) { MV.format.set(f, 1080); MV.mixer.tick(); }
+        MV.format.set('16:9', 720); MV.mixer.tick(); const same = fmtSnap() === a; MV.clips.resetTransform('o1'); MV.clips.resetTransform('o2'); MV.params.reset('cam.yaw');
+        MV.layers.set3d('o2', false); return same; })()""", True),
+    ("  ...a centred object stays centred and keeps its height on the picture in every landscape format (2D, and 3D at z = -3)", FRAMES % """(() => { hideAll(); MV.clips.show('o1'); MV.mixer.tick();
+        const out = []; for (const d3 of [false, true]) { MV.layers.set3d('o1', d3); MV.mixer.setValue('o1.z', d3 ? -3 : 0);
+          for (const f of ['16:9', '4:3', '21:9', '1:1']) { MV.format.set(f, 720); MV.mixer.tick(); MV.mixer.tick(); const b = fmtBox('o1'); out.push([fmtR(b.cx), fmtR(b.cy), fmtR(b.h)]); } }
+        MV.format.set('16:9', 720); MV.layers.set3d('o1', false); MV.clips.resetTransform('o1'); MV.mixer.tick();
+        const h3 = 1 / (1 + 3 / MV.space.DIST);
+        return out.every((x, i) => x[0] === 0.5 && x[1] === 0.5 && Math.abs(x[2] - (i < 4 ? 1 : h3)) < 0.003) || out; })()""", True),
+    ("  ...in 9:16 the field of view goes to the width: the default layer spans the width, 9/16 of the height", FRAMES % """(() => { MV.format.set('9:16', 720); MV.mixer.tick(); MV.mixer.tick();
+        const b = fmtBox('o1'); const c = document.getElementById('out'); const r = [Math.abs(b.h - 9 / 16) < 0.002 || b.h, rgbAt(c.width / 2, c.height / 2), rgbAt(c.width / 2, 20)];
+        MV.format.set('16:9', 720); MV.mixer.tick(); return r; })()""", [True, [255, 0, 0], [0, 0, 0]]),
+    ("  ...picking still hits objects in 9:16 (a 2D layer and a 3D one), by click too", FRAMES % """(() => { MV.format.set('9:16', 720); MV.clips.show('o2'); MV.layers.set3d('o2', true);
+        MV.mixer.setValue('o1.x', 0.4); MV.mixer.setValue('o1.y', 1.2); MV.mixer.setValue('o1.scale', 0.25);
+        MV.mixer.setValue('o2.x', -0.5); MV.mixer.setValue('o2.y', -1.6); MV.mixer.setValue('o2.z', -2); MV.mixer.setValue('o2.scale', 0.3);
+        MV.mixer.tick(); MV.mixer.tick(); const r = document.getElementById('out').getBoundingClientRect();
+        const at = (id) => { const p = MV.scene.screenOf(id); return MV.scene.pick(((p.x - r.left) / r.width) * 2 - 1, 1 - ((p.y - r.top) / r.height) * 2); };
+        const res = [at('o1'), at('o2'), MV.scene.pick(0.95, 0)];
+        const p = MV.scene.screenOf('o2'); sev('pointerdown', p.x, p.y); sev('pointerup', p.x, p.y); res.push(MV.clips.selectedObject); return res; })()""",
+     ["o1", "o2", None, "o2"]),
+    ("Fit arrangement to screen: an object off the picture comes back into it, filling it but for the margin", FRAMES % """(() => { MV.format.set('16:9', 720); hideAll();
+        MV.clips.resetTransform('o1'); MV.clips.resetTransform('o2'); MV.layers.set3d('o2', false); MV.clips.show('o1'); MV.mixer.setValue('o1.x', 9); MV.mixer.tick(); MV.mixer.tick();
+        const b0 = MV.scene.bounds(); P_fire('out.fit'); MV.mixer.tick(); const b = MV.scene.bounds().map(fmtR);
+        return [b0[0] > 1, b, MV.mixer.values['o1.x'].toFixed(3), MV.mixer.values['o1.scale'].toFixed(3), /Fitted 1 object/.test(document.querySelector('.fmtnote').textContent)]; })()""",
+     [True, [-0.95, 0.95, -0.95, 0.95], "0.000", "0.950", True]),
+    ("  ...several, 2D and 3D, all fit; the camera does not move; Undo fit puts them back", FRAMES % """(() => { MV.clips.show('o2'); MV.layers.set3d('o2', true);
+        MV.mixer.setValue('o1.x', -6); MV.mixer.setValue('o1.y', 3); MV.mixer.setValue('o1.scale', 0.6);
+        MV.mixer.setValue('o2.x', 7); MV.mixer.setValue('o2.y', -2); MV.mixer.setValue('o2.z', -8); MV.mixer.setValue('o2.ry', 25); MV.mixer.tick(); MV.mixer.tick();
+        const before = fmtSnap(); const cam = JSON.stringify(MV.scene.camera()); MV.format.fit(); MV.mixer.tick(); MV.mixer.tick(); const b = MV.scene.bounds();
+        const inside = b.every(x => Math.abs(x) <= 0.951); const full = Math.max(b[1] - b[0], b[3] - b[2]) >= 1.89;
+        const shown = ['o1', 'o2'].map(id => !!fmtBox(id)); const camSame = JSON.stringify(MV.scene.camera()) === cam;
+        Array.from(document.querySelectorAll('.format button')).find(x => x.textContent === 'Undo fit').click(); return [inside || b, full || b, shown, camSame, fmtSnap() === before]; })()""",
+     [True, True, [True, True], True, True]),
+    ("  ...in 9:16 too; a 3D layer behind the camera is brought in front of it first", FRAMES % """(() => { MV.format.set('9:16', 720); MV.mixer.setValue('o2.z', 9); MV.mixer.tick();
+        MV.format.fit(); MV.mixer.tick(); MV.mixer.tick(); const b = MV.scene.bounds(); const r = [b.every(x => Math.abs(x) <= 0.951) || b, MV.mixer.values['o2.z'] < MV.mixer.values['cam.z'] - 0.5, !!fmtBox('o2')];
+        MV.format.set('16:9', 720); return r; })()""", [True, True, True]),
+    ("translation limits: X and Y -16..16, Z -32..16, the default at the middle of the slider, travel near 0 as fine as the old -8..8 (0.032 of the slider for 0.1)", """[['x', 'y', 'z'].map(k => [MV.params.specs['o1.' + k].min, MV.params.specs['o1.' + k].max]),
+        (MV.mixer.setValue('o1.x', 30), MV.mixer.values['o1.x']), (MV.mixer.setValue('o1.z', -50), MV.mixer.values['o1.z']), (MV.mixer.setValue('o1.z', 12), MV.mixer.values['o1.z']),
+        fmtR(MV.params.norm('o1.x', 0)), fmtR(MV.params.norm('o1.z', 0)), MV.params.norm('o1.x', 0.1) - 0.5 > 0.032]""",
+     [[[-16, 16], [-16, 16], [-32, 16]], 16, -32, 12, 0.5, 0.5, True]),
+    ("a 3D layer behind the camera draws nothing and cannot be picked; one through the near plane draws without errors", FRAMES % """(() => { hideAll(); MV.clips.resetTransform('o1'); MV.clips.resetTransform('o2');
+        MV.clips.show('o1'); MV.layers.set3d('o1', true); MV.mixer.setValue('o1.z', 10); MV.mixer.tick(); MV.mixer.tick();
+        const behind = [rgb(), MV.scene.pick(0, 0), MV.scene.corners('o1'), MV.mixer.fx.error()];
+        MV.mixer.setValue('o1.z', 2.2); MV.mixer.setValue('o1.ry', 70); MV.mixer.tick(); MV.mixer.tick(); const through = [MV.mixer.fx.error(), MV.mixer.fx.probe() >= 0];
+        MV.mixer.setValue('o1.z', 15); MV.mixer.setValue('o1.ry', 0); MV.mixer.setValue('o1.scale', 8); MV.mixer.tick(); const big = MV.mixer.fx.error();
+        MV.clips.resetTransform('o1'); MV.layers.set3d('o1', false); MV.layers.set3d('o2', false); hideAll(); MV.clips.launchScene(0); MV.mixer.tick();
+        return [behind, through, big]; })()""", [[[0, 0, 0], None, None, 0], [0, True], 0]),
+]
+
+
 # Clip checks: two 2-second test videos (one red, one blue) loaded as if dropped on the page:
 # pads 1 and 2, objects o1 and o2 in the 3D scene.
 CLIP_CHECKS = [
@@ -1191,7 +1271,7 @@ CLIP_CHECKS = [
     ("  ...the map shows 3D layers only, 2D ones listed as flat", FRAMES % """(() => { MV.layers.set3d('o1', false); MV.mixer.tick(); MV.mixer.tick();
         const t = document.querySelector('[data-target=o2] .mapflat').textContent; MV.layers.set3d('o2', false); MV.mixer.tick(); MV.mixer.tick();
         return [t, document.querySelector('[data-target=o2] .mapflat').textContent]; })()""", ["Flat (2D, not on the map): 1", "Flat (2D, not on the map): 1, this one"]),
-] + LAYER_CHECKS + [
+] + LAYER_CHECKS + FORMAT_CHECKS + [
     ("every move is a slider: mappable, automatable, named", "[MV.params.target('o2.x').type, MV.arr.label('o2.ry'), MV.arr.label('o2.frame.width'), MV.arr.label('cam.fov'), !!document.querySelector('[data-learn=\"o2.z\"]')]",
      ["slider", "Object 2 Rotate Y", "Object 2 Frame Width", "Camera Field of view", True]),
     ("at most twelve objects show at once: the one shown longest ago hides, with a note", FRAMES % """(() => { const before = JSON.parse(JSON.stringify(MV.clips.pads.slice(0, 2)));
@@ -1391,6 +1471,11 @@ ARR_CHECKS = [
     ("Record output with the song's sound", WAIT % "(window._r2 || (window._r2 = (MV.recorder.last = null, MV.params.setOpt('rec.audio', 'song'), MV.recorder.start(), 1)), MV.recorder.active && performance.now() - 0 > 0 && (window._r3 || (window._r3 = performance.now())) && performance.now() - _r3 > 1500)", True),
     ("  ...stops by button and has sound and picture", WAIT % "(window._r4 || (window._r4 = (document.getElementById('recOut').click(), 1)), !MV.recorder.active && !!MV.recorder.last)", True),
     ("  ...file", "[MV.recorder.last.size > 0, /^video\\/(mp4|webm)$/.test(MV.recorder.last.type), MV.params.opt('rec.audio')]", [True, True, "song"]),
+    ("Record output in 9:16 makes a 720 × 1280 video", WAIT % "(window._f1 || (window._f1 = (MV.format.set('9:16', 720), MV.recorder.last = null, MV.params.setOpt('rec.audio', 'song'), MV.audio.seek(0), MV.recorder.start(), performance.now())), performance.now() - _f1 > 1500)", True),
+    ("  ...its file", WAIT % "(window._f2 || (window._f2 = (MV.recorder.stop(), 1)), !MV.recorder.active && !!MV.recorder.last)", True),
+    ("  ...measured from the file", "fmtDims(MV.recorder.last.blob)", [720, 1280]),
+    ("Export in 1:1 at 1080 makes a 1080 × 1080 video", WAIT.replace("8000", "30000") % "(window._f3 || (window._f3 = (MV.format.set('1:1', 1080), MV.exporter.last = null, MV.exporter.start(0, 1, 'square', false), 1)), !MV.exporter.active && !!MV.exporter.last)", True),
+    ("  ...measured from the file, then back to 16:9", "fmtDims(MV.exporter.last.blob).then(d => (MV.format.set('16:9', 720), MV.mixer.tick(), [d, document.getElementById('out').width]))", [[1080, 1080], 1280]),
     ("saved under the song's name", WAIT % "!!localStorage.getItem('mv.arr.song.wav')", True),
     # editing
     ("thinning keeps the shape", """(MV.arr.load({blocks: [], lanes: {zoom: Array.from({length: 101}, (_, i) => [i / 10, 0.9 + i * 0.002])}}),
