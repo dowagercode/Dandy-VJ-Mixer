@@ -658,6 +658,13 @@ body.mapping::after {
 .linkstatus { font-size: var(--fs-s); color: var(--dim); margin-bottom: var(--s2); }
 .linkstatus.on { color: var(--accent2); }
 #linkSetup .actions { margin-bottom: var(--s2); }
+#linkSetup .linkhost { width: 150px; }
+#linkSetup .linkcode { width: 64px; letter-spacing: .08em; }
+.linkstatus.bad { color: var(--accent); }
+.linkfind { margin-bottom: var(--s2); }
+.linkfind .hint { margin: 0 0 var(--s1); }
+.linkfoundlist { display: flex; flex-wrap: wrap; gap: var(--s1); }
+.linkfoundlist:empty { display: none; }
 .tlabel.follow { color: var(--accent2); }
 .bpm:disabled { opacity: .35; cursor: default; }
 #pushScreen.busy { border-color: var(--accent); color: var(--accent); }

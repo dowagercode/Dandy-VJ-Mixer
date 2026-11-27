@@ -18,7 +18,12 @@ What the patch does:
     metro 100 -> 'get tempo', 'get is_playing', 'get signature_numerator/denominator'
     live.object answers ('tempo 120.') -> 'lom tempo 120.' -> node
     node 'lom call start_playing' etc. -> live.object (the same one, so play, stop and tempo work)
-    node 'status …' -> the status line; node 'ready' -> port and switch sent again
+    node 'status …' -> the status line; node 'info …' -> the address line (where other
+                       computers connect, and the pairing code)
+    node 'ready' -> the code, levels, network and port sent again (right to left)
+    Network switch -> 'network 0/1' -> node;  New code button -> 'newcode' -> node
+    the pairing code lives in a hidden live.numbox (saved with the Live set): the patch
+    sends it as 'code <n>'; node sends 'code <n>' back when it makes a new one
 """
 import json, os, struct
 
@@ -85,49 +90,101 @@ for k, (name, src, so) in enumerate(bands):
 obj("node", "node.script video-mixer-link.js @autostart 1", [120, 300, 250, 20], 1, 2)
 for name, *_ in bands:
     wire("pl_" + name, 0, "node", 0)
-obj("route", "route lom status ready", [120, 330, 130, 20], 1, 4)
+obj("route", "route lom status ready info code", [120, 330, 170, 20], 1, 6)
 wire("node", 0, "route", 0)
 obj("setst", "prepend set", [240, 360, 70, 20], 1, 1)
 wire("route", 1, "setst", 0)
-comment("status", "starting…", [240, 390, 190, 31], [8, 24, 196, 31], presentation_linecount=2, linecount=2)
+comment("status", "starting…", [240, 390, 190, 31], [8, 22, 196, 31], presentation_linecount=2, linecount=2)
 wire("setst", 0, "status", 0)
 
 # The port number box and the levels switch. Each goes through an [i], which
 # keeps its value, so 'ready' from the script can have it sent again (Max drops
 # messages that reach node.script before the script runs).
-box("port", "live.numbox", [520, 330, 56, 15], None, 1, 2, ["", "float"], [36, 66, 52, 15],
+box("port", "live.numbox", [520, 330, 56, 15], None, 1, 2, ["", "float"], [36, 58, 52, 15],
     parameter_enable=1, varname="Port",
     saved_attribute_attributes={"valueof": {
         # Float: Live's Int type only goes to 255. Shown as a whole number.
         "parameter_type": 0, "parameter_unitstyle": 0, "parameter_mmin": 1024.0, "parameter_mmax": 65535.0,
         "parameter_initial_enable": 1, "parameter_initial": [float(PORT)],
         "parameter_longname": "Port", "parameter_shortname": "Port", "parameter_invisible": 1,
-        "parameter_info": "The port the mixer page connects to (ws://127.0.0.1:port). Set the same port in the mixer's Setup."}})
-comment("portl", "Port", [490, 330, 30, 18], [6, 64, 30, 18])
+        "parameter_info": "The port the mixer page connects to. Set the same port in the mixer's Setup."}})
+comment("portl", "Port", [490, 330, 30, 18], [6, 56, 30, 18])
 obj("iport", "i %d" % PORT, [520, 360, 50, 20], 2, 1, ["int"])
 obj("pport", "prepend port", [520, 390, 76, 20], 1, 1)
 wire("port", 0, "iport", 0)
 wire("iport", 0, "pport", 0)
 wire("pport", 0, "node", 0)
 
-box("lev", "live.toggle", [620, 330, 15, 15], None, 1, 1, [""], [8, 90, 15, 15],
+box("lev", "live.toggle", [620, 330, 15, 15], None, 1, 1, [""], [100, 58, 15, 15],
     parameter_enable=1, varname="Send Levels",
     saved_attribute_attributes={"valueof": {
         "parameter_type": 2, "parameter_enum": ["off", "on"], "parameter_mmax": 1.0,
         "parameter_initial_enable": 1, "parameter_initial": [1.0],
         "parameter_longname": "Send Levels", "parameter_shortname": "Levels", "parameter_invisible": 1,
         "parameter_info": "Send the bass, mid and high levels of this track to the mixer."}})
-comment("levl", "Send levels", [640, 328, 70, 18], [26, 88, 80, 18])
+comment("levl", "Send levels", [640, 328, 70, 18], [118, 56, 80, 18])
 obj("ilev", "i 1", [620, 360, 30, 20], 2, 1, ["int"])
 obj("plev", "prepend levels", [620, 390, 86, 20], 1, 1)
 wire("lev", 0, "ilev", 0)
 wire("ilev", 0, "plev", 0)
 wire("plev", 0, "node", 0)
 
-obj("tready", "t b b", [120, 360, 34, 20], 1, 2, ["bang", "bang"])
+# The Network switch: off, the server listens on 127.0.0.1 only; on, on every
+# network interface, and pages from other computers need the pairing code.
+box("net", "live.toggle", [720, 330, 15, 15], None, 1, 1, [""], [8, 78, 15, 15],
+    parameter_enable=1, varname="Network",
+    saved_attribute_attributes={"valueof": {
+        "parameter_type": 2, "parameter_enum": ["off", "on"], "parameter_mmax": 1.0,
+        "parameter_initial_enable": 1, "parameter_initial": [0.0],
+        "parameter_longname": "Network", "parameter_shortname": "Network", "parameter_invisible": 1,
+        "parameter_info": "Let mixer pages on other computers of this network connect, with the pairing code shown."}})
+comment("netl", "Network", [740, 328, 60, 18], [26, 76, 60, 18])
+obj("inet", "i 0", [720, 360, 30, 20], 2, 1, ["int"])
+obj("pnet", "prepend network", [720, 390, 92, 20], 1, 1)
+wire("net", 0, "inet", 0)
+wire("inet", 0, "pnet", 0)
+wire("pnet", 0, "node", 0)
+
+# The pairing code: kept in a hidden number box so it is saved with the Live set.
+# The script sends 'code <n>' when it makes one; the box keeps it and sends it back.
+box("code", "live.numbox", [520, 440, 60, 15], None, 1, 2, ["", "float"], None,
+    parameter_enable=1, varname="Pairing Code",
+    saved_attribute_attributes={"valueof": {
+        "parameter_type": 0, "parameter_unitstyle": 0, "parameter_mmin": 0.0, "parameter_mmax": 999999.0,
+        "parameter_initial_enable": 1, "parameter_initial": [0.0],
+        "parameter_longname": "Pairing Code", "parameter_shortname": "Code", "parameter_invisible": 1,
+        "parameter_info": "The code a mixer on another computer must send (0: none made yet)."}})
+obj("icode", "i 0", [520, 470, 50, 20], 2, 1, ["int"])
+obj("pcode", "prepend code", [520, 500, 76, 20], 1, 1)
+wire("route", 4, "code", 0)
+wire("code", 0, "icode", 0)
+wire("icode", 0, "pcode", 0)
+wire("pcode", 0, "node", 0)
+
+# New code: a plain button (not a Live parameter, so it sends nothing as the set loads).
+box("renew", "live.text", [620, 440, 64, 16], "New code", 1, 2, ["", ""], [100, 77, 64, 16],
+    texton="New code", mode=0, parameter_enable=0)
+obj("trenew", "t b", [620, 470, 24, 20], 1, 1, ["bang"])
+msg("mrenew", "newcode", [620, 500, 54, 20])
+wire("renew", 0, "trenew", 0)
+wire("trenew", 0, "mrenew", 0)
+wire("mrenew", 0, "node", 0)
+
+# Where other computers connect: the addresses, the name, the port and the code.
+obj("setinfo", "prepend set", [340, 360, 70, 20], 1, 1)
+wire("route", 3, "setinfo", 0)
+comment("info", "Network off: pages on this computer only.", [340, 390, 200, 56], [8, 96, 200, 56],
+        presentation_linecount=4, linecount=4)
+wire("setinfo", 0, "info", 0)
+
+# 'ready': trigger sends right to left, so the code and the switches come before
+# the port (which starts the server on it).
+obj("tready", "t b b b b", [120, 360, 60, 20], 1, 4, ["bang"] * 4)
 wire("route", 2, "tready", 0)
 wire("tready", 0, "iport", 0)
-wire("tready", 1, "ilev", 0)
+wire("tready", 1, "inet", 0)
+wire("tready", 2, "ilev", 0)
+wire("tready", 3, "icode", 0)
 
 # ---- Live's transport through the Live API ----------------------------------
 # live.object answers 'get tempo' with 'tempo 120.': the name comes with the value,
@@ -161,15 +218,13 @@ wire("lobj", 0, "plom", 0)
 wire("plom", 0, "node", 0)
 
 # ---- the face of the device --------------------------------------------------
-comment("title", "Video mixer link", [20, 460, 120, 20], [6, 4, 160, 20], fontsize=12.0)
-comment("hint", "Open the mixer page: it connects by itself.", [20, 490, 200, 31], [6, 112, 200, 31],
-        presentation_linecount=2, linecount=2, textcolor=[0.6, 0.6, 0.6, 1.0])
+comment("title", "Video mixer link", [20, 460, 120, 20], [6, 2, 160, 20], fontsize=12.0)
 
 patcher = {
     "fileversion": 1,
     "appversion": {"major": 8, "minor": 6, "revision": 0, "architecture": "x64", "modernui": 1},
     "classnamespace": "box",
-    "rect": [100.0, 100.0, 1100.0, 560.0],
+    "rect": [100.0, 100.0, 1100.0, 600.0],
     "openrect": [0.0, 0.0, 0.0, 169.0],
     "bglocked": 0,
     "openinpresentation": 1,
@@ -186,7 +241,7 @@ patcher = {
     "enablehscroll": 1,
     "enablevscroll": 1,
     "devicewidth": 290.0,
-    "description": "Links Live's tempo, beat and levels to the browser video mixer over a WebSocket on 127.0.0.1.",
+    "description": "Links Live's tempo, beat and levels to the browser video mixer over a WebSocket: on this computer, or with Network on and a pairing code, from another computer of the local network.",
     "digest": "",
     "tags": "",
     "style": "",
