@@ -1806,6 +1806,8 @@
     { label: 'Next scene', id: 'scene.next' },
     { label: 'Stop all', id: 'clips.stop' },
     { label: 'Sort pads by name', id: 'clips.sort' },
+    { label: 'Pads: page up', id: 'clips.pageUp', keys: 'PgUp' },
+    { label: 'Pads: page down', id: 'clips.pageDown', keys: 'PgDn' },
     { label: 'Clear feedback', id: 'clear', keys: 'C' },
     { label: 'Tap tempo', id: 'tempo.tap', keys: 'T' },
     { label: 'Set beat 1', id: 'tempo.one' },
@@ -2174,6 +2176,10 @@
       const tag = e.target.tagName;
       if (e.code === 'Space') { e.preventDefault(); togglePlay(); }
       else if (e.key === 'Enter') { if (tag !== 'BUTTON') { e.preventDefault(); P.target('scene.go').fire(); } }
+      // PageUp / PageDown turn the pad page, but not on a focused slider (its own step).
+      else if (e.key === 'PageUp' || e.key === 'PageDown') {
+        if (e.target.type !== 'range') { e.preventDefault(); P.target(e.key === 'PageUp' ? 'clips.pageUp' : 'clips.pageDown').fire(); }
+      }
       else if (e.key === '/') { e.preventDefault(); MV.palette.open(); }
       else if (e.key === 'o' || e.key === 'O') MV.output.toggle();
       else if (e.key === 'f' || e.key === 'F') fullscreen();

@@ -180,6 +180,9 @@
     102: 'scene.go', 103: 'scene.next',
     106: 'push.fxPrev', 107: 'push.fxNext', 108: 'push.pagePrev', 109: 'push.pageNext',
     20: 'push.tab.obj', 21: 'push.tab.cam', 22: 'push.macros', 24: 'push.tab.mix',
+    // The Up and Down arrows turn the pad page (clips.js). CC 46 / 47 per the Push 2
+    // MIDI spec; not yet checked on hardware.
+    46: 'clips.pageUp', 47: 'clips.pageDown',
   };
   for (let k = 1; k <= 8; k++) CCS[70 + k] = 'push.enc.' + k;
 

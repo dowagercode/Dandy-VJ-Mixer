@@ -1209,6 +1209,47 @@ CLIP_CHECKS = [
           MV.midi.describe('pad.3'), MV.midi.describe('pad.7')];
         MV.midi.toggleLearn('pad.3'); hideAll(); MV.clips.restorePads(_keep); return r; })()""",
      [["red.mp4", "blue.mp4", "k1.mp4", "k2.mp4", "k10.mp4", None, None], ["gate", "next", 3, "o22"], [0.5, 1.5, "oneshot", "o20"], "o21", "Test Keys: note 60 (ch 1)", ""]),
+    # pages: 32 pads (Push's eight rows) at a time; drops land from the top-most free pad and are scrolled to
+    ("a batch with one file far down the grid lands from the first empty pad, that file's pad keeping its object", """(() => {
+        const f = (n) => new File([vid('red')], n, {type: 'video/mp4'}); const none = Array(10).fill(null);
+        MV.clips.restorePads(_keep.concat(none, [{clip: 'z3.mp4', in: 0.5, out: null, mode: 'oneshot', after: 'none', loops: 1, obj: 'o40'}]));
+        MV.mixer.takeFiles(['z3.mp4', 'z1.mp4', 'z2.mp4'].map(f)); const P = MV.clips.pads;
+        return [P.slice(0, 6).map(p => p && p.clip), [P[4].obj, P[4].in, P[4].mode], P[12], document.getElementById('clipsNote').textContent]; })()""",
+     [["red.mp4", "blue.mp4", "z1.mp4", "z2.mp4", "z3.mp4", None], ["o40", 0.5, "oneshot"], None, "3 clips on pads 3–5"]),
+    ("  ...a batch landing past the first page turns to its page and scrolls the session to it", """(() => {
+        const f = (n) => new File([vid('red')], n, {type: 'video/mp4'});
+        window._fill = _keep.concat(Array.from({length: 40}, (_, i) => ({clip: 'f' + i + '.mp4', in: 0, out: null, mode: 'loop', obj: 'o' + (50 + i)})));
+        MV.clips.restorePads(_fill); MV.mixer.setMode('perform'); document.getElementById('session').scrollTop = 0;
+        MV.mixer.takeFiles(['y1.mp4', 'y2.mp4'].map(f));
+        window._inView = (i) => { const a = pad(i).getBoundingClientRect(), b = document.getElementById('session').getBoundingClientRect();
+          return a.height > 0 && a.top >= b.top - 1 && a.bottom <= b.bottom + 1 && a.top >= -1 && a.bottom <= innerHeight + 1; };
+        return [MV.clips.pads[42].clip, MV.clips.pads[43].clip, MV.clips.page, document.getElementById('padPage').textContent, _inView(42), _inView(0),
+          document.getElementById('clipsNote').textContent]; })()""",
+     ["y1.mp4", "y2.mp4", 1, "Pads 33–64", True, False, "2 clips on pads 43–44"]),
+    ("  ...▲ / ▼ and PageUp / PageDown turn the page, at most one empty page past the last clip; the page shown keeps its rows", """(() => {
+        window.key = window.key || ((k, o) => window.dispatchEvent(new KeyboardEvent('keydown', Object.assign({key: k, bubbles: true}, o))));
+        const s = document.getElementById('session'); const top = (i) => Math.round(pad(i).getBoundingClientRect().top - s.getBoundingClientRect().top);
+        document.getElementById('padPageUp').click(); const a = [MV.clips.page, document.getElementById('padPage').textContent, s.scrollTop, _inView(0)];
+        key('PageDown'); const b = [MV.clips.page, top(32), _inView(32)];
+        key('PageDown'); const c = [MV.clips.page, MV.clips.pads.length >= 80, _inView(64), MV.params.opt('ui.padPage')];
+        document.getElementById('padPageDown').click(); key('PageDown'); const d = MV.clips.page;
+        MV.clips.clearPad(43); const e = [MV.clips.pads.length >= 80, MV.clips.page];
+        const r = document.querySelector('input[type=range]'); r.dispatchEvent(new KeyboardEvent('keydown', {key: 'PageUp', bubbles: true})); const g = MV.clips.page;
+        key('PageUp'); return [a, b, c, d, e, g, MV.clips.page, document.getElementById('padPage').textContent, !!MV.params.target('clips.pageUp'), !!MV.params.target('clips.pageDown'),
+          !!document.querySelector('#clips .learn[data-learn="clips.pageUp"]'), !!document.querySelector('#clips .learn[data-learn="clips.pageDown"]')]; })()""",
+     [[0, "Pads 1–32", 0, True], [1, 0, True], [2, True, True, 2], 2, [True, 2], 2, 1, "Pads 33–64", True, True, True, True]),
+    ("  ...Push plays the page shown (pads, scene buttons, the card's note, lights); other controllers keep notes 36 up", """(() => {
+        const U = 'Ableton Push 2 User Port'; MV.clips.addFiles([new File([vid('red')], 'x33.mp4', {type: 'video/mp4'})], {pad: 32}); hideAll();
+        const notes = [92, 85, 68, 40].map(n => MV.clips.note(n, U)).concat(MV.clips.note(40, 'Test Keys'), MV.clips.cc(43, U), MV.clips.cc(41, U));
+        MV.midi.inject(U, [0x90, 92, 100]); MV.midi.inject(U, [0x80, 92, 0]); MV.mixer.tick(); const shown = [shownNow(32), shownNow(0)]; hideAll();
+        MV.clips.selectPad(32, true); const t = document.querySelector('.padcard .pnote').title;
+        const lo = MV.midi.fakeOutput(U); const at92 = () => { lo.sent.length = 0; MV.midi.tick(); const m = lo.sent.filter(x => (x[0] & 0xf0) === 0x90 && x[1] === 92); return m.length ? m[m.length - 1][2] : 'unsent'; };
+        at92(); MV.clips.setPage(0); const l0 = at92(); MV.clips.setPage(2); const l2 = at92(); MV.clips.setPage(0); MV.midi.fakeOutput(U, false);
+        const back = [MV.clips.note(92, U), MV.clips.cc(43, U)]; MV.clips.selectPad(32, true);
+        return [notes, shown, /note 92 \\(row 1 from the top/.test(t), l0 > 0, l2, back, /Not on Push/.test(document.querySelector('.padcard .pnote').title),
+          MV.push2.cc(46, U), MV.push2.cc(47, U)]; })()""",
+     [["pad.33", "pad.38", "pad.45", None, "pad.5", "scene.9", "scene.11"], [True, False], True, True, 0, ["pad.1", "scene.1"], True, "clips.pageUp", "clips.pageDown"]),
+    ("  ...tidy: page 1, sixteen pads", "(hideAll(), MV.clips.setPage(0), MV.clips.restorePads(_keep), MV.clips.selectPad(0, true), [MV.clips.page, MV.clips.pads.length, MV.params.opt('ui.padPage')])", [0, 16, 0]),
     ("a video dropped on a pad replaces its clip and keeps its object", """(() => { MV.mixer.takeFiles([new File([vid('blue')], 'col.mp4', {type: 'video/mp4'})], {pad: 1});
         const r = [MV.clips.pads[1].clip, MV.clips.pads[1].obj, obj(1).name || 'hidden'];
         hideAll(); MV.clips.restorePads(_keep); return r; })()""", ["col.mp4", "o2", "col.mp4"]),

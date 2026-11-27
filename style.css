@@ -468,6 +468,8 @@ body.mapping::after {
 }
 #clips > .panehead { flex: none; }
 #clips > .panehead .hint { flex: 1; font-size: var(--fs-s); color: var(--accent2); }
+#clips > .panehead .pagebtn { padding: 0 5px; line-height: 1.4; }
+#clips > .panehead .pageread { font-size: var(--fs-s); color: var(--dim); white-space: nowrap; font-variant-numeric: tabular-nums; }
 #session { flex: 0 1 auto; min-height: min(240px, 50vh); overflow-y: auto; display: flex; flex-direction: column; gap: var(--s1); }
 .cols { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)) var(--scene-w); gap: var(--s1); }
 

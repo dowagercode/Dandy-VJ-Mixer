@@ -62,6 +62,11 @@
     <div class="panehead">
       <h2 title="Like Live's Session view: each pad is a slot holding one object of the scene. Press a pad to show its object, again to hide it; Shift-press starts it over. Click a pad's number to select it without showing or hiding. ▶ launches a row as a scene; its number cues it. MIDI notes 36 up (Push: Session layout), or learn one in the pad's card.">Clips</h2>
       <span class="hint" id="clipsNote" aria-live="polite"></span>
+      <button id="padPageUp" class="btn sm pagebtn" title="Page up: the 32 pads above (PageUp). Push plays the page shown." aria-label="Pad page up">▲</button>
+      <button class="learn" data-learn="clips.pageUp" aria-label="MIDI learn: pad page up"></button>
+      <span id="padPage" class="pageread">Pads 1–32</span>
+      <button id="padPageDown" class="btn sm pagebtn" title="Page down: the next 32 pads, up to one empty page past the last clip (PageDown). Push plays the page shown." aria-label="Pad page down">▼</button>
+      <button class="learn" data-learn="clips.pageDown" aria-label="MIDI learn: pad page down"></button>
       <button id="sortPads" class="btn sm" title="Sort every pad by file name (numbers as numbers: clip 2 before clip 10), packed from pad 1 row by row. Each pad keeps its settings and its object.">Sort A–Z</button>
       <button id="stopAll" class="btn sm" title="Hide every object">Stop all</button>
       <button class="learn" data-learn="clips.stop" aria-label="MIDI learn: stop all"></button>

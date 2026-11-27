@@ -57,10 +57,14 @@
   const CAP = 12;
   const BASE_NOTE = 36; // pad 1's note on most pad controllers (the MPC, a keyboard's C1)
   // Push in User mode sends notes 36 to 99 from its bottom-left pad, left to right,
-  // then up a row. The grid sits on Push as it would in Live's Session view: grid
-  // row 0 on Push's top row, the four columns on its left four pads (the right four
-  // are free for now). The scene buttons right of the pads send CC 43 (top) down to
-  // CC 36. Per the Push 2 MIDI spec; not yet checked on hardware.
+  // then up a row. The grid sits on Push as it would in Live's Session view: the
+  // first row of the page shown on Push's top row, the four columns on its left
+  // four pads (the right four are free for now). The scene buttons right of the
+  // pads send CC 43 (top) down to CC 36. Per the Push 2 MIDI spec; not yet checked
+  // on hardware.
+  // A page is PUSH_ROWS rows (32 pads), Push's height. ▲ / ▼ in the pane head
+  // (clips.pageUp / clips.pageDown, PageUp / PageDown) turn it: the session
+  // scrolls to the page's first row and Push plays that page. Saved as 'ui.padPage'.
   const PUSH_NOTE = 36;
   const PUSH_SCENE_CC = 43;
   const PUSH_ROWS = 8;
@@ -179,6 +183,8 @@
   let running = () => true;
   let noteEl = null;
   let noteUntil = 0;
+  let page = 0;         // the page shown (rows page*PUSH_ROWS on), see PUSH_ROWS
+  let pageEl = null;    // the pane head's readout ("Pads 1–32")
   const card = {};
 
   function el(tag, cls, text) {
@@ -832,9 +838,11 @@
     if (MV.midi && MV.midi.refreshLights) MV.midi.refreshLights();
   }
 
-  // Empty rows past the first four go away again.
+  // Empty rows past the first four go away again, but never the rows of a page
+  // past the first while it is shown (so it stays there to look at and to fill).
   function shrink() {
-    while (pads.length > MIN_ROWS * COLS && pads.slice(-COLS).every((p) => !p) && selPad < pads.length - COLS) {
+    const keep = pageRows() * COLS;
+    while (pads.length > keep && pads.slice(-COLS).every((p) => !p) && selPad < pads.length - COLS) {
       pads.length -= COLS;
       for (const u of padUi.splice(-COLS)) u.root.remove();
       sceneUi.pop().root.remove();
@@ -909,7 +917,15 @@
     // pads no longer there go.
     const keep = new Set(pads.filter((p) => p && p.obj).map((p) => p.obj));
     for (const p of pads) if (p && !p.obj) p.obj = allocId();
-    growTo(pads.length);
+    // A layout with fewer rows can leave the page shown past its end: back to its last page.
+    const wasPage = page;
+    page = Math.min(page, maxPage());
+    if (page !== wasPage) {
+      P.setOpt('ui.padPage', page);
+      gridChanged();
+    }
+    growTo(Math.max(pads.length, pageRows() * COLS));
+    paintPage();
     for (const id of Array.from(objects.keys())) if (!keep.has(id)) forgetObject(id);
     pads.forEach((p, i) => { if (p) makeObject(p.obj, i); });
 
@@ -1690,10 +1706,11 @@
     return n <= 127 ? 'note ' + n + ' · ' + noteName(n) : 'no note';
   }
 
-  // The note a Push in User mode sends for pad i, or -1 if the pad is not on Push.
+  // The note a Push in User mode sends for pad i, or -1 if the pad is not on Push
+  // (only the page shown is).
   function pushNote(i) {
-    const r = Math.floor(i / COLS);
-    return r < PUSH_ROWS ? PUSH_NOTE + (PUSH_ROWS - 1 - r) * 8 + (i % COLS) : -1;
+    const r = Math.floor(i / COLS) - page * PUSH_ROWS;
+    return r >= 0 && r < PUSH_ROWS ? PUSH_NOTE + (PUSH_ROWS - 1 - r) * 8 + (i % COLS) : -1;
   }
 
   // Redraw the card for the selected pad.
@@ -1770,7 +1787,8 @@
     }
     card.note.textContent = noteText(i);
     const pn = pushNote(i);
-    card.note.title = pn < 0 ? 'Not on Push (only the top eight rows are)' : 'On Push in User mode: note ' + pn + ' (row ' + (Math.floor(i / COLS) + 1) + ' from the top, column ' + ((i % COLS) + 1) + ')';
+    card.note.title = pn < 0 ? 'Not on Push (only the page shown is: pads ' + (page * PUSH_ROWS * COLS + 1) + '–' + ((page + 1) * PUSH_ROWS * COLS) + ')'
+      : 'On Push in User mode: note ' + pn + ' (row ' + (Math.floor(i / COLS) - page * PUSH_ROWS + 1) + ' from the top, column ' + ((i % COLS) + 1) + ')';
   }
 
   // The pad card's Generator menu: one entry per generator plugin loaded.
@@ -2147,9 +2165,10 @@
   // Several files dropped on the page at once (not on a pad): the whole batch is
   // laid out in name order, so an old order remembered from an earlier drop cannot
   // come back. Files already on pads keep those pads' settings. The batch fills,
-  // in reading order, the empty pads and the batch's own pads from the first of
-  // the batch's pads (or the first empty pad, if none of them is on a pad yet);
-  // other pads stay where they are.
+  // in reading order, the empty pads and the batch's own pads from the first
+  // empty pad or the first of the batch's pads, whichever comes first (so one file
+  // of the batch left far down the grid does not pull the whole batch down there);
+  // other pads stay where they are. Returns the pads it landed on.
   function layOutBatch(files) {
     const byClip = new Map();
     for (const f of files) byClip.set(f.name, f); // the same name twice: the last one
@@ -2157,7 +2176,8 @@
     const entries = new Map(names.map((nm) => [nm, addToPool(byClip.get(nm))]));
     const had = new Map(); // name -> pad index it is on now
     pads.forEach((p, k) => { if (p && entries.has(p.clip) && !had.has(p.clip)) had.set(p.clip, k); });
-    const start = had.size ? Math.min(...had.values()) : Math.max(0, pads.indexOf(null));
+    const empty = pads.indexOf(null);
+    const start = Math.min(had.size ? Math.min(...had.values()) : Infinity, empty < 0 ? pads.length : empty);
     const sel = pads[selPad];
     // Free the batch's own pads, then take the first free places from start on.
     const held = new Map();
@@ -2183,7 +2203,75 @@
     if (sel && pads.indexOf(sel) >= 0) selPad = pads.indexOf(sel);
     shrink();
     if (moves.length && MV.clips.onObjects) MV.clips.onObjects({ moved: true });
-    return slots[slots.length - 1];
+    return slots;
+  }
+
+  // ---- pages ----------------------------------------------------------------
+
+  function pageCount() { return Math.max(1, Math.ceil(rows() / PUSH_ROWS)); }
+
+  // The rows the grid keeps for the page shown: the first page as ever (four rows
+  // to start), a later one all eight, so its first row can scroll to the top and
+  // every pad on Push is there.
+  function pageRows() { return page ? (page + 1) * PUSH_ROWS : MIN_ROWS; }
+
+  // The last page ▼ goes to: one empty page after the last row with anything on it.
+  function maxPage() {
+    let last = -1;
+    for (let r = rows() - 1; r >= 0 && last < 0; r--) if (rowHas(r)) last = r;
+    return last < 0 ? 0 : Math.floor(last / PUSH_ROWS) + 1;
+  }
+
+  // Show page n: the grid grows so the page has its rows (pageRows), the session
+  // scrolls to its first row, Push plays it, and its lights are sent again.
+  function setPage(n) {
+    n = Math.max(0, Math.min(Math.round(n) || 0, Math.max(maxPage(), page)));
+    const was = page;
+    page = n;
+    growTo(pageRows() * COLS);
+    if (n < was) shrink();
+    if (P.opt('ui.padPage', 0) !== n) P.setOpt('ui.padPage', n);
+    paintPage();
+    scrollToRow(n * PUSH_ROWS);
+    if (n !== was) {
+      gridChanged();
+      paintCard();
+    }
+  }
+
+  function paintPage() {
+    if (!pageEl) return;
+    const a = page * PUSH_ROWS * COLS + 1;
+    const text = 'Pads ' + a + '–' + (a + PUSH_ROWS * COLS - 1);
+    if (pageEl.textContent !== text) pageEl.textContent = text;
+    pageEl.title = 'Page ' + (page + 1) + ' of ' + Math.max(pageCount(), page + 1) + ': the pads on Push now. ▲ / ▼ (PageUp / PageDown) turn the page.';
+  }
+
+  // Scroll the session so row r is at the top (as far as it can go); with
+  // ifHidden, only if the row is not already in sight. Where the session does not
+  // scroll itself (the narrow layouts), the page scrolls instead.
+  function scrollToRow(r, ifHidden) {
+    const u = padUi[r * COLS];
+    const box = grid && grid.closest ? grid.closest('#session') : null;
+    if (!u || !box) return;
+    if (box.scrollHeight > box.clientHeight + 1) {
+      const a = u.root.getBoundingClientRect(), b = box.getBoundingClientRect();
+      if (ifHidden && a.top >= b.top && a.bottom <= b.bottom) return;
+      box.scrollTop = a.top - b.top + box.scrollTop;
+    } else if (u.root.scrollIntoView) {
+      u.root.scrollIntoView({ block: 'nearest' });
+    }
+  }
+
+  // Clips just landed on pads `list`: the page with the first one, scrolled to it,
+  // and a note saying where they went.
+  function showLanded(list) {
+    if (!list.length) return;
+    const lo = Math.min(...list), hi = Math.max(...list);
+    const pg = Math.floor(lo / COLS / PUSH_ROWS);
+    if (pg !== page) setPage(pg);
+    scrollToRow(Math.floor(lo / COLS), true);
+    say(list.length === 1 ? 'Clip on pad ' + (lo + 1) : list.length + ' clips on pads ' + (lo + 1) + '–' + (hi + 1));
   }
 
   MV.clips = {
@@ -2227,6 +2315,15 @@
       P.button('clips.sort', sortPads);
       const sort = document.getElementById('sortPads');
       if (sort) sort.addEventListener('click', () => P.target('clips.sort').fire());
+      P.button('clips.pageUp', () => setPage(page - 1));
+      P.button('clips.pageDown', () => setPage(page + 1));
+      for (const [bid, tid] of [['padPageUp', 'clips.pageUp'], ['padPageDown', 'clips.pageDown']]) {
+        const b = document.getElementById(bid);
+        if (b) b.addEventListener('click', () => P.target(tid).fire());
+      }
+      pageEl = document.getElementById('padPage');
+      const pg = P.opt('ui.padPage', 0);
+      page = Number.isInteger(pg) && pg > 0 ? pg : 0;
       P.button('scene.auto', () => {
         P.setOpt('scene.auto', !P.opt('scene.auto', false));
         autoState.due = null;
@@ -2254,6 +2351,8 @@
       selObj = pads[selPad] ? pads[selPad].obj : null;
       paintPads();
       paintCard();
+      paintPage();
+      if (page) requestAnimationFrame(() => scrollToRow(page * PUSH_ROWS));
     },
 
     // Is anything loaded on a pad.
@@ -2272,8 +2371,10 @@
       files = Array.from(files).sort((a, b) => byName(a.name, b.name));
       if (!files.length) return;
       let last = null;
+      let landed = [];
       if (!at && files.length > 1) {
-        last = layOutBatch(files);
+        landed = layOutBatch(files);
+        last = landed[landed.length - 1];
       } else {
         let first = true;
         let from = 0;
@@ -2286,12 +2387,14 @@
             if (i >= 0) {
               if (!anyShown()) showPad(i);
               last = i;
+              landed.push(i);
               continue;
             }
           }
           if (i < 0) i = nextEmpty(from);
           place(i, entry, null);
           last = i;
+          landed.push(i);
           from = i + 1;
         }
       }
@@ -2299,7 +2402,14 @@
       paintPads();
       if (last != null && (at || !padOf(selPad))) selectPad(last, !at);
       paintCard();
+      showLanded(landed);
+      paintPage();
     },
+
+    // The page of the grid shown (and on Push), from 0; setPage(n) turns to it.
+    get page() { return page; },
+    setPage,
+    maxPage,
 
     // Sort A–Z (the button in the pane head, the palette's "Sort pads by name").
     sortPads,
@@ -2418,8 +2528,9 @@
 
     // MIDI: 'pad.<n>' is pad n (from 1), 'scene.<n>' launches row n.
     // note(num, device) is the pad an unmapped note plays: on a Push, by its place
-    // in the Session-view layout; elsewhere pad k is note 36 + k.
-    // cc(num, device) is the scene an unmapped Push scene button launches.
+    // in the Session-view layout on the page shown; elsewhere pad k is note 36 + k.
+    // cc(num, device) is the scene an unmapped Push scene button launches (a row
+    // of the page shown).
     target(id) {
       let m = /^pad\.(\d+)$/.exec(id);
       if (m) {
@@ -2441,15 +2552,16 @@
         const k = num - PUSH_NOTE;
         const c = k & 7;
         if (k < 0 || k >= PUSH_ROWS * 8 || c >= COLS) return null; // Push's right four columns: free for later
-        i = (PUSH_ROWS - 1 - (k >> 3)) * COLS + c;
+        i = (page * PUSH_ROWS + PUSH_ROWS - 1 - (k >> 3)) * COLS + c;
       }
       if (i < 0 || i >= pads.length || MV.midi.describe('pad.' + (i + 1))) return null;
       return 'pad.' + (i + 1);
     },
     cc(num, device) {
       if (!isPush(device)) return null;
-      const r = PUSH_SCENE_CC - num;
-      if (r < 0 || r >= PUSH_ROWS || r >= rows() || MV.midi.describe('scene.' + (r + 1))) return null;
+      const k = PUSH_SCENE_CC - num;
+      const r = page * PUSH_ROWS + k;
+      if (k < 0 || k >= PUSH_ROWS || r >= rows() || MV.midi.describe('scene.' + (r + 1))) return null;
       return 'scene.' + (r + 1);
     },
 
