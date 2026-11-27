@@ -305,6 +305,8 @@
     now,
     beat,
     get bpm() { return bpm(); },
+    // Song time (s) of beat 1, for a beat grid on song time (the arrangement's snapping).
+    get one() { return songOne; },
     setBpm,
     tap,
     setOne,
