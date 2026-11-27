@@ -1,4 +1,4 @@
-// Video export: plays a stretch of the song and records the picture and the
+// Video export: plays a stretch of the song (or of the silent clock, with no song) and records the picture and the
 // sound into a video file as it goes. It runs in real time (a 3-minute song takes
 // 3 minutes) and records what the screen shows, so the tab has to stay in front.
 // A frame-exact offline render is a later step.
@@ -42,7 +42,7 @@
     // Record song time a..b. name: file name without extension.
     start(a, b, name, whole) {
       this.error = '';
-      if (job || !MV.audio.loaded || !(b > a)) return false;
+      if (job || !(b > a)) return false; // with no song file, on the silent clock with silence
       if (MV.recorder && MV.recorder.active) { this.error = 'Stop Record output first.'; return false; }
       const canvas = document.getElementById('out');
       const pick = pickType(canvas);
@@ -62,7 +62,7 @@
       MV.audio.pause();
       MV.audio.seek(a);
       MV.mixer.fx.clear();
-      job = { a, b, rec, file, running: false, began: performance.now() };
+      job = { a, b, rec, file, running: false, began: performance.now(), video: picture.getVideoTracks()[0] };
       return true;
     },
 
@@ -77,6 +77,8 @@
     // Once per display frame.
     tick() {
       if (!job) return;
+      // As in record.js: a still picture sends no frames by itself, so ask for one each frame.
+      if (job.running && job.video && job.video.requestFrame) job.video.requestFrame();
       if (!job.running) {
         if (performance.now() - job.began < PREROLL) return;
         job.rec.start(1000);

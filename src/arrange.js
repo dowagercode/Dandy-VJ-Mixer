@@ -33,7 +33,12 @@
   let openInput = null;
   let note = null;
   let range = null;      // selected stretch of song time [from, to], or null
-  let songKey = null;
+  // The arrangement is saved per song file name; with no song file under NO_SONG,
+  // on the silent clock (audio.js). Loading a song that has no arrangement of its
+  // own carries the one made without a song over to it (see setSong).
+  const NO_SONG = '(no song)';
+  let songKey = NO_SONG;
+  const songFile = () => (songKey === NO_SONG ? null : songKey); // the song file's name, or null
   let undo = [];
   let sel = null;       // selected block
   let view = { t0: 0, span: 60 };
@@ -365,7 +370,6 @@
   // selected and saved; Undo takes it back.
   function place(ch, t, d) {
     if (pass) return null;
-    if (!MV.audio.loaded) { say('Load a song first: the arrangement runs on song time.'); return null; }
     const r = regionOf(d);
     if (d && typeof d.obj === 'string' && MV.clips.object(d.obj)) ch = d.obj;
     if (!r || typeof ch !== 'string' || !MV.clips.object(ch)) return null;
@@ -663,9 +667,23 @@
     dirty = true;
     if (!songKey) return;
     clearTimeout(saveTimer);
-    saveTimer = setTimeout(() => {
-      try { localStorage.setItem(LS + songKey, JSON.stringify(arr)); } catch (e) { /* private window or full */ }
-    }, 300);
+    saveTimer = setTimeout(flushSave, 300);
+  }
+  function flushSave() {
+    if (!saveTimer) return;
+    clearTimeout(saveTimer);
+    saveTimer = 0;
+    try { localStorage.setItem(LS + songKey, JSON.stringify(arr)); } catch (e) { /* private window or full */ }
+  }
+  function isEmpty(a) {
+    return !a.blocks.length && !Object.values(a.lanes).some((l) => l && l.length);
+  }
+  // Where the arranged material ends: the last block's end or lane point.
+  function contentEnd() {
+    let end = 0;
+    for (const b of arr.blocks) end = Math.max(end, b.end);
+    for (const id in arr.lanes) for (const p of arr.lanes[id]) end = Math.max(end, p[0]);
+    return end;
   }
 
   // Arrangements from before objects: a block on channel 0 to 3 ('ch') goes to the
@@ -964,7 +982,7 @@
     }
     const x = X(t, w);
     ui.playhead.style.transform = 'translateX(' + x + 'px)';
-    ui.playhead.hidden = !MV.audio.loaded || x < 0 || x > w;
+    ui.playhead.hidden = x < 0 || x > w;
     if (range && w) {
       const x1 = P.clamp(X(range[0], w), 0, w);
       const x2 = P.clamp(X(range[1], w), 0, w);
@@ -981,9 +999,9 @@
     ui.rec.classList.toggle('live', !!pass);
     ui.follow.classList.toggle('on', follow);
     if (note && performance.now() > note.until) note = null;
-    ui.status.textContent = note ? note.text : !MV.audio.loaded ? 'Load a song: the arrangement runs on song time.'
+    ui.status.textContent = note ? note.text
       : pass ? 'Recording. Play the clips and move the controls.'
-      : armed ? 'Armed. Recording starts when the song plays.'
+      : armed ? 'Armed. Recording starts when the transport plays.'
       : 'Click a lane to add a point, drag to move it, double-click to delete. Shift-drag draws, Alt-drag erases.';
   }
 
@@ -1472,7 +1490,8 @@
     });
 
     new ResizeObserver(() => { dirty = true; }).observe(rows);
-    MV.audio.el.addEventListener('durationchange', () => setView(0, songLength()));
+    // A new song shows whole; the silent clock growing (no song) keeps the view.
+    MV.audio.el.addEventListener('durationchange', () => (MV.audio.hasSong ? setView(0, songLength()) : setView(view.t0, view.span)));
     syncLaneRows();
   }
 
@@ -1481,11 +1500,11 @@
   const FILE_TYPES = [{ description: 'Arrangement', accept: { 'application/json': ['.json'] } }];
 
   function fileText() {
-    return JSON.stringify({ version: 1, song: songKey, blocks: arr.blocks, lanes: arr.lanes }, null, 1);
+    return JSON.stringify({ version: 1, song: songFile(), blocks: arr.blocks, lanes: arr.lanes }, null, 1);
   }
 
   function suggestedName() {
-    return (songKey || 'song').replace(/\.[^.]+$/, '') + '.arrangement.json';
+    return (songFile() || 'mixer').replace(/\.[^.]+$/, '') + '.arrangement.json';
   }
 
   // Save writes back to the file last saved or opened; Save as always asks.
@@ -1535,7 +1554,7 @@
     snapshot();
     adopt(data);
     save();
-    say('Opened ' + name + (data.song && songKey && data.song !== songKey ? ' (made for ' + data.song + ')' : ''));
+    say('Opened ' + name + (data.song && data.song !== songFile() ? ' (made for ' + data.song + ')' : ''));
     return true;
   }
 
@@ -1561,23 +1580,36 @@
       };
       P.onOpt = (key, v) => write(key, kind(key) === 'toggle' ? (v ? 1 : 0) : v);
       MV.clips.onTouch = (i) => { if (pass) pass.live[i] = true; };
+      this.setSong(null); // the arrangement made without a song, until one is loaded
     },
 
-    // A song was loaded: bring back the arrangement saved for it.
+    // A song was loaded (name), or none (null, at start): bring back the arrangement
+    // saved for it. A song with no arrangement of its own takes over the one made
+    // without a song, which then starts empty again.
     setSong(name) {
       endPass();
-      songKey = name;
+      flushSave();
+      const from = songKey;
+      const carried = arr;
+      songKey = name || NO_SONG;
       fileHandle = null;
       undo = [];
       lastT = null;
       let data = null;
-      try { data = JSON.parse(localStorage.getItem(LS + name)); } catch (e) { /* none saved */ }
+      try { data = JSON.parse(localStorage.getItem(LS + songKey)); } catch (e) { /* none saved */ }
+      if (!data && name && from === NO_SONG && !isEmpty(carried)) {
+        adopt(carried);
+        save();
+        flushSave();
+        try { localStorage.removeItem(LS + NO_SONG); } catch (e) { /* private window */ }
+        say('The arrangement made without a song now belongs to ' + name + '.');
+        return;
+      }
       adopt(data);
     },
 
     // Rec arms recording; it runs while armed and the song is playing.
     toggleRecord() {
-      if (!MV.audio.loaded) return;
       armed = !armed;
       if (armed && !MV.audio.playing) MV.audio.play();
       if (!armed) endPass();
@@ -1598,11 +1630,6 @@
       const now = performance.now();
       const dt = lastNow ? (now - lastNow) / 1000 : 0;
       lastNow = now;
-      if (!A.loaded) {
-        for (const i of MV.clips.objectIds()) MV.clips.object(i).follow = null;
-        draw();
-        return;
-      }
       const t = A.time;
       const playing = A.playing;
       const moved = lastT == null || Math.abs(t - lastT) > 1e-4;
@@ -1667,9 +1694,11 @@
 
     // what: 'video' (whole song), 'video-part' or 'file-part' (the selected part).
     export(what) {
-      if (pass || !MV.audio.loaded) { say('Load a song first.'); return false; }
+      if (pass) return false;
       if (what !== 'video' && !range) { say('Shift-drag on the time ruler to select a part first.'); return false; }
-      const base = (songKey || 'song').replace(/\.[^.]+$/, '');
+      // Without a song, the whole video runs to the end of what is arranged.
+      if (what === 'video' && !MV.audio.hasSong && !(contentEnd() > 0)) { say('Nothing is arranged yet: record or place clips first, or select a part.'); return false; }
+      const base = (songFile() || 'mixer').replace(/\.[^.]+$/, '');
       if (what === 'file-part') {
         const a = el('a');
         a.href = URL.createObjectURL(new Blob([JSON.stringify(slice(range[0], range[1]), null, 1)], { type: 'application/json' }));
@@ -1682,7 +1711,7 @@
       armed = false;
       follow = true;
       const from = what === 'video' ? 0 : range[0];
-      const to = what === 'video' ? songLength() : range[1];
+      const to = what === 'video' ? (MV.audio.hasSong ? songLength() : Math.min(songLength(), contentEnd())) : range[1];
       const ok = MV.exporter.start(from, to, base, what === 'video');
       if (!ok) say(MV.exporter.error || 'Could not start the export.');
       return ok;

@@ -33,6 +33,7 @@
         return;
       }
       worker.onmessage = () => {
+        if (document.visibilityState === 'visible') return;
         const now = performance.now();
         if (now - lastFrame < GAP_MS) return;
         ticks++;

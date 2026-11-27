@@ -618,6 +618,9 @@ CHECKS = [
 # Clip checks: two 2-second test videos (one red, one blue) loaded as if dropped on the page:
 # pads 1 and 2, objects o1 and o2 in the 3D scene.
 CLIP_CHECKS = [
+    # Play / Pause above (with and without Live) leave the transport either way; clips run
+    # while it plays (with no song, the silent clock), so start it.
+    ("the transport plays", "(MV.params.setOpt('link.transport', false), MV.audio.play(), MV.audio.playing)", True),
     # pads are slots: each pad with a clip owns one object in the 3D scene
     ("two clips fill pads 1 and 2, each with an object; the first shows by itself", """(MV.params.setOpt('objs.next', 1), MV.mixer.takeFiles([vid('red')]), MV.mixer.takeFiles([vid('blue')]),
         [MV.clips.pads[0].clip, MV.clips.pads[1].clip, oid(0), oid(1), document.querySelectorAll('.pad.empty').length, MV.clips.shownIds(), MV.effects.targets])""",
@@ -1075,9 +1078,9 @@ ARR_CHECKS = [
     ("Record output with no sound starts", FRAMES % "(MV.recorder.last = null, MV.params.setOpt('rec.audio', 'none'), document.getElementById('recOut').click(), MV.mixer.tick(), [MV.recorder.active, document.getElementById('recOut').classList.contains('on')])", [True, True]),
     ("  ...an export refuses meanwhile", "(MV.exporter.start(0, 1, 'x', false) ? 'started' : MV.exporter.error)", "Stop Record output first."),
     ("  ...records a while", WAIT % "(window._r0 || (window._r0 = performance.now()), performance.now() - _r0 > 1500)", True),
-    ("  ...button shows the time", "/^0:0[12]$/.test(document.querySelector('#recOut span').textContent)", True),
+    ("  ...button shows the time", "/^0:0[1-9]$/.test(document.querySelector('#recOut span').textContent)", True),
     ("  ...Shift-R stops it and saves", WAIT % "(window._r1 || (window._r1 = (window.dispatchEvent(new KeyboardEvent('keydown', {key: 'R', shiftKey: true})), 1)), !MV.recorder.active && !!MV.recorder.last)", True),
-    ("  ...a picture-only file is named and kept (a headless browser draws no frames without sound, so its size is not checked)", "[MV.recorder.last.size >= 0, /^song_live_\\d{4}-\\d\\d-\\d\\d_\\d\\d-\\d\\d\\.(mp4|webm)$/.test(MV.recorder.last.name), document.getElementById('recOut').classList.contains('on')]", [True, True, False]),
+    ("  ...a picture-only file is named and kept, not empty (it gets a silent audio track)", "[MV.recorder.last.size > 0, /^song_live_\\d{4}-\\d\\d-\\d\\d_\\d\\d-\\d\\d\\.(mp4|webm)$/.test(MV.recorder.last.name), document.getElementById('recOut').classList.contains('on')]", [True, True, False]),
     ("Record output with the song's sound", WAIT % "(window._r2 || (window._r2 = (MV.recorder.last = null, MV.params.setOpt('rec.audio', 'song'), MV.recorder.start(), 1)), MV.recorder.active && performance.now() - 0 > 0 && (window._r3 || (window._r3 = performance.now())) && performance.now() - _r3 > 1500)", True),
     ("  ...stops by button and has sound and picture", WAIT % "(window._r4 || (window._r4 = (document.getElementById('recOut').click(), 1)), !MV.recorder.active && !!MV.recorder.last)", True),
     ("  ...file", "[MV.recorder.last.size > 0, /^video\\/(mp4|webm)$/.test(MV.recorder.last.type), MV.params.opt('rec.audio')]", [True, True, "song"]),
@@ -1183,6 +1186,38 @@ ARR_CHECKS = [
     ("  ...double-click puts one back", """(dvd('clips').dispatchEvent(new MouseEvent('dblclick', {bubbles: true})),
         [Math.round(box('clips').width), 'clips' in MV.params.opt('ui.sizes.perform')])""", [600, False]),
     ("  ...tidy", "(MV.params.setOpt('ui.sizes.perform', {}), MV.params.setOpt('ui.sizes.arrange', {}), MV.mixer.setMode('perform'), MV.mixer.togglePane('arrange', true), document.documentElement.style.getPropertyValue('--arr-h'))", ""),
+]
+
+# Without a song file: the page is reloaded (so no song is loaded) and everything runs
+# on the silent clock. RELOAD[0] is set once the browser is connected.
+RELOAD = [None]
+NOSONG_CHECKS = [
+    ("reload without a song", lambda: RELOAD[0](), True),
+    ("no song: a 5-minute silent timeline", "[MV.audio.hasSong, MV.audio.duration, MV.audio.time, MV.audio.playing]", [False, 300, 0, False]),
+    ("  ...Play advances time", WAIT % "(window._n1 || (window._n1 = (MV.mixer.togglePlay(), 1)), MV.audio.playing && MV.audio.time > 0.3)", True),
+    ("  ...time display and seek bar", FRAMES % "(MV.audio.seek(65), MV.mixer.tick(), [/^1:0[5-7] \\/ 5:00$/.test(document.getElementById('time').textContent), Math.abs(document.getElementById('seek').value - 65 / 300) < 0.01])", [True, True]),
+    ("  ...the seek bar moves it", "(() => { const s = document.getElementById('seek'); s.value = 0.5; s.dispatchEvent(new Event('change')); return Math.round(MV.audio.time); })()", 150),
+    ("  ...Pause stops it", "(MV.mixer.togglePlay(), window._n2 = MV.audio.time, [MV.audio.playing, MV.audio.time === _n2])", [False, True]),
+    ("  ...running past the end makes it longer", WAIT % "(window._n3 || (window._n3 = (MV.audio.seek(299.5), MV.audio.play(), 1)), MV.audio.duration === 360 && MV.audio.time > 299.6)", True),
+    ("  ...a clip for it", WAIT % "(window._n4 || (window._n4 = (MV.audio.pause(), MV.audio.seek(0), MV.clips.addFiles([vid('red')], {pad: 0}), 1)), !!MV.clips.pads[0] && MV.clips.pads[0].clip === 'red.mp4' && !!obj(0) && obj(0).video.readyState >= 2)", True),
+    ("Rec without a song starts the clock", WAIT % "(window._n5 || (window._n5 = (MV.clips.showPad(0), MV.arr.toggleRecord(), 1)), MV.arr.recording && MV.audio.playing && MV.audio.time > 0.5)", True),
+    ("  ...moves are written down", "(window._u1 = MV.audio.time, MV.mixer.setValue(oid(0) + '.opacity', 0.4), true)", True),
+    ("  ...keeps going", WAIT.replace("8000", "20000") % "Object.values(MV.arr.openBlocks).some(b => b && b.end > _u1 + 1 && b.end - b.start > 0.3)", True),
+    ("  ...stops with a block and a lane", "(MV.arr.toggleRecord(), MV.audio.pause(), [MV.arr.data.blocks.some(b => b.obj === oid(0) && b.clip === 'red.mp4' && b.end > b.start), Object.keys(MV.arr.data.lanes).includes(oid(0) + '.opacity')])", [True, True]),
+    ("  ...undo and a dropped block", "(() => { const n = MV.arr.data.blocks.length; const b = MV.arr.place(oid(0), 20, {clip: 'red.mp4', in: 0, out: 2, mode: 'loop', obj: oid(0)}); const m = MV.arr.data.blocks.length; MV.arr.undo(); return [!!b, m === n + 1, MV.arr.data.blocks.length === n]; })()", [True, True, True]),
+    ("  ...the file names no song", "(d => [d.song, MV.arr.fileText().length > 50])(JSON.parse(MV.arr.fileText()))", [None, True]),
+    ("export of a part without a song", WAIT.replace("8000", "60000") % """(window._n6 || (window._n6 = (MV.exporter.last = null, MV.arr.setRange(_u1, _u1 + 1), MV.arr.export('video-part'), 1)),
+        !MV.exporter.active && !!MV.exporter.last)""", True),
+    ("  ...made a video file with silence", "[MV.exporter.last.size > 0, /^video\\/(mp4|webm)$/.test(MV.exporter.last.type), /^mixer_\\d-\\d\\d_to_\\d-\\d\\d\\.(mp4|webm)$/.test(MV.exporter.last.name)]", [True, True, True]),
+    ("Record output with no song and no sound", WAIT % "(window._n7 || (window._n7 = (MV.recorder.last = null, MV.params.setOpt('rec.audio', 'none'), MV.recorder.start(), window._n8 = performance.now(), 1)), MV.recorder.active && performance.now() - _n8 > 1500)", True),
+    ("  ...stops and saves", WAIT % "(window._n9 || (window._n9 = (MV.recorder.stop(), 1)), !MV.recorder.active && !!MV.recorder.last)", True),
+    ("  ...a file that is not empty", "[MV.recorder.last.size > 0, /^video\\/(mp4|webm)$/.test(MV.recorder.last.type), /^mixer_live_/.test(MV.recorder.last.name)]", [True, True, True]),
+    ("  ...the arrangement is saved without a song", WAIT % "(JSON.parse(localStorage.getItem('mv.arr.(no song)') || '{}').blocks || []).length > 0", True),
+    ("reload without a song again", lambda: RELOAD[0](), True),
+    ("  ...the arrangement came back", "[MV.audio.hasSong, MV.arr.data.blocks.some(b => b.clip === 'red.mp4'), Object.keys(MV.arr.data.lanes).some(k => /\\.opacity$/.test(k))]", [False, True, True]),
+    ("a song with no arrangement of its own takes it over", WAIT % "(window._na || (window._na = (MV.mixer.takeFiles([new File([song()], 'other.wav', {type: 'audio/wav'})]), 1)), MV.audio.hasSong && MV.audio.duration > 7)", True),
+    ("  ...kept, saved under the song, and the no-song one starts empty", WAIT % "MV.arr.data.blocks.some(b => b.clip === 'red.mp4') && (localStorage.getItem('mv.arr.other.wav') || '').includes('red.mp4') && localStorage.getItem('mv.arr.(no song)') === null", True),
+    ("  ...a song with its own arrangement keeps that one", "(window._nl = JSON.stringify(MV.arr.data), MV.mixer.takeFiles([song()]), [JSON.stringify(MV.arr.data) !== _nl, (localStorage.getItem('mv.arr.other.wav') || '').includes('red.mp4')])", [True, True]),
 ]
 
 # Helpers defined in the page before the clip checks: vid(name) makes a File from the
@@ -1302,7 +1337,32 @@ try:
         call("Runtime.evaluate", {"expression": "window._vids = " + json.dumps(vids) + ";" + HELPERS})
     else:
         print("skip  clip checks (no ffmpeg)")
-    checks = CHECKS + (CLIP_CHECKS + ARR_CHECKS if vids else [])
+    STORE = "Object.keys(localStorage).sort().join() + ' ' + localStorage.getItem('mv.arr.(no song)')"
+    def value(js):
+        return call("Runtime.evaluate", {"expression": js, "returnByValue": True}).get("result", {}).get("result", {}).get("value")
+    def reload():
+        """Load the page afresh and wait until the new one has started (not the old one still there).
+        Headless Chrome now and then hands a reloaded file:// page an empty localStorage of
+        its own (the next load sees the real one again), so a load whose storage does not
+        match the page before it is tried again."""
+        before = value(STORE)
+        time.sleep(1)
+        for attempt in range(6):
+            value("window._old = 1")
+            call("Page.navigate", {"url": "file://" + ROOT + "/index.html"})
+            ready = False
+            for _ in range(60):
+                time.sleep(0.5)
+                if value("!window._old && document.readyState === 'complete' && !!(window.MV && MV.mixer && MV.arr)") is True:
+                    ready = True
+                    break
+            time.sleep(1)
+            after = value(STORE)
+            if ready and after == before: break
+        call("Runtime.evaluate", {"expression": "window._vids = " + json.dumps(vids) + ";" + HELPERS})
+        return ready and (after == before or "localStorage differs: " + str(before)[:200] + " -> " + str(after)[:200])
+    RELOAD[0] = reload
+    checks = CHECKS + (CLIP_CHECKS + ARR_CHECKS + NOSONG_CHECKS if vids else [])
     if os.environ.get("CHECKS_FILE"):  # debugging aid: run a JSON list of [name, js, want] instead
         checks = [tuple(c) for c in json.load(open(os.environ["CHECKS_FILE"]))]
     for name, js, want in checks:

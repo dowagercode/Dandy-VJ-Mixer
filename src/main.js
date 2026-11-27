@@ -960,33 +960,32 @@
 
   // ---- transport ------------------------------------------------------------
 
-  // With a song loaded, clips run while the song plays. Without one, Play / Pause
-  // holds and releases all the clips together.
-  let freeRun = true;
+  // Clips run while the transport plays: the song, or without a song file the silent
+  // clock (audio.js), which Play / Pause starts and stops just the same. Until the
+  // transport is first used with no song, loaded clips run freely and the clock stays
+  // at 0, so dropping clips on the page shows them moving at once.
+  let touched = false;
 
   function running() {
-    return MV.audio.loaded ? MV.audio.playing : freeRun;
+    return MV.audio.playing || (!MV.audio.hasSong && !touched);
   }
 
   function playing() {
-    return MV.audio.loaded ? MV.audio.playing : freeRun && MV.clips.any();
+    return MV.audio.playing || (!MV.audio.hasSong && !touched && MV.clips.any());
   }
 
   function togglePlay() {
     // With 'Mixer transport controls Live' on, Play starts or stops Live, and the
-    // song file or the clips follow along, so both say the same.
+    // song file or the silent clock follows along, so both say the same.
     const go = MV.link.pressPlay();
+    const was = playing();
+    touched = true;
     if (go !== null) {
-      if (MV.audio.loaded) { if (go) MV.audio.play(); else MV.audio.pause(); }
-      else freeRun = go;
+      if (go) MV.audio.play(); else MV.audio.pause();
       return;
     }
-    if (MV.audio.loaded) {
-      if (MV.audio.playing) MV.audio.pause();
-      else MV.audio.play();
-    } else if (MV.clips.any()) {
-      freeRun = !freeRun;
-    }
+    if (was) MV.audio.pause();
+    else MV.audio.play();
   }
 
   let seeking = false;
@@ -1425,8 +1424,8 @@
       state.beat = MV.tempo.beat();
       state.bps = MV.tempo.bpm / 60;
       // Effects that move by themselves (Wave, Strobe, VHS) run on song time while
-      // the song plays, so a recorded video shows them where the song is.
-      const time = MV.audio.loaded && MV.audio.playing ? MV.audio.time : steps * STEP;
+      // the transport plays, so a recorded video shows them where the song is.
+      const time = MV.audio.playing ? MV.audio.time : steps * STEP;
       fx.frame(state, n, time, STEP);
       steps += n;
       fx.draw();
