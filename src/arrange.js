@@ -688,7 +688,6 @@
   }
 
   function adopt(data) {
-    tracked.clear();
 
     const ok = data && Array.isArray(data.blocks) && data.lanes && typeof data.lanes === 'object' && !Array.isArray(data.lanes);
     arr = ok ? { blocks: data.blocks, lanes: data.lanes } : { blocks: [], lanes: {} };
@@ -697,7 +696,9 @@
       say('Arrangement from the layer version: ' + [m.moved && m.moved + ' blocks moved onto objects', m.lost && m.lost + ' blocks with no pad left out',
         m.lanes && m.lanes + ' layer lanes dropped'].filter(Boolean).join(', ') + '.');
     }
-    for (const id of Object.keys(arr.lanes)) if (!kind(id) || !Array.isArray(arr.lanes[id])) delete arr.lanes[id];
+    // An object's lanes are kept while it is gone (a cleared pad, brought back by
+    // Undo): hidden and silent, as an effect's lanes wait for their effect.
+    for (const id of Object.keys(arr.lanes)) if ((!kind(id) && !/^o\d+\./.test(id)) || !Array.isArray(arr.lanes[id])) delete arr.lanes[id];
     sel = null;
     hover = null;
     readout = null;

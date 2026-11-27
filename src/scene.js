@@ -218,7 +218,7 @@
   }
 
   function select(id) {
-    if (id === MV.clips.selectedObject) return;
+    if (id && id === MV.clips.selectedObject) return;
     MV.clips.selectObject(id);
   }
 
@@ -327,7 +327,8 @@
     const c = camNow();
     const o = objState(id);
     const dist = Math.max(0.5, S.depth(c, [o.x, o.y, o.z]));
-    const pos = S.add([o.x, o.y, o.z], S.scl(c.fwd, d * 0.0015 * dist));
+    // In steps that multiply its distance, so a notch away and a notch back cancel.
+    const pos = S.add([o.x, o.y, o.z], S.scl(c.fwd, dist * (Math.exp(d * 0.0015) - 1)));
     setv(id + '.x', pos[0]);
     setv(id + '.y', pos[1]);
     setv(id + '.z', pos[2]);
@@ -351,7 +352,7 @@
     if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA' || t.isContentEditable) return;
     if (e.key === 'Tab') {
       // Only from the page itself or the picture, so Tab still moves between controls.
-      if (t !== document.body && !stage.contains(t)) return;
+      if (t !== document.body && t !== window && !(t.nodeType && stage.contains(t))) return;
       const list = MV.clips.objectIds().filter((id) => MV.clips.visible(id));
       if (!list.length) return;
       e.preventDefault();
@@ -506,7 +507,7 @@
         setv(id + '.ry', wrap(ry));
       }
     });
-    const end = () => { m.drag = null; m.view = null; };
+    const end = () => { m.drag = null; m.view = null; m.key = ''; };
     c.addEventListener('pointerup', end);
     c.addEventListener('pointercancel', end);
     return box;
@@ -644,6 +645,14 @@
     pick: (nx, ny) => { const h = pick(nx, ny); return h ? h.id : null; },
     screenOf,
     corners,
+    // For tests: where world point (x, z) is on an object's map, in client px (null before it is drawn).
+    mapAt(id, x, z) {
+      const m = maps.get(id);
+      if (!m || !m.view) return null;
+      const p = m.view.to([x, z]);
+      const r = m.canvas.getBoundingClientRect();
+      return { x: r.left + p[0], y: r.top + p[1] };
+    },
     get overlay() { return ui.svg; },
     get dragging() { return drag ? drag.mode : null; },
   };

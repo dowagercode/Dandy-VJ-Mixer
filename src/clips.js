@@ -714,19 +714,17 @@
     cued = null;
     launched = null;
     pads = readPads(list);
-    // Objects of pads no longer there go; pads without one (old saves) get one.
+    // Pads without an object (saved before objects existed) get one; objects of
+    // pads no longer there go.
     const keep = new Set(pads.filter((p) => p && p.obj).map((p) => p.obj));
-    for (const id of Array.from(objects.keys())) if (!keep.has(id)) forgetObject(id);
-    let fresh = false;
-    pads.forEach((p, i) => {
-      if (!p) return;
-      if (!p.obj) { p.obj = allocId(); fresh = true; }
-      makeObject(p.obj, i);
-    });
+    for (const p of pads) if (p && !p.obj) p.obj = allocId();
     growTo(pads.length);
+    for (const id of Array.from(objects.keys())) if (!keep.has(id)) forgetObject(id);
+    pads.forEach((p, i) => { if (p) makeObject(p.obj, i); });
+
     if (selPad >= pads.length) selPad = 0;
     selObj = pads[selPad] ? pads[selPad].obj : null;
-    if (fresh) savePads();
+    savePads(); // the layout shown is the one kept (and new objects' ids with it)
     paintPads();
     paintCard();
   }
@@ -1091,6 +1089,7 @@
     if (!showing || document.hidden) return;
     for (let i = 0; i < pads.length; i++) {
       const u = padUi[i];
+      if (!u) continue;
       const on = !!u.ready && u.key === thumbKey(pads[i]);
       if (u.thumb.hidden === on) u.thumb.hidden = !on;
       if (!on) continue;
@@ -1122,6 +1121,7 @@
     for (let i = 0; i < pads.length; i++) {
       const p = pads[i];
       const u = padUi[i];
+      if (!u) continue;
       const e = padEntry(p);
       const missing = !!p && !e;
       const err = !!e && !!e.error;
@@ -1134,7 +1134,7 @@
       u.root.title = !p ? 'Pad ' + (i + 1) + ': empty. Drop a video here.'
         : missing ? p.clip + ' is missing: load the same file again.'
           : err ? e.error
-            : p.clip + ' (' + MODES.find((m) => m.id === p.mode).label.toLowerCase() + ', object ' + p.obj.slice(1) + '). Press to show or hide it, Shift-press to start it over. Drag it to the arrangement.';
+            : p.clip + ' (' + MODES.find((m) => m.id === p.mode).label.toLowerCase() + ', object ' + String(p.obj).slice(1) + '). Press to show or hide it, Shift-press to start it over. Drag it to the arrangement.';
       paintPadRegion(i);
     }
     paintScenes();
@@ -1147,6 +1147,7 @@
     queuedNow = queuedPads();
     for (let i = 0; i < pads.length; i++) {
       const u = padUi[i];
+      if (!u) continue;
       const on = lit.has(i);
       if (on !== u.lit) { u.lit = on; u.root.classList.toggle('lit', on); }
       if (on) u.bar.style.width = (lit.get(i) * 100).toFixed(1) + '%';
