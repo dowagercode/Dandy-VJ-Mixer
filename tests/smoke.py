@@ -169,8 +169,8 @@ CHECKS = [
     ("picture is not black", "MV.mixer.fx.probe() > 0.005", True),
     # with no clips loaded there are no objects yet: the mix, the camera, the audio amounts
     ("sliders: 18 + 7 for the camera, none for objects yet", "document.querySelectorAll('.row input[type=range]').length", 25),
-    # 42 + the pad card's + one per scene row (4) = 47, + the pad page's ▲ / ▼ + the arrangement's Loop
-    ("learn dots: 47 + pad page up / down + Loop", "document.querySelectorAll('.learn').length", 50),
+    # 42 + the pad card's + one per scene row (4) = 47, + the pad page's ▲ / ▼ + the arrangement's Loop + New
+    ("learn dots: 47 + pad page up / down + Loop + New", "document.querySelectorAll('.learn').length", 51),
     # frame rate: at 5 a second, half a second makes two or three pictures, not thirty
     ("frame rate slider is on the Mix tab", "!!document.querySelector('#groups .group [id=\"p-out.fps\"]')", True),
     ("low frame rate makes fewer pictures", """new Promise(r => { MV.mixer.setValue('out.fps', 5); const p0 = MV.mixer.pictures, s0 = MV.mixer.steps; let n = 0;
@@ -2611,6 +2611,64 @@ PLUGIN_CHECKS = [
 ]
 
 
+# New (src/session.js): set up a session and some preferences, check New → Cancel
+# leaves everything, then New → Start over: the page reloads blank but keeps the
+# MIDI maps, plugins, dither patterns and preferences. Saves still pending when it
+# starts over (a slider, an arrangement edit) must not bring the old session back.
+# NEW_WAIT[0] (set once the browser is connected) waits for the page New reloaded.
+NEW_WAIT = [None]
+SESSION_SNAP = """(() => { const P = MV.params; return [MV.clips.pads.filter(Boolean).length, MV.clips.objectIds().length, MV.effects.chain('mix').map(x => x.type).includes('mirror'),
+    MV.mixer.values['out.fps'], MV.arr.data.blocks.length, MV.mod.config.macros[1].name, MV.mod.config.lfos[3].targets.length, MV.tempo.bpm, MV.format.aspect, MV.audio.hasSong,
+    MV.midi.describe('session.new'), !!MV.plugins.get('trails'), !!MV.dither.get('keep pat'), P.opt('rec.audio'), P.opt('arr.lanesSmall', false), P.opt('ui.sizes.test'), P.opt('link.port') > 0]; })()"""
+SESSION_CHECKS = [
+    ("New: set up pads, an effect, a slider, the arrangement, modulation, tempo, format, a song, a MIDI map, a plugin, a pattern and preferences", WAIT.replace("8000", "30000") % """(window._ns || (window._ns = (() => {
+        MV.clips.addFiles([vid('red')], {pad: 0}); MV.mixer.takeFiles([plugFile('trails'), song()]);
+        const px = []; for (let i = 0; i < 16; i++) { const g = i * 17; px.push(g, g, g, 255); } MV.dither.addPixels('keep pat', 4, 4, px);
+        MV.midi.toggleLearn('session.new'); MV.midi.inject('New Knobs', [0x90, 60, 127]); MV.midi.inject('New Knobs', [0x80, 60, 0]);
+        MV.params.setOpt('rec.audio', 'none'); MV.params.setOpt('arr.lanesSmall', true); MV.params.setOpt('ui.sizes.test', 123);
+        return 1; })()), !!MV.clips.pads[0] && !!oid(0) && !!MV.plugins.get('trails') && MV.audio.hasSong && MV.audio.duration > 7) && (window._ns2 || (window._ns2 = (() => {
+        MV.effects.add('mix', 'mirror'); MV.mixer.setValue('out.fps', 30); MV.arr.place(oid(0), 2, {clip: 'red.mp4', in: 0, out: 2, mode: 'loop', obj: oid(0)});
+        MV.mod.rename(2, 'Keepme'); MV.mod.addTarget(4, {k: 'each', v: 'o|opacity', depth: -0.3, pol: 'u'}); MV.tempo.setBpm(133); MV.format.set('1:1', null); return 1; })()))""", True),
+    ("  ...all of it is there", SESSION_SNAP, [1, 1, True, 30, 1, "Keepme", 1, 133, "1:1", True, "New Knobs: note 60 (ch 1)", True, True, "none", True, 123, True]),
+    ("New is in the ⋯ menu (with a learn dot), the palette and a MIDI button; the mapped note asks first", """(() => { MV.palette.open(); const box = document.activeElement; box.value = 'new (start'; box.dispatchEvent(new Event('input'));
+        const l = MV.palette.labels(); MV.palette.close(); const item = document.getElementById('newSet');
+        MV.midi.inject('New Knobs', [0x90, 60, 127]); MV.midi.inject('New Knobs', [0x80, 60, 0]); const asked = MV.session.open; MV.session.press('cancel');
+        return [l.includes('New (start over)'), !!item && !!item.closest('#moreMenu'), !!document.querySelector('#moreMenu [data-learn="session.new"]'), MV.params.target('session.new').type, asked, MV.session.open]; })()""",
+     [True, True, True, "button", True, False]),
+    ("  ...the menu item opens the dialog: its text and three buttons", """(() => { document.getElementById('newSet').click(); const d = document.getElementById('newDlg');
+        const r = [MV.session.open, /^Start over\\? This clears the pads, scene, arrangement, effects, modulation and song\\. Save the arrangement first\\?$/.test(d.querySelector('h2').textContent + ' ' + d.querySelector('p').textContent),
+          Array.from(d.querySelectorAll('.dlgbtns button')).map(b => b.textContent), document.activeElement.textContent];
+        return r; })()""", [True, True, ["Save first…", "Start over", "Cancel"], "Cancel"]),
+    ("  ...Space in it does not play, Esc closes it", """(() => { const b = document.activeElement; b.dispatchEvent(new KeyboardEvent('keydown', {key: ' ', code: 'Space', bubbles: true}));
+        const playing = MV.audio.playing; b.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true})); return [playing, MV.session.open, !!document.getElementById('newDlg')]; })()""", [False, False, False]),
+    ("  ...⌥⌘N opens it, Cancel keeps everything", """(() => { window.dispatchEvent(new KeyboardEvent('keydown', {key: 'ñ', code: 'KeyN', metaKey: true, altKey: true, bubbles: true}));
+        const asked = MV.session.open; MV.session.press('cancel'); return [asked, MV.session.open]; })()""", [True, False]),
+    ("  ...still all there after Cancel", SESSION_SNAP, [1, 1, True, 30, 1, "Keepme", 1, 133, "1:1", True, "New Knobs: note 60 (ch 1)", True, True, "none", True, 123, True]),
+    ("  ...Save first… that is not saved (cancelled) clears nothing", """new Promise(r => { const real = window.showSaveFilePicker; window.showSaveFilePicker = () => Promise.reject(new DOMException('no', 'AbortError'));
+        MV.session.ask(); MV.session.press('save'); setTimeout(() => { const open = MV.session.open; const note = document.querySelector('#newDlg .hint[aria-live]').textContent; MV.session.press('cancel');
+          if (real) window.showSaveFilePicker = real; else delete window.showSaveFilePicker; r([open, note, MV.clips.pads.filter(Boolean).length, MV.arr.data.blocks.length]); }, 300); })""",
+     [True, "Not saved, nothing cleared.", 1, 1]),
+    ("Start over, with a slider and an arrangement edit still waiting to be saved (the test holds back the page's own reload and loads it itself, after the pending saves had time to fire)", """(() => { MV.mixer.setValue('out.fps', 20); MV.arr.place(oid(0), 6, {clip: 'red.mp4', in: 0, out: 2, mode: 'loop', obj: oid(0)});
+        MV.session.reloadPage = () => { window._reloadAsked = 1; }; MV.session.ask(); MV.session.press('go'); return [!!window._reloadAsked, MV.session.open]; })()""", [True, False]),
+    ("  ...the page reloads", lambda: NEW_WAIT[0](), True),
+    ("  ...a blank session: no pads or objects, default effects and sliders, empty arrangement, default modulation, tempo and format, no song",
+     """(() => { const P = MV.params; return [MV.clips.pads.filter(Boolean).length, MV.clips.objectIds().length, MV.effects.chain('mix').map(x => x.uid), MV.mixer.values['out.fps'],
+        MV.arr.data.blocks.length, Object.keys(MV.arr.data.lanes).length, MV.mod.config.macros[1].name !== 'Keepme', MV.mod.config.lfos[3].targets.length, MV.tempo.bpm, MV.format.aspect, MV.audio.hasSong,
+        P.opt('pads', []).filter(Boolean).length, MV.clips.selectedPad, Object.keys(localStorage).filter(k => /^mv\\.arr\\./.test(k) && (JSON.parse(localStorage.getItem(k)).blocks || []).length).length]; })()""",
+     [0, 0, ["feedback1", "dither1"], 60, 0, 0, True, 0, 120, "16:9", False, 0, 0, 0]),
+    ("  ...kept: the MIDI map, the plugin, the pattern, Record output's sound, small lanes, pane sizes, the Live link's port", """(() => { const P = MV.params;
+        return [MV.midi.describe('session.new'), !!MV.plugins.get('trails'), !!MV.dither.get('keep pat'), P.opt('rec.audio'), P.opt('arr.lanesSmall', false), P.opt('ui.sizes.test'), P.opt('link.port') > 0]; })()""",
+     ["New Knobs: note 60 (ch 1)", True, True, "none", True, 123, True]),
+    ("  ...nothing old was written back after the reload", """new Promise(r => setTimeout(() => { const m = JSON.parse(localStorage.getItem('mv.mixer.v1'));
+        r([m.values['out.fps'] == null || m.values['out.fps'] === 60, (m.opts.pads || []).filter(Boolean).length, m.opts['tempo.bpm'] == null || m.opts['tempo.bpm'] === 120, MV.mixer.values['out.fps'], MV.arr.data.blocks.length]); }, 1200))""",
+     [True, 0, True, 60, 0]),
+    ("  ...every opt key is sorted: kept ones are preferences", """(() => { const S = MV.session; return [['ui.mode', 'ui.sizes.perform', 'link.code', 'rec.audio', 'an.onsets', 'onset.bass.on', 'push2.mirror', 'arr.punch'].every(S.keeps),
+        ['pads', 'ui.pad', 'ui.padPage', 'o3.blend', 'g1.3d', 'fx.chain.mix', 'feedback2.on', 'dither.pat', 'mod', 'tempo.bpm', 'launch.q', 'out.aspect', 'bassTarget', 'onset.bass.fire', 'arr.hidden', 'some.new.key'].some(S.keeps)]; })()""",
+     [True, False]),
+    ("  ...tidy", """(() => { MV.midi.toggleLearn('session.new'); MV.plugins.remove('trails'); MV.dither.remove('keep pat'); MV.params.setOpt('rec.audio', 'song'); MV.params.setOpt('arr.lanesSmall', false); MV.params.dropOpt('ui.sizes.test');
+        return [MV.midi.describe('session.new'), !!MV.plugins.get('trails'), !!MV.dither.get('keep pat')]; })()""", ["", False, False]),
+]
+
 def make_videos(tmp):
     """Two tiny solid-colour clips, base64, or None without ffmpeg."""
     if not shutil.which("ffmpeg"):
@@ -2739,7 +2797,26 @@ try:
         call("Runtime.evaluate", {"expression": "window._vids = " + json.dumps(vids) + ";" + HELPERS})
         return ready and (after == before or "localStorage differs: " + str(before)[:200] + " -> " + str(after)[:200])
     RELOAD[0] = reload
-    checks = CHECKS + (CLIP_CHECKS + BLEND_CHECKS + ARR_CHECKS + PP_CHECKS + OV_CHECKS + MOD_CHECKS + AN_CHECKS + TRANSPORT_CHECKS + LOOP_CHECKS + NOSONG_CHECKS + PLUGIN_CHECKS if vids else [])
+    def new_wait():
+        """New asked for a reload (held back by the test): give the old page's pending saves
+        time to fire (they must write nothing), then load the page as reload() does. As there,
+        a load that sees an empty localStorage of its own is tried again."""
+        time.sleep(1.5)
+        for attempt in range(6):
+            value("window._old = 1")
+            call("Page.navigate", {"url": "file://" + ROOT + "/index.html"})
+            ready = False
+            for _ in range(60):
+                time.sleep(0.5)
+                if value("!window._old && document.readyState === 'complete' && !!(window.MV && MV.mixer && MV.arr)") is True:
+                    ready = True
+                    break
+            time.sleep(1)
+            if ready and value("!!localStorage.getItem('mv.plugins.v1')") is True: break
+        call("Runtime.evaluate", {"expression": "window._vids = " + json.dumps(vids) + ";" + HELPERS})
+        return ready
+    NEW_WAIT[0] = new_wait
+    checks = CHECKS + (CLIP_CHECKS + BLEND_CHECKS + ARR_CHECKS + PP_CHECKS + OV_CHECKS + MOD_CHECKS + AN_CHECKS + TRANSPORT_CHECKS + LOOP_CHECKS + NOSONG_CHECKS + PLUGIN_CHECKS + SESSION_CHECKS if vids else [])
     if os.environ.get("CHECK_GROUPS"):  # debugging aid: CHECK_GROUPS=PLUGIN_CHECKS runs just those lists, in order
         checks = [c for g in os.environ["CHECK_GROUPS"].split(",") for c in globals()[g.strip()]]
     if os.environ.get("CHECKS_FILE"):  # debugging aid: run a JSON list of [name, js, want] instead

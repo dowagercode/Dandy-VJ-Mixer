@@ -1931,6 +1931,7 @@
   // arrangement uses), pads, and actions. Built when the palette opens, so new
   // effects and pads are in it.
   const ACTIONS = [
+    { label: 'New (start over)', id: 'session.new', keys: '⌥⌘N' },
     { label: 'Go: launch the cued scene', id: 'scene.go', keys: 'Enter' },
     { label: 'Next scene', id: 'scene.next' },
     { label: 'Stop all', id: 'clips.stop' },

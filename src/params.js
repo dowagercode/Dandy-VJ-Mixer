@@ -41,7 +41,9 @@
   function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
 
   let saveTimer = 0;
+  let frozen = false; // New (session.js) wrote the fresh state: nothing more is saved before the reload
   function saveSoon() {
+    if (frozen) return;
     clearTimeout(saveTimer);
     saveTimer = setTimeout(() => {
       try { localStorage.setItem(LS, JSON.stringify({ values: base, opts })); } catch (e) { /* private window */ }
@@ -307,5 +309,10 @@
     },
 
     firedAt(id) { return fired[id] || -1e9; },
+
+    // New (session.js): a copy of what would be saved now, and an end to saving
+    // (the page is about to reload with what New wrote).
+    snapshot() { return JSON.parse(JSON.stringify({ values: base, opts })); },
+    stopSaving() { clearTimeout(saveTimer); frozen = true; },
   };
 })();

@@ -757,6 +757,33 @@ body.mapping::after {
 .palempty { padding: var(--s3); color: var(--dim); }
 .palhint { padding: 6px var(--s3); color: var(--faint); font-size: var(--fs-s); border-top: 1px solid var(--hair); }
 
+/* ---- a confirm dialog (New: session.js), in the palette's manner ---- */
+
+.dlgback {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  padding: 18vh var(--s4) 0;
+  background: #0009;
+}
+.dlgbox {
+  width: min(440px, 100%);
+  padding: var(--s4);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  box-shadow: 0 16px 48px #000c;
+}
+.dlgbox h2 { margin: 0 0 var(--s2); font-size: var(--fs-l); }
+.dlgbox p { margin: 0 0 var(--s2); }
+.dlgbox p.hint:empty { display: none; }
+.dlgbtns { display: flex; justify-content: flex-end; gap: var(--s2); margin-top: var(--s3); }
+.btn.danger { border-color: var(--accent); color: var(--accent); }
+.btn.danger:hover { background: var(--accent); color: #12040b; }
+
 /* ---- arrangement ---- */
 
 #arrange .panehead { flex-wrap: wrap; gap: 6px; }
