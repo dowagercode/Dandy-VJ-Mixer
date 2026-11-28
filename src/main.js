@@ -1513,6 +1513,7 @@
 
   function loadSong(file) {
     MV.audio.load(file);
+    if (MV.store) MV.store.keepSong(file); // a copy for the next reload (store.js)
     $('songName').textContent = file.name;
     $('songName').classList.add('on');
     $('stage').classList.add('loaded');
@@ -2439,6 +2440,7 @@
       },
     };
     MV.push2.init({ button: $('pushScreen'), note: $('pushNote'), picture: $('pushPicture'), mirror: $('pushMirror'), mirrorButton: $('pushMirrorBtn'), diag: $('midiDiag') });
+    MV.store.init({ box: $('storeSetup') }); // the clips and song kept between reloads come back
     last = performance.now();
     requestAnimationFrame(frame);
     MV.keepalive.start((now) => frame(now, true)); // goes on drawing in a hidden tab

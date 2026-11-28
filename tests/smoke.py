@@ -2384,6 +2384,7 @@ LOOP_CHECKS = [
 # on the silent clock. RELOAD[0] is set once the browser is connected.
 RELOAD = [None]
 NOSONG_CHECKS = [
+    ("keep no clips between reloads for these checks (STORE_CHECKS switches it on)", "(MV.params.setOpt('files.keep', false), true)", True),
     ("reload without a song", lambda: RELOAD[0](), True),
     ("no song: a 5-minute silent timeline", "[MV.audio.hasSong, MV.audio.duration, MV.audio.time, MV.audio.playing]", [False, 300, 0, False]),
     ("  ...Play advances time", WAIT % "(window._n1 || (window._n1 = (MV.mixer.togglePlay(), 1)), MV.audio.playing && MV.audio.time > 0.3)", True),
@@ -2699,6 +2700,41 @@ PLUGIN_CHECKS = [
 ]
 
 
+# Stored clips (src/store.js): the clips and the song are kept in IndexedDB and come
+# back after a reload, on the same pads with their settings, the song where it was,
+# the arrangement's blocks no longer missing and the object that showed showing.
+# The checks before switch it off (NOSONG_CHECKS) so their reloads start without files.
+STORE_NAMES = "MV.store.idle().then(() => MV.store.list()).then(l => l.map(x => x.name).filter(n => /^(red|blue|song|gc|off|q)\\./.test(n)).sort())"
+STORE_CHECKS = [
+    ("stored clips: two clips on pads, a song, a pad setting, a transform, an arrangement block, the song at 3 s, one object showing", WAIT.replace("8000", "30000") % """(window._st || (window._st = (MV.params.setOpt('files.keep', true), MV.store.clear().then(() => {
+        MV.mixer.setMode('perform'); MV.clips.addFiles([vid('red')], {pad: 0}); MV.clips.addFiles([vid('blue')], {pad: 1}); MV.mixer.takeFiles([song()]); window._st2 = 1; }), 1)),
+        window._st2 && MV.audio.duration > 7 && (window._st3 || (window._st3 = (MV.clips.selectPad(1), btn('Gate').click(), MV.mixer.setValue(oid(0) + '.x', 1.5),
+          MV.arr.place(oid(1), 10, {clip: 'blue.mp4', in: 0, out: 2, mode: 'loop', obj: oid(1)}), MV.audio.pause(), MV.audio.seek(3), hideAll(), MV.clips.showPad(0), 1)))
+        && MV.params.opt('files.songAt') > 2.5 && MV.params.opt('files.shown', []).join() === oid(0))""", True),
+    ("  ...stored, the song as the song", STORE_NAMES, ["blue.mp4", "red.mp4", "song.wav"]),
+    ("  ...Setup shows the switch, the use and the files", "[document.getElementById('storeKeep').checked, /^Stored clips: [\\d.]+ (KB|MB) \\(\\d+ files?\\)$/.test(document.getElementById('storeUse').textContent), !!document.querySelector('#storeSetup [data-file=\"song.wav\"]'), MV.session.keeps('files.keep'), MV.session.keeps('files.song')]", [True, True, True, True, False]),
+    ("  ...reload", "RELOAD", True),
+    ("  ...all back: the song at 3 s, the clips on their pads with their settings, the block not missing, the object showing", WAIT.replace("8000", "20000") % """(window._sr || (window._sr = MV.store.ready.then(r => { window._srr = r; }), 1)) && window._srr !== undefined && (MV.clips.pool.get('red.mp4') || {}).dur > 0""", True),
+    ("  ...(which part)", """(() => { const r = window._srr || {}; return [r.clips >= 2, r.song, MV.audio.hasSong && MV.audio.name, Math.abs(MV.audio.time - 3) < 0.3, MV.clips.pads[0].clip, MV.clips.pads[1].clip, MV.clips.pads[1].mode,
+        MV.mixer.values[oid(0) + '.x'], MV.arr.data.blocks.some(b => b.clip === 'blue.mp4') && !!MV.clips.pool.get('blue.mp4') && !MV.clips.pool.get('blue.mp4').error, MV.clips.shownIds().join() === oid(0), /^Restored 2 clips and the song\\.$/.test(MV.store.note)]; })()""",
+     [True, True, "song.wav", True, "red.mp4", "blue.mp4", "gate", 1.5, True, True, True]),
+    ("  ...the restored clip is drawn (the transport is stopped, so it holds its first frame)", WAIT % "obj(0).video.readyState >= 2 && MV.mixer.fx.drawn().includes(oid(0))", True),
+    ("replacing a pad's clip replaces the stored copy", "(MV.clips.addFiles([new File([vid('ramp')], 'red.mp4', {type: 'video/mp4'})], {pad: 0}), MV.store.idle().then(() => MV.store.get('red.mp4')).then(f => [f.size === vid('ramp').size, f.name, f.type]))", [True, "red.mp4", "video/mp4"]),
+    ("  ...put back", "(MV.clips.addFiles([vid('red')], {pad: 0}), MV.store.idle().then(() => MV.store.get('red.mp4')).then(f => f.size === vid('red').size))", True),
+    ("a cleared pad's file leaves the store once nothing uses it", WAIT % """(window._sg || (window._sg = (window._sgp = MV.clips.pads.indexOf(null), MV.clips.addFiles([new File([vid('blue')], 'gc.mp4', {type: 'video/mp4'})], {pad: _sgp}),
+        MV.store.idle().then(() => MV.store.has('gc.mp4')).then(h => { window._sgh = h; MV.clips.clearPad(_sgp); MV.store.idle().then(() => MV.store.has('gc.mp4')).then(h2 => { window._sgh2 = h2; }); }), 1)), window._sgh2 === true)""", True),
+    ("  ...gone a few seconds later", WAIT % "(window._sgw || (window._sgw = setInterval(() => MV.store.has('gc.mp4').then(h => { window._sgn = h; }), 200)), window._sgn === false)", True),
+    ("  ...the others stay", "(clearInterval(_sgw), " + STORE_NAMES + ")", ["blue.mp4", "red.mp4", "song.wav"]),
+    ("a store that fails (the browser's storage is full) is said in the clips note; the clip plays", WAIT % """(window._sq || (window._sq = (window._sqp = IDBObjectStore.prototype.put, IDBObjectStore.prototype.put = function () { throw new DOMException('full', 'QuotaExceededError'); },
+        window._sqi = MV.clips.pads.indexOf(null), MV.clips.addFiles([new File([vid('blue')], 'q.mp4', {type: 'video/mp4'})], {pad: _sqi}), 1)),
+        /storage is full \\(q\\.mp4\\)/.test(MV.store.note) && MV.store.note === document.getElementById('clipsNote').textContent && (MV.clips.pool.get('q.mp4') || {}).dur > 0)""", True),
+    ("  ...not stored; tidy", "(IDBObjectStore.prototype.put = _sqp, MV.clips.clearPad(_sqi), " + STORE_NAMES + ")", ["blue.mp4", "red.mp4", "song.wav"]),
+    ("the switch off: nothing more is stored", "(document.getElementById('storeKeep').click(), MV.clips.addFiles([new File([vid('blue')], 'off.mp4', {type: 'video/mp4'})], {pad: (window._so = MV.clips.pads.indexOf(null))}), " + STORE_NAMES + ".then(n => [MV.params.opt('files.keep'), n]))", [False, ["blue.mp4", "red.mp4", "song.wav"]]),
+    ("  ...reload", "RELOAD", True),
+    ("  ...nor restored", "MV.store.ready.then(r => [r, MV.params.opt('files.keep'), document.getElementById('storeKeep').checked, MV.clips.pool.has('red.mp4'), MV.audio.hasSong, MV.clips.pads[0] && MV.clips.pads[0].clip])", [None, False, False, False, False, "red.mp4"]),
+    ("  ...Forget clears the store", "(document.getElementById('storeKeep').click(), MV.clips.clearPad(MV.clips.pads.findIndex(p => p && p.clip === 'off.mp4')), document.getElementById('storeForget').click(), MV.store.idle().then(() => MV.store.list()).then(l => [MV.params.opt('files.keep'), l.length, MV.store.usage(), document.getElementById('storeUse').textContent]))", [True, 0, 0, "Stored clips: none"]),
+]
+
 # New (src/session.js): set up a session and some preferences, check New → Cancel
 # leaves everything, then New → Start over: the page reloads blank but keeps the
 # MIDI maps, plugins, dither patterns and preferences. Saves still pending when it
@@ -2744,6 +2780,7 @@ SESSION_CHECKS = [
         MV.arr.data.blocks.length, Object.keys(MV.arr.data.lanes).length, MV.mod.config.macros[1].name !== 'Keepme', MV.mod.config.lfos[3].targets.length, MV.tempo.bpm, MV.format.aspect, MV.audio.hasSong,
         P.opt('pads', []).filter(Boolean).length, MV.clips.selectedPad, Object.keys(localStorage).filter(k => /^mv\\.arr\\./.test(k) && (JSON.parse(localStorage.getItem(k)).blocks || []).length).length]; })()""",
      [0, 0, ["feedback1", "dither1"], 60, 0, 0, True, 0, 120, "16:9", False, 0, 0, 0]),
+    ("  ...the stored clips and song are gone", "MV.store.ready.then(() => MV.store.list()).then(l => l.map(x => x.name))", []),
     ("  ...kept: the MIDI map, the plugin, the pattern, Record output's sound, small lanes, pane sizes, the Live link's port", """(() => { const P = MV.params;
         return [MV.midi.describe('session.new'), !!MV.plugins.get('trails'), !!MV.dither.get('keep pat'), P.opt('rec.audio'), P.opt('arr.lanesSmall', false), P.opt('ui.sizes.test'), P.opt('link.port') > 0]; })()""",
      ["New Knobs: note 60 (ch 1)", True, True, "none", True, 123, True]),
@@ -2904,7 +2941,7 @@ try:
         call("Runtime.evaluate", {"expression": "window._vids = " + json.dumps(vids) + ";" + HELPERS})
         return ready
     NEW_WAIT[0] = new_wait
-    checks = CHECKS + (CLIP_CHECKS + BLEND_CHECKS + ARR_CHECKS + PP_CHECKS + OV_CHECKS + MOD_CHECKS + AN_CHECKS + TRANSPORT_CHECKS + LOOP_CHECKS + NOSONG_CHECKS + PLUGIN_CHECKS + SESSION_CHECKS if vids else [])
+    checks = CHECKS + (CLIP_CHECKS + BLEND_CHECKS + ARR_CHECKS + PP_CHECKS + OV_CHECKS + MOD_CHECKS + AN_CHECKS + TRANSPORT_CHECKS + LOOP_CHECKS + NOSONG_CHECKS + PLUGIN_CHECKS + STORE_CHECKS + SESSION_CHECKS if vids else [])
     if os.environ.get("CHECK_GROUPS"):  # debugging aid: CHECK_GROUPS=PLUGIN_CHECKS runs just those lists, in order
         checks = [c for g in os.environ["CHECK_GROUPS"].split(",") for c in globals()[g.strip()]]
     if os.environ.get("CHECKS_FILE"):  # debugging aid: run a JSON list of [name, js, want] instead
@@ -2917,6 +2954,7 @@ try:
             j = next(k for k, c in enumerate(checks) if k >= i and re.search(b, c[0]))
             keep += checks[i:j + 1]
         checks = keep
+    checks = [(n, RELOAD[0] if js == "RELOAD" else js, w) for n, js, w in checks]  # "RELOAD" reloads the page
     for name, js, want in checks:
         if callable(js):  # a step on this side: the stand-in Live device
             got = js()

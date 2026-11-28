@@ -8,10 +8,11 @@
 // The session (pads and the clip pool, objects, layers and groups, effect chains
 // and every slider, blends, frames, chroma, LFOs and macros, the arrangement, the
 // song, the tempo, launch quantise, the output format, the selection, the pad page,
-// undo) goes; the preferences and the library stay: MIDI mappings and the
-// controllers' listen and lights boxes, plugins, dither patterns, the Live link and
-// its pairing, Record output's sound, the analysers' settings, the Push screen
-// switches and the layout of the panes.
+// undo, the clips and song stored for reloads (store.js)) goes; the preferences
+// and the library stay: MIDI mappings and the controllers' listen and lights boxes,
+// plugins, dither patterns, the Live link and its pairing, Record output's sound,
+// the analysers' settings, the Push screen switches, Keep clips between reloads and
+// the layout of the panes.
 //
 // How: what is kept is written back, everything else of the session is removed
 // from localStorage, and the page reloads, so every part starts from its defaults
@@ -49,6 +50,7 @@
     { key: /^onset\.[^.]+\.on$/, keep: true },         // each transient band's switch
     { key: /^push2\./, keep: true },                   // Push screen: Picture on Push, Mirror
     { key: /^arr\.(touch|punch|add|lanesSmall)$/, keep: true }, // how you record (Latch/Touch, Punch, Add) and small lanes
+    { key: 'files.keep', keep: true },                 // Keep clips between reloads (store.js)
     // -- cleared: the session (named so the list is complete; unnamed keys go too) --
     { key: /^(pads|objs\.next)$/, keep: false },       // the pads and the objects' numbering
     { key: /^ui\.(pad|padPage|selected|open\..*|more)$/, keep: false }, // selected pad, pad page, inspector tab, open cards, 'more'
@@ -63,6 +65,7 @@
     { key: /^(bass|mid|high)Target$/, keep: false },   // what the audio bands push
     { key: /^onset\.[^.]+\.fire$/, keep: false },      // what a transient band fires (pads, scenes)
     { key: /^arr\./, keep: false },                    // arrangement lanes hidden / open, loop and the like
+    { key: /^files\./, keep: false },                  // the last song, where it was, what showed (store.js)
   ];
   // Slider values kept: the analysers' tuning (Setup). Every other slider goes back
   // to its default (the mix, effects, objects, the camera, the macros, the bands).
@@ -88,6 +91,8 @@
     leaving = true;
     try { if (MV.audio && MV.audio.playing) MV.audio.pause(); } catch (e) { /* carry on */ }
     const fresh = kept(P.snapshot());
+    // The stored clips and song go too (store.js); the next page finishes it if the reload cuts it short.
+    if (MV.store) { MV.store.clear(); fresh.opts['files.cleared'] = true; }
     P.stopSaving();
     const ls = window.localStorage;
     try {

@@ -363,7 +363,17 @@
       entry = { name: file.name, url: URL.createObjectURL(file), error: '', dur: 0, videos: {} };
       pool.set(file.name, entry);
     }
+    if (MV.store) MV.store.keepClip(file); // a copy for the next reload (store.js)
     return entry;
+  }
+
+  // Files back from the store after a reload (store.js): into the pool as a drop
+  // would put them, nothing moves; the pads and objects naming them have them again.
+  function restoreFiles(files) {
+    for (const f of files) addToPool(f);
+    paintPads();
+    paintCard();
+    window.dispatchEvent(new Event('mv:pool'));
   }
 
   // Put a pool clip (or nothing) on an object. The old clip keeps playing if a
@@ -614,6 +624,7 @@
 
   function savePads() {
     P.setOpt('pads', pads.map((p) => p && { clip: p.clip, in: p.in, out: p.out, mode: p.mode, after: p.after, loops: p.loops, end: p.end, obj: p.obj }));
+    if (MV.store) MV.store.padsChanged(); // a file no longer used leaves the store, soon
   }
 
   // Is the object showing this pad's clip and region (played by hand or by the arrangement)?
@@ -2745,6 +2756,7 @@
     showPad,
     release,
     restorePads,
+    restoreFiles,
     clearPad,
     act,
   };
