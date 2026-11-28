@@ -5,21 +5,60 @@
 (function () {
   const MV = (window.MV = window.MV || {});
 
-  // First one the browser can write wins. MP4 opens everywhere; WebM is the fallback.
+  // What MediaRecorder is asked to write, best first. MP4 (H.264 + AAC) opens everywhere,
+  // QuickTime included: a few H.264 profiles (High, Main, Baseline, then in-band avc3) in
+  // case a browser takes one and not another, then Opus in MP4, then whatever MP4 the
+  // browser chooses. WebM only if no MP4 works at all (the UI says so then).
   const TYPES = [
-    ['video/mp4;codecs=avc1.640028,mp4a.40.2', '.mp4'],
-    ['video/mp4', '.mp4'],
-    ['video/webm;codecs=vp9,opus', '.webm'],
-    ['video/webm', '.webm'],
+    'video/mp4;codecs=avc1.640028,mp4a.40.2',
+    'video/mp4;codecs=avc1.4d002a,mp4a.40.2',
+    'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
+    'video/mp4;codecs=avc3.640028,mp4a.40.2',
+    'video/mp4;codecs=avc1.640028,opus',
+    'video/mp4;codecs=avc1,opus',
+    'video/mp4',
+    'video/webm;codecs=vp9,opus',
+    'video/webm',
   ];
+  const extOf = (mime) => (/^video\/webm/i.test(mime) ? '.webm' : '.mp4');
+  const containerOf = (mime) => (extOf(mime) === '.mp4' ? 'video/mp4' : 'video/webm');
+  const videoOnly = (mime) => mime.replace(/,\s*(mp4a[^,;]*|opus)/i, '');
+  const supported = () => (window.MediaRecorder ? TYPES.filter((t) => MediaRecorder.isTypeSupported(t)) : []);
+
+  // The type it would write: [mime, '.mp4' | '.webm'], or nothing if the browser cannot record.
+  function pickType(canvas) {
+    const t = canvas && canvas.captureStream && supported()[0];
+    return t && [t, extOf(t)];
+  }
+  // A MediaRecorder for stream: each type the browser claims in turn, until one
+  // constructs (a codec string can pass isTypeSupported and still be refused here).
+  // With no audio track the audio codec is left out. Gives { rec, mime, ext, webm }.
+  function makeRecorder(stream, opts) {
+    const audio = stream.getAudioTracks().length > 0;
+    let err = null;
+    for (const t of supported()) {
+      const mime = audio ? t : videoOnly(t);
+      try {
+        const rec = new MediaRecorder(stream, Object.assign({ mimeType: mime }, opts));
+        return { rec, mime, ext: extOf(mime), webm: extOf(mime) === '.webm' };
+      } catch (e) { err = e; }
+    }
+    throw err || new Error('This browser cannot record video.');
+  }
+  // The finished file: typed by the container MediaRecorder actually wrote (its mimeType
+  // once started, else what was asked), so a .mp4 name is never given WebM bytes unnoticed.
+  function finish(chunks, r) {
+    return new Blob(chunks, { type: containerOf(r.rec.mimeType || r.mime) });
+  }
+  // file with the extension of what blob really is.
+  const named = (file, blob) => file.replace(/\.(mp4|webm)$/, '') + extOf(blob.type);
+  const WEBM_NOTE = 'This browser cannot write MP4, so the file is WebM.';
+
   const PREROLL = 600; // ms for the clips to reach their starting frames before recording
 
   let job = null;
 
-  // Shared with the live recorder (record.js).
-  function pickType(canvas) {
-    return window.MediaRecorder && canvas.captureStream && TYPES.find((t) => MediaRecorder.isTypeSupported(t[0]));
-  }
+  // Shared with the live recorder (record.js), as are pickType, makeRecorder, finish and named.
   function download(blob, file) {
     const link = document.createElement('a');
     link.href = URL.createObjectURL(blob);
@@ -34,7 +73,11 @@
 
   MV.exporter = {
     pickType,
+    makeRecorder,
+    finish,
+    named,
     download,
+    WEBM_NOTE,
     get active() { return job; },
     last: null,   // { name, type, size, blob } of the newest export
     error: '',
@@ -49,15 +92,22 @@
       if (!pick) { this.error = 'This browser cannot record video.'; return false; }
       const picture = canvas.captureStream(60);
       const stream = new MediaStream([...picture.getVideoTracks(), ...MV.audio.stream().getAudioTracks()]);
-      const rec = new MediaRecorder(stream, { mimeType: pick[0], videoBitsPerSecond: 16e6, audioBitsPerSecond: 256e3 });
+      let made;
+      try { made = makeRecorder(stream, { videoBitsPerSecond: 16e6, audioBitsPerSecond: 256e3 }); } catch (e) {
+        for (const t of picture.getTracks()) t.stop();
+        this.error = 'Could not record: ' + ((e && e.message) || e);
+        return false;
+      }
+      const rec = made.rec;
       const chunks = [];
-      const file = name + (whole ? '' : '_' + stamp(a) + '_to_' + stamp(b)) + pick[1];
+      const file = name + (whole ? '' : '_' + stamp(a) + '_to_' + stamp(b)) + made.ext;
       rec.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
       rec.onstop = () => {
         for (const t of picture.getTracks()) t.stop();
-        const blob = new Blob(chunks, { type: pick[0].split(';')[0] });
-        this.last = { name: file, type: blob.type, size: blob.size, blob };
-        download(blob, file);
+        const blob = finish(chunks, made);
+        const saved = named(file, blob);
+        this.last = { name: saved, type: blob.type, size: blob.size, blob };
+        download(blob, saved);
       };
       MV.audio.pause();
       MV.audio.seek(a);
@@ -65,7 +115,7 @@
       // The file is the song at its own speed: the transport speed is 1× while exporting and comes back after.
       const speed = MV.audio.speed;
       MV.audio.setSpeed(1);
-      job = { a, b, rec, file, speed, running: false, began: performance.now(), video: picture.getVideoTracks()[0] };
+      job = { a, b, rec, file, speed, webm: made.webm, running: false, began: performance.now(), video: picture.getVideoTracks()[0] };
       return true;
     },
 
