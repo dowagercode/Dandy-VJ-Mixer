@@ -2456,10 +2456,10 @@ window.close3 = (a, b, t) => a.every((v, i) => Math.abs(v - b[i]) <= (t || 3));
 HELPERS += PLUGIN_HELPERS
 
 PLUGIN_CHECKS = [
-    ("plugins: Wave, Mirror and Tile are built-in plugins, loaded through the plugin path", """(() => { const T = MV.effects.TYPES;
+    ("plugins: Wave, Mirror and Tile (and the generators Shape, Gradient, Colour, Dither field) are built-in plugins, loaded through the plugin path", """(() => { const T = MV.effects.TYPES;
         return [MV.plugins.list().filter(p => p.builtin).map(p => p.id + '@' + p.major), ['wave', 'mirror', 'tile'].map(t => T[t].plugin), ['wave', 'mirror', 'tile'].every(t => MV.mixer.fx.hasPlugin(t)),
           MV.plugins.list().filter(p => p.error).length, MV.effects.MENU.slice(0, 6)]; })()""",
-     [["mirror@1", "tile@1", "wave@1"], ["wave@1", "mirror@1", "tile@1"], True, 0, ["transform", "feedback", "kaleido", "mirror", "tile", "wave"]]),
+     [["dither_field@1", "gradient@1", "mirror@1", "shape@1", "solid@1", "tile@1", "wave@1"], ["wave@1", "mirror@1", "tile@1"], True, 0, ["transform", "feedback", "kaleido", "mirror", "tile", "wave"]]),
     ("  ...the bundle matches plugins/builtin/*.mvplug.json", lambda: subprocess.run([sys.executable, os.path.join(ROOT, "tools", "bundle_plugins.py"), "--check"], capture_output=True).returncode == 0, True),
     ("bad manifests are refused, each with a message saying why", """[
         plugErr('{not json'), plugErr(okPlug({format: 2})), plugErr(okPlug({id: 'Bad-Id'})), plugErr(okPlug({id: 'swirl2'})), plugErr(okPlug({extra: 1})),
@@ -2484,7 +2484,7 @@ PLUGIN_CHECKS = [
         const t = rows.find(r => r.dataset.plugin === 'plasma'); return [rows.length, t.querySelector('.dname').textContent, t.querySelector('.hint').textContent, !!t.querySelector('button'),
           !rows.find(r => r.dataset.plugin === 'wave').querySelector('button'), /Plasma 1\\.0\\.0 loaded \\(generator\\)/.test(document.getElementById('plugNote').textContent),
           MV.plugins.list().filter(p => p.error).length, !!document.getElementById('p-plug.soft_add.gain')]; })()""",
-     [8, "Plasma", "generator · 1.0.0 · Music Video Engine examples", True, True, True, 0, True]),
+     [12, "Plasma", "generator · 1.0.0 · Music Video Engine examples", True, True, True, 0, True]),
     ("an effect plugin draws what its shader says (an inverter: 255 minus the picture)", """(() => {
         MV.plugins.load(JSON.stringify(okPlug({id: 'xinv', name: 'X invert', params: [{id: 'k', min: 0, max: 1, def: 1}],
           glsl: ['vec4 effect(vec2 uv) {', '  vec4 c = texture(uSrc, uv);', '  return vec4(mix(c.rgb, 1.0 - c.rgb, p_k), c.a);', '}']})));
@@ -2523,6 +2523,79 @@ PLUGIN_CHECKS = [
     ("  ...its picture follows its own clock, and its settings change it", FRAMES % """(() => { const o = oid(8), v = obj(8).video; MV.params.setOpt('fx.master', false); MV.params.setOpt('trails1.on', false); MV.mixer.setValue(o + '.gen.beat', 0); const at = (t) => { v.currentTime = t; MV.mixer.tick(); MV.mixer.tick(); return pxAt(400, 300); };
         const a = at(0), b = at(5); MV.mixer.setValue(o + '.gen.palette', 3); const c = at(0);
         return [close3(a, b, 6), c[0] === c[1] && c[1] === c[2], !!v.mvGen, v.duration]; })()""", [False, True, True, 16]),
+    ("built-in generators: Shape, Gradient, Colour and Dither field load, first in the Generator menu and the palette", """(() => { MV.palette.open(); const box = document.activeElement; box.value = 'add generator'; box.dispatchEvent(new Event('input'));
+        const l = MV.palette.labels().filter(x => /^Add generator: /.test(x)).map(x => x.replace(/ to pad \\d+$/, '')).sort(); MV.palette.close();
+        return [MV.plugins.generators().map(p => p.id), Array.from(document.querySelectorAll('.padcard select.genpick option')).map(o => o.value), l,
+          ['shape', 'gradient', 'solid', 'dither_field'].map(id => MV.plugins.get(id).builtin && !MV.plugins.get(id).error && !!MV.clips.pool.get('gen:' + id))]; })()""",
+     [["shape", "gradient", "solid", "dither_field", "plasma"], ["", "shape", "gradient", "solid", "dither_field", "plasma"],
+      ["Add generator: Colour", "Add generator: Dither field", "Add generator: Gradient", "Add generator: Plasma", "Add generator: Shape"], [True, True, True, True]]),
+    ("  ...each draws what it should: a filled circle lit in the middle and see-through outside, an outline see-through in the middle, thicker lights more", """(() => {
+        window.gp = (id, over, w, h) => { const pl = MV.plugins.get(id); const p = {}; for (const s of pl.params) p[s.id] = s.def; Object.assign(p, over || {}); w = w || 320; h = h || 180;
+          const px = MV.mixer.fx.genPicture(id, p, 1, w, h); const at = (x, y) => Array.from(px.slice((y * w + x) * 4, (y * w + x) * 4 + 4));
+          let lit = 0; for (let i = 3; i < px.length; i += 4) if (px[i] > 127) lit++; return { at, lit, px }; };
+        const fill = gp('shape'), ring = gp('shape', {thick: 6}), ring2 = gp('shape', {thick: 12}); const near = (a, b) => a.every((v, i) => Math.abs(v - b[i]) <= 3);
+        const shapes = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(s => gp('shape', {shape: s}).lit);
+        const tiles = gp('shape', {nx: 4, ny: 2, size: 0.5});
+        const bg = gp('shape', {bg: 1, bg_col_v: 1, bg_col_s: 0});
+        return [near(fill.at(160, 90), [255, 79, 163, 255]), fill.at(4, 4)[3], Math.abs(fill.lit - Math.PI * 45 * 45) < 150, ring.at(160, 90)[3], ring.at(160, 90 - 43)[3] > 200,
+          ring.lit < fill.lit / 2 && ring2.lit > ring.lit * 1.6, shapes.every(n => n > 100), new Set(shapes).size === 11, tiles.at(40, 45)[3], tiles.at(80, 45)[3], near(bg.at(4, 4), [255, 255, 255, 255]), MV.mixer.fx.error()]; })()""",
+     [True, 0, True, 0, True, True, True, True, 255, 0, True, 0]),
+    ("  ...a gradient's ends are its colours (set by their sliders), three stops pass through the middle one, Colour is solid, bands dither", """(() => { const near = (a, b) => a.every((v, i) => Math.abs(v - b[i]) <= 4);
+        const g = gp('gradient', {c1_h: 0, c1_s: 1, c1_v: 1, c2_h: 2 / 3, c2_s: 1, c2_v: 1}); const g3 = gp('gradient', {stops: 1, c3_h: 1 / 3, c3_s: 1, c3_v: 1});
+        const v = gp('gradient', {angle: 90}); const s = gp('solid', {col_h: 1 / 3, col_s: 0.5, col_v: 0.5, opacity: 0.5});
+        const hard = gp('gradient', {steps: 4, dither: 0}), dith = gp('gradient', {steps: 4, dither: 1});
+        const colsOf = (r) => { const set = new Set(); for (let x = 0; x < 320; x++) set.add(r.at(x, 90).slice(0, 3).join()); return set.size; };
+        const rowOf = (r) => { const out = []; for (let x = 0; x < 320; x++) out.push(r.at(x, 90).slice(0, 3).join()); return out.join('|'); };
+        return [near(g.at(0, 90), [255, 0, 0, 255]), near(g.at(319, 90), [0, 0, 255, 255]), near(g3.at(160, 90), [43, 26, 255, 255]), near(g3.at(319, 90), [0, 255, 0, 255]),
+          near(v.at(160, 179), [255, 79, 163, 255]) && near(v.at(160, 0), [43, 26, 255, 255]), near(s.at(10, 10), [64, 128, 64, 128]) && near(s.at(300, 170), [64, 128, 64, 128]),
+          colsOf(hard), colsOf(dith) <= 4 && rowOf(hard) !== rowOf(dith) || [colsOf(dith)]]; })()""",
+     [True, True, True, True, True, True, 4, True]),
+    ("  ...a dither field lights its pattern between its two colours by the level", """(() => { const L = [255, 79, 163], D = [26, 16, 51];
+        const count = (r) => { let l = 0, d = 0, o = 0; for (let i = 0; i < r.px.length; i += 4) { const c = [r.px[i], r.px[i + 1], r.px[i + 2]]; if (c.every((v, k) => Math.abs(v - L[k]) <= 2)) l++; else if (c.every((v, k) => Math.abs(v - D[k]) <= 2)) d++; else o++; } return [l, d, o]; };
+        const half = count(gp('dither_field', {source: 0, level: 0.5})), none = count(gp('dither_field', {source: 0, level: 0})), all = count(gp('dither_field', {source: 0, level: 1}));
+        const grad = gp('dither_field'); const lefty = count({px: grad.px.slice(0, 320 * 4)});
+        return [half[0] > 20000 && half[1] > 20000, half[2], none[0], all[1], grad.at(2, 90).slice(0, 3).join() === D.join() && grad.at(317, 90).slice(0, 3).join() === L.join()]; })()""",
+     [True, 0, 0, 0, True]),
+    ("adding a generator from an empty pad: ◇ opens a menu of the generators, Shape goes on the pad and shows", WAIT % """(window._ge || (window._ge = (hideAll(), MV.mixer.tick(), (() => {
+        const b = pad(11).querySelector('.pgen'); b.click(); const m = document.getElementById('genmenu');
+        window._gem = [!!b && !MV.clips.pads[11], !m.hidden, Array.from(m.querySelectorAll('button')).map(x => x.dataset.gen)]; m.querySelector('[data-gen=shape]').click(); window._gem.push(m.hidden);
+        pad(12).dispatchEvent(new MouseEvent('contextmenu', {bubbles: true, cancelable: true, clientX: 50, clientY: 50})); window._gem.push(!m.hidden, MV.clips.selectedPad);
+        window.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true})); window._gem.push(m.hidden); MV.clips.selectPad(11); })(), 1)),
+        MV.clips.pads[11] && MV.clips.pads[11].clip === 'gen:shape' && MV.mixer.fx.drawn().includes(oid(11)))""", True),
+    ("  ...(the menu; right-click on an empty pad opens it too)", "window._gem", [True, True, ["shape", "gradient", "solid", "dither_field", "plasma"], True, True, 12, True]),
+    ("a colour param is one row with a swatch over three MIDI-learnable sliders, and the shader gets it in RGB", FRAMES % """(() => { const o = oid(11); MV.params.setOpt('dither.on', false); MV.clips.selectObject(o); MV.mixer.select(o); MV.mixer.openCard(o, 'gen'); MV.mixer.tick();
+        const ids = MV.clips.genParams(o); const g = document.querySelector('#groups .group[data-target=' + o + ']'); const card = Array.from(g.querySelectorAll('.fxcard')).find(c => c.dataset.uid === 'gen');
+        const crow = card.querySelector('.crow'); const pick = crow && crow.querySelector('input[type=color]'); const before = pick && pick.value;
+        const id = o + '.gen.col_a_h'; MV.midi.toggleLearn(id); MV.midi.inject('Test Knobs', [0xb0, 34, 64]); const map = MV.midi.describe(id); MV.midi.unmap(id);
+        const subs = Array.from(crow.parentElement.querySelectorAll('.csub input[type=range]')).map(r => r.id.replace('p-' + o + '.gen.', ''));
+        const learns = Array.from(crow.parentElement.querySelectorAll('.csub .learn')).length;
+        pick.value = '#00ff00'; pick.dispatchEvent(new Event('input', {bubbles: true})); MV.mixer.tick(); MV.mixer.tick();
+        const v = (k) => Math.round(MV.mixer.values[o + '.gen.col_a_' + k] * 1000) / 1000;
+        crow.querySelector('.cmore').click(); const open = getComputedStyle(crow.parentElement.querySelector('.csub')).display !== 'none';
+        return [['col_a_h', 'col_a_s', 'col_a_v', 'col_b_h', 'bg_col_v'].every(k => ids.includes(o + '.gen.' + k)), MV.params.target(id).type, before, crow.querySelector('label').textContent,
+          map, subs, learns, [v('h'), v('s'), v('v')], close3(pxAt(640, 360), [0, 255, 0], 6) || pxAt(640, 360), pxAt(60, 60).every(x => x < 10), open, MV.arr.label(id).replace(/^Object \\d+ /, ''), MV.mixer.fx.error()]; })()""",
+     [True, "slider", "#ff4fa3", "Colour", "Test Knobs: CC 34 (ch 1)", ["col_a_h", "col_a_s", "col_a_v"], 3, [0.333, 1, 1], True, True, True, "Colour hue", 0]),
+    ("  ...thickness above 0 is an outline: the middle goes see-through and a thin edge stays lit", FRAMES % """(() => { const o = oid(11);
+        const run = () => { MV.mixer.tick(); MV.mixer.tick(); let first = -1, n = 0; for (let y = 360; y < 640; y++) { const lit = pxAt(640, y)[1] > 128; if (lit) { if (first < 0) first = y; n++; } } return [first, n]; };
+        const filled = run(); MV.mixer.setValue(o + '.gen.thick', 10); const thin = run(); MV.mixer.setValue(o + '.gen.thick', 30); const thick = run(); MV.mixer.setValue(o + '.gen.thick', 0);
+        return [filled[0], filled[1] > 150, thin[0] > 500, thin[1] >= 7 && thin[1] <= 13 || thin, thick[1] >= 26 && thick[1] <= 34 || thick]; })()""",
+     [360, True, True, True, True]),
+    ("  ...its pattern menu picks the dither its fill uses", FRAMES % """(() => { const o = oid(11); MV.mixer.setValue(o + '.gen.fill', 2); MV.mixer.setValue(o + '.gen.level', 0.5);
+        const g = document.querySelector('#groups .group[data-target=' + o + ']'); const card = Array.from(g.querySelectorAll('.fxcard')).find(c => c.dataset.uid === 'gen');
+        const sel = card.querySelector('.patrow select'); const col = () => { MV.mixer.tick(); MV.mixer.tick(); const out = []; for (let y = 340; y < 372; y++) out.push(pxAt(641, y)[2] > 128 ? 1 : 0); return out.join(''); };
+        const a = col(); const first = sel.value; sel.value = 'linesH'; sel.dispatchEvent(new Event('change')); const b = col();
+        const r = [first, MV.params.opt(o + '.gen.pat'), MV.clips.state().find(s => s.id === o).gen.pat, /1/.test(a) && /0/.test(a) || a, a !== b || b, !!card.querySelector('.pathint').textContent, MV.mixer.fx.error()];
+        MV.clips.hide(o); return r; })()""",
+     ["bayer4", "linesH", "linesH", True, True, True, 0]),
+    ("colour params, generators with a pattern, and their limits are checked", """(() => { const gen = (o) => okPlug(Object.assign({kind: 'generator', glsl: 'vec4 generate(vec2 uv) { return vec4(p_c, 1.0); }'}, o));
+        const cols = (n) => Array.from({length: n}, (_, i) => ({id: 'c' + 'abcdefghijklmnop'[i], type: 'color'}));
+        const errs = [plugErr(gen({params: [{id: 'c', type: 'color', def: '#12'}]})), plugErr(gen({params: [{id: 'c', type: 'color', min: 0}]})), plugErr(gen({params: cols(14)})),
+          plugErr(gen({params: [{id: 'c', type: 'color'}, {id: 'c_h', min: 0, max: 1, def: 0}]})), plugErr(okPlug({kind: 'blend', pattern: true, glsl: 'vec3 blend(vec3 d, vec3 s, float a) { return s; }'}))].map(m => String(m).replace(/:.*$/s, ''));
+        const ok = plugErr(gen({params: [{id: 'c', label: 'Tint', type: 'color', def: '#ff0000'}, {id: 'k', min: 0, max: 1, def: 1}], main: ['c'], pattern: true})); const pl = MV.plugins.get('xtest');
+        const px = MV.mixer.fx.genPicture('xtest', {c_h: 2 / 3, c_s: 1, c_v: 1}, 1, 8, 8); const r = [ok, pl.params.map(s => s.id + ':' + s.label), pl.main, pl.colors.map(c => c.id + c.def), pl.pattern, Array.from(px.slice(0, 4))];
+        MV.plugins.remove('xtest'); return errs.concat([r]); })()""",
+     ["params[0] (c)", "params[0] (c)", "\"params\" make 42 sliders; at most 40 (a colour counts as three).", "Two params have the id \"c_h\".", "\"pattern\" is for effects and generators (a frame always has its object's pattern).",
+      ["loaded", ["c_h:Tint hue", "c_s:Tint saturation", "c_v:Tint brightness", "k:k"], ["c_h", "c_s", "c_v"], ["c#ff0000"], True, [0, 0, 255, 255]]]),
     ("a blend plugin is in every blend menu under Plugins, and draws its formula (backdrop + layer × gain)", WAIT % """(window._pb || (window._pb = (MV.clips.hide(oid(8)), MV.params.setOpt('trails1.on', false), MV.mixer.takeFiles([vid('cdst')], {pad: 9}), MV.mixer.takeFiles([vid('csrc')], {pad: 10}), 1)),
         !!obj(9) && !!obj(10) && (shownNow(9) || MV.clips.show(oid(9)), shownNow(10) || (MV.clips.show(oid(10)), MV.layers.toFront(oid(10))), MV.mixer.tick(), obj(10).video.readyState >= 2 && obj(9).video.readyState >= 2 && MV.mixer.fx.drawn().join() === [oid(9), oid(10)].join()))""", True),
     ("  ...the pixels match", FRAMES % """(() => { const o = oid(10), d0 = oid(9); MV.params.setOpt('fx.master', false); MV.params.setOpt('dither.on', false);
@@ -2571,16 +2644,19 @@ PLUGIN_CHECKS = [
           !MV.effects.find('mix', 'trails1').missing, MV.clips.pads[8].clip === 'gen:plasma', MV.clips.pool.has('gen:plasma'), MV.params.opt(o + '.blend') === 'plugin:soft_add',
           MV.params.opt(o + '.frame.plugin') === 'stripes', MV.mixer.values[oid(8) + '.gen.palette'] === 3, MV.mixer.values['plug.soft_add.gain'] === 1]; window._prr = r; return r.every(x => x); })()""", True),
     ("  ...(which part)", "window._prr", [True] * 10),
+    ("  ...the Shape pad keeps its generator, colour, fill and dither pattern", WAIT % """(() => { const o = oid(11); const v = (k) => MV.mixer.values[o + '.gen.' + k];
+        return MV.clips.pads[11].clip === 'gen:shape' && Math.abs(v('col_a_h') - 1 / 3) < 1e-3 && v('col_a_s') === 1 && v('fill') === 2 && MV.params.opt(o + '.gen.pat') === 'linesH'
+          && (() => { const g = document.querySelector('#groups .group[data-target=' + o + ']'); const c = g && Array.from(g.querySelectorAll('.fxcard')).find(c => c.dataset.uid === 'gen'); return !!c && c.querySelector('.patrow select').value === 'linesH' && c.querySelector('.crow input[type=color]').value === '#00ff00'; })(); })()""", True),
     ("  ...the generator plays after the reload", WAIT % """(window._pr || (window._pr = (hideAll(), MV.clips.showPad(8), 1)), MV.mixer.fx.drawn().includes(oid(8)) && MV.mixer.fx.probe() > 0.05)""", True),
     ("a plugin missing at load: its effect waits as a placeholder with its settings, and comes back when it is loaded", "(MV.clips.hide(oid(8)), MV.plugins.remove('trails'))", True),
     ("  ...reload", lambda: RELOAD[0](), True),
     ("  ...placeholder after the reload", """(() => { const i = MV.effects.find('mix', 'trails1'); return [!!i && i.missing, i && i.held.decay, !!MV.params.specs['trails1.decay'],
         MV.params.opt('fx.chain.mix').find(e => e.uid === 'trails1').held.decay, /trails@1/.test(document.getElementById('plugList').textContent)]; })()""", [True, 0.95, False, 0.95, True]),
     ("  ...loaded again", WAIT % """(window._pm || (window._pm = (MV.mixer.takeFiles([plugFile('trails')]), 1)), (() => { const i = MV.effects.find('mix', 'trails1'); return !!i && !i.missing && MV.mixer.values['trails1.decay'] === 0.95; })())""", True),
-    ("  ...tidy", FRAMES % """(() => { for (const id of ['trails1', 'dot_screen1']) MV.effects.remove('mix', id); for (const i of [10, 9, 8]) MV.clips.clearPad(i);
+    ("  ...tidy", FRAMES % """(() => { for (const id of ['trails1', 'dot_screen1']) MV.effects.remove('mix', id); for (const i of [11, 10, 9, 8]) MV.clips.clearPad(i);
         for (const p of MV.plugins.list()) MV.plugins.remove(p.id); MV.params.setOpt('fx.master', true); MV.mixer.tick();
         return [MV.plugins.list().map(p => p.id), MV.effects.chain('mix').map(x => x.uid), JSON.parse(localStorage.getItem('mv.plugins.v1')), MV.mixer.fx.error()]; })()""",
-     [["mirror", "tile", "wave"], ["feedback1", "dither1"], [], 0]),
+     [["dither_field", "gradient", "mirror", "shape", "solid", "tile", "wave"], ["feedback1", "dither1"], [], 0]),
 ]
 
 

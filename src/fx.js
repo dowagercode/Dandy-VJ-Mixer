@@ -797,7 +797,8 @@ uniform float uMid;
 uniform float uHigh;
 `;
   function plugDecls(def) {
-    return PLUG_ENV + (def.params || []).map((p) => 'uniform float p_' + p.id + ';\n').join('');
+    return PLUG_ENV + (def.params || []).map((p) => 'uniform float p_' + p.id + ';\n').join('')
+      + (def.colors || []).map((c) => 'uniform vec3 p_' + c.id + ';\n').join('');
   }
   const PLUG_FX_HEAD = `#version 300 es
 precision highp float;
@@ -948,6 +949,36 @@ float patternLit(float v, vec2 cell) {
       f('uHigh', env.high);
       f('uClipTime', clipTime || 0);
       for (const s of pl.def.params) f('p_' + s.id, plugValue(s, p ? p[s.id] : s.def));
+      // A colour param: its hue, saturation and brightness sliders as one RGB vec3.
+      for (const c of pl.def.colors || []) {
+        const loc = u['p_' + c.id];
+        if (!loc) continue;
+        const part = (k) => { const s = pl.def.params.find((x) => x.id === c.id + '_' + k); return plugValue(s, p ? p[s.id] : s.def); };
+        const rgb = MV.plugins.hsv2rgb(part('h'), Math.max(0, Math.min(1, part('s'))), Math.max(0, Math.min(1, part('v'))));
+        gl.uniform3f(loc, rgb[0], rgb[1], rgb[2]);
+      }
+    }
+    // A generator's dither pattern by name (dither.js): sent to its buffers when it
+    // changes (or after they were let go).
+    function plugPattern(key, name) {
+      const pat = (MV.dither && (MV.dither.get(name) || MV.dither.get(MV.dither.fallback))) || null;
+      if (!pat) return;
+      const k = keep(key);
+      if (k.pat && k.patOf === pat) return;
+      setPat(key, pat);
+      k.patOf = pat;
+    }
+    function setPat(key, pat) {
+      const k = keep(key);
+      const p = k.pat || (k.pat = makePattern());
+      k.patOf = null;
+      gl.bindTexture(gl.TEXTURE_2D, p.tex);
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, pat.w * pat.tiles, pat.h, 0, gl.RED, gl.UNSIGNED_BYTE, pat.data);
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+      p.w = pat.w;
+      p.h = pat.h;
+      p.tiles = pat.tiles;
     }
     // Run an effect or generator plugin: its passes in turn, each reading the
     // last (uSrc), the input (uInput) and, with feedback, its own output from the
@@ -1814,6 +1845,7 @@ float patternLit(float v, vec2 cell) {
         env.time = t; env.beat = t * 2; env.bar = t / 2; env.bass = env.mid = env.high = 0;
         let out;
         try {
+          if (gp.def.pattern) plugPattern(key, null);
           out = plugRun(gp, key, null, sz, T, p, false, t);
         } finally {
           Object.assign(env, saved);
@@ -1842,17 +1874,7 @@ float patternLit(float v, vec2 cell) {
 
       // Give a Dither instance (or an object's frame, 'o2:frame') its pattern.
       // pat: { w, h, tiles, data } with one byte per pixel, tiles side by side.
-      setPattern(key, pat) {
-        const k = keep(key);
-        const p = k.pat || (k.pat = makePattern());
-        gl.bindTexture(gl.TEXTURE_2D, p.tex);
-        gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
-        gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, pat.w * pat.tiles, pat.h, 0, gl.RED, gl.UNSIGNED_BYTE, pat.data);
-        gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
-        p.w = pat.w;
-        p.h = pat.h;
-        p.tiles = pat.tiles;
-      },
+      setPattern(key, pat) { setPat(key, pat); },
 
       // An effect instance was removed: let its buffers and pattern go.
       forget(key) { forgetKey(key); },
@@ -2001,6 +2023,7 @@ float patternLit(float v, vec2 cell) {
             const gp = plugs.get(v.mvGen);
             if (gp && gp.def.kind === 'generator') {
               if (!o.genT || o.genT.w !== o.size.w || o.genT.h !== o.size.h) { dropTarget(o.genT); o.genT = makeTarget(false, gl.CLAMP_TO_EDGE, o.size.w, o.size.h); }
+              if (gp.def.pattern) plugPattern(o.id + ':gen', s.gen && s.gen.pat);
               o.genTex = plugRun(gp, o.id + ':gen', null, o.size, o.genT, s.gen ? s.gen.p : null, passes === 0, v.currentTime);
               o.hasFrame = true;
               o.genNow = true;

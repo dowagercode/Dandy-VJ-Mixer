@@ -13,7 +13,9 @@
 //                        by name as 'plugin:<id>'
 //             frame      a frame style, after the built-in ones, saved per object
 //                        as opt 'o<k>.frame.plugin'
-//   params    an effect's are its card's sliders ('<prefix><id><n>.<param>', as
+//   params    sliders, switches, choices and colours (a colour is three sliders,
+//             '<id>_h' / '_s' / '_v', and one vec3 uniform p_<id> in RGB).
+//             An effect's are its card's sliders ('<prefix><id><n>.<param>', as
 //             any effect's); a generator's are its object's ('o<k>.gen.<param>');
 //             a blend's or frame's are one set for the page ('plug.<id>.<param>',
 //             in Setup). All go through params.js: MIDI map, automation and
@@ -41,7 +43,7 @@
     file: 64 * 1024,   // characters in the whole file
     glsl: 16000,       // characters in one pass
     passes: 4,
-    params: 24,
+    params: 40,        // sliders, a colour counting as three
     choices: 16,
     main: 4,
     text: 300,         // name, author, about, ...
@@ -54,6 +56,9 @@
   const PARAM_ID = /^[a-z][a-z0-9_]{0,23}$/;
   const VERSION = /^(\d{1,4})\.(\d{1,4})\.(\d{1,4})$/;
   const TOP = ['format', 'id', 'name', 'version', 'author', 'kind', 'about', 'license', 'url', 'params', 'main', 'feedback', 'pattern', 'glsl', 'passes', 'length'];
+  // A colour's id leaves room for its sliders' _h / _s / _v.
+  const COLOR_ID = /^[a-z][a-z0-9_]{0,21}$/;
+  const HEX = /^#?([0-9a-f]{6}|[0-9a-f]{3})$/i;
   const PARAM = ['id', 'label', 'type', 'min', 'max', 'def', 'curve', 'anchor', 'unit', 'choices', 'integer'];
   // The function each kind's GLSL must define (checked before compiling, to say so plainly).
   const ENTRY = {
@@ -84,6 +89,117 @@
     });
   }
 
+  // ---- colours ------------------------------------------------------------------
+  // A colour param is kept as hue, saturation and brightness (0..1 each), so each
+  // part is an ordinary slider (MIDI map, automation, modulation); the shader gets
+  // it in RGB as one vec3.
+  function hsv2rgb(h, s, v) {
+    h = (((h % 1) + 1) % 1) * 6;
+    const f = (n) => { const k = (n + h) % 6; return v - v * s * Math.max(0, Math.min(k, 4 - k, 1)); };
+    return [f(5), f(3), f(1)];
+  }
+  function rgb2hsv(r, g, b) {
+    const mx = Math.max(r, g, b), mn = Math.min(r, g, b), d = mx - mn;
+    let h = 0;
+    if (d > 0) h = mx === r ? ((g - b) / d) % 6 : mx === g ? (b - r) / d + 2 : (r - g) / d + 4;
+    return [(((h / 6) % 1) + 1) % 1, mx > 0 ? d / mx : 0, mx];
+  }
+  function hexToRgb(hex) {
+    const m = typeof hex === 'string' ? HEX.exec(hex) : null;
+    if (!m) return null;
+    let x = m[1];
+    if (x.length === 3) x = x.replace(/./g, (c) => c + c);
+    return [0, 2, 4].map((i) => parseInt(x.slice(i, i + 2), 16) / 255);
+  }
+  function rgbToHex(c) { return '#' + c.map((v) => Math.round(Math.max(0, Math.min(1, v)) * 255).toString(16).padStart(2, '0')).join(''); }
+  // A slider id that is part of a colour: the colour's three slider ids, else null.
+  function colorIds(id) {
+    const s = P.specs[id];
+    if (!s || !s.part) return null;
+    const b = id.slice(0, -2);
+    return [b + '_h', b + '_s', b + '_v'];
+  }
+  // The colour a slider is part of, as '#rrggbb' (effective values), or null.
+  function colorHex(id) {
+    const ids = colorIds(id);
+    if (!ids || !ids.every((k) => P.specs[k])) return null;
+    return rgbToHex(hsv2rgb(P.values[ids[0]], P.values[ids[1]], P.values[ids[2]]));
+  }
+  // One row for a colour: its name, its value, a swatch (the browser's colour
+  // picker) and HSV, which shows its three sliders (always shown in MIDI map mode,
+  // so each can be learnt). Picking a colour sets the sliders as a hand would.
+  const swatches = new Set();
+  function colorRow(id, subRows) {
+    const ids = colorIds(id);
+    const sp = P.specs[ids[0]];
+    const row = document.createElement('div');
+    row.className = 'row crow';
+    const label = document.createElement('label');
+    label.textContent = sp.colorLabel || sp.label;
+    const pick = document.createElement('input');
+    pick.type = 'color';
+    pick.className = 'cswatch';
+    pick.id = 'c-' + id.slice(0, -2);
+    pick.title = 'Pick a colour (it sets this colour\'s hue, saturation and brightness sliders)';
+    label.htmlFor = pick.id;
+    const hex = document.createElement('output');
+    const more = document.createElement('button');
+    more.className = 'btn sm cmore';
+    more.textContent = 'HSV';
+    more.title = 'Show or hide this colour\'s hue, saturation and brightness sliders (each can be MIDI-mapped, automated and modulated)';
+    const box = document.createElement('div');
+    box.className = 'csub';
+    for (const r of subRows) box.append(r);
+    more.addEventListener('click', () => { const on = box.classList.toggle('open'); more.classList.toggle('on', on); });
+    const paint = () => {
+      const c = colorHex(id);
+      if (!c) return;
+      if (pick.value !== c && document.activeElement !== pick) pick.value = c;
+      if (hex.textContent !== c) hex.textContent = c;
+    };
+    pick.addEventListener('input', () => {
+      const rgb = hexToRgb(pick.value);
+      if (!rgb) return;
+      const [h, s, v] = rgb2hsv(rgb[0], rgb[1], rgb[2]);
+      // Black has no hue or saturation, a grey no hue: those sliders stay put.
+      if (v > 0 && s > 0) P.set(ids[0], h);
+      if (v > 0) P.set(ids[1], s);
+      P.set(ids[2], v);
+      if (MV.midi) for (const k of ids) MV.midi.touched(k);
+      if (hex.textContent !== pick.value) hex.textContent = pick.value;
+    });
+    swatches.add({ el: row, paint });
+    paint();
+    row.append(label, hex, pick, more);
+    const wrap = document.createElement('div');
+    wrap.className = 'cgroup';
+    wrap.append(row, box);
+    return wrap;
+  }
+  // Swatches follow their sliders (MIDI, automation, modulation): main.js calls
+  // this a few times a second.
+  function paintSwatches() {
+    for (const sw of swatches) {
+      if (!sw.el.isConnected) { swatches.delete(sw); continue; }
+      sw.paint();
+    }
+  }
+  // Slider rows for full slider ids, a colour's three (in order) as one colour row
+  // with them under it.
+  function rows(ids) {
+    const out = [];
+    for (let i = 0; i < ids.length; i++) {
+      const id = ids[i];
+      if (!P.specs[id]) continue;
+      const c = P.specs[id].part === 'h' ? colorIds(id) : null;
+      if (c && ids[i + 1] === c[1] && ids[i + 2] === c[2] && P.specs[c[1]] && P.specs[c[2]]) {
+        out.push(colorRow(id, c.map((k) => P.row(k))));
+        i += 2;
+      } else out.push(P.row(id));
+    }
+    return out;
+  }
+
   // ---- checking a manifest ------------------------------------------------------
 
   function fail(msg) { throw new Error(msg); }
@@ -107,7 +223,23 @@
     if (typeof q.id !== 'string' || !PARAM_ID.test(q.id)) fail(where + ': "id" must be lowercase letters, digits or _, starting with a letter (at most 24).');
     const label = q.label == null ? q.id : text(q, 'label');
     const type = q.type == null ? 'slider' : q.type;
-    if (!['slider', 'switch', 'choice'].includes(type)) fail(where + ' (' + q.id + '): "type" must be slider, switch or choice.');
+    if (!['slider', 'switch', 'choice', 'color'].includes(type)) fail(where + ' (' + q.id + '): "type" must be slider, switch, choice or color.');
+    if (type === 'color') {
+      // Three sliders (hue, saturation, brightness) and the RGB uniform p_<id>.
+      if (!COLOR_ID.test(q.id)) fail(where + ' (' + q.id + '): a colour\'s "id" is at most 22 long (its sliders add _h, _s and _v).');
+      for (const k of Object.keys(q)) if (!['id', 'label', 'type', 'def'].includes(k)) fail(where + ' (' + q.id + '): a colour takes id, label, type and def, not "' + k + '".');
+      const rgb = q.def == null ? [1, 1, 1] : hexToRgb(q.def);
+      if (!rgb) fail(where + ' (' + q.id + '): a colour\'s "def" is a hex colour such as "#ff8800".');
+      const hsv = rgb2hsv(rgb[0], rgb[1], rgb[2]);
+      const name = label || q.id;
+      const pct = unitFormat('{pct}');
+      const fmts = [(v) => Math.round(v * 360) + '°', pct, pct];
+      const specs = ['h', 's', 'v'].map((p, k) => ({
+        id: q.id + '_' + p, label: name + ' ' + ['hue', 'saturation', 'brightness'][k], type: 'slider',
+        min: 0, max: 1, def: hsv[k], fmt: fmts[k], color: q.id, part: p, colorLabel: name,
+      }));
+      return { color: q.id, label: name, def: rgbToHex(rgb), specs };
+    }
     const spec = { id: q.id, label: label || q.id, type };
     if (type === 'switch') {
       const def = q.def == null ? 0 : q.def === true ? 1 : q.def === false ? 0 : q.def;
@@ -173,31 +305,47 @@
     const pl = {
       id: m.id, name, version, major: +ver[1], ref: m.id + '@' + +ver[1], kind,
       author: text(m, 'author'), about: text(m, 'about'), license: text(m, 'license'), url: text(m, 'url'),
-      params: [], main: [], feedback: false, pattern: false, glsl: [], length: 16,
+      params: [], colors: [], main: [], feedback: false, pattern: false, glsl: [], length: 16,
     };
+    // Each entry's slider ids (a colour has three), for "main".
+    const entries = [];
     if (m.params != null) {
       if (!Array.isArray(m.params) || m.params.length > LIMIT.params) fail('"params" must be a list of at most ' + LIMIT.params + '.');
       const seen = new Set();
-      m.params.forEach((q, i) => {
-        const s = checkParam(q, i, kind);
+      const take = (s) => {
         if (seen.has(s.id)) fail('Two params have the id "' + s.id + '".');
         if (s.id === 'on' || s.id === 'pat') fail('"' + s.id + '" is kept for the card\'s own switch and pattern.');
         seen.add(s.id);
         pl.params.push(s);
+      };
+      m.params.forEach((q, i) => {
+        const s = checkParam(q, i, kind);
+        if (s.color) {
+          if (seen.has(s.color)) fail('Two params have the id "' + s.color + '".');
+          seen.add(s.color);
+          s.specs.forEach(take);
+          pl.colors.push({ id: s.color, label: s.label, def: s.def });
+          entries.push([s.color, s.specs.map((x) => x.id)]);
+        } else {
+          take(s);
+          entries.push([s.id, [s.id]]);
+        }
       });
+      if (pl.params.length > LIMIT.params) fail('"params" make ' + pl.params.length + ' sliders; at most ' + LIMIT.params + ' (a colour counts as three).');
     }
+    const ofEntry = (id) => { const e = entries.find((x) => x[0] === id); return e ? e[1] : null; };
     if (m.main != null) {
       if (!Array.isArray(m.main) || m.main.length > LIMIT.main) fail('"main" must list at most ' + LIMIT.main + ' param ids.');
-      for (const id of m.main) if (!pl.params.some((s) => s.id === id)) fail('"main" names "' + id + '", which is not one of the params.');
-      pl.main = m.main.slice();
-    } else pl.main = pl.params.slice(0, 3).map((s) => s.id);
+      for (const id of m.main) if (!ofEntry(id)) fail('"main" names "' + id + '", which is not one of the params.');
+      pl.main = [].concat(...m.main.map(ofEntry));
+    } else pl.main = [].concat(...entries.slice(0, 3).map((e) => e[1]));
     for (const k of ['feedback', 'pattern']) {
       if (m[k] == null) continue;
       if (typeof m[k] !== 'boolean') fail('"' + k + '" is true or false.');
       pl[k] = m[k];
     }
     if (pl.feedback && kind !== 'effect' && kind !== 'generator') fail('"feedback" is for effects and generators.');
-    if (pl.pattern && kind !== 'effect') fail('"pattern" is for effects (a frame always has its object\'s pattern).');
+    if (pl.pattern && kind !== 'effect' && kind !== 'generator') fail('"pattern" is for effects and generators (a frame always has its object\'s pattern).');
     if (m.length != null) {
       if (kind !== 'generator') fail('"length" is for generators.');
       if (!isNum(m.length) || m.length < 1 || m.length > 600) fail('"length" is seconds, 1 to 600.');
@@ -250,7 +398,7 @@
   function compile(pl) {
     if (!fx) return;
     try {
-      fx.plugin({ id: pl.id, kind: pl.kind, glsl: pl.glsl, params: pl.params, feedback: pl.feedback });
+      fx.plugin({ id: pl.id, kind: pl.kind, glsl: pl.glsl, params: pl.params, colors: pl.colors, pattern: pl.pattern, feedback: pl.feedback });
     } catch (e) {
       const err = new Error(explain(pl, e));
       err.line = lineOf(err.message);
@@ -424,8 +572,15 @@
         px = fx.genPicture(pl.id, p, 1, c.width, c.height);
       } catch (e) { px = null; }
     }
-    if (px) g.putImageData(new ImageData(new Uint8ClampedArray(px.buffer), c.width, c.height), 0, 0);
-    else { g.fillStyle = '#99a'; g.font = '14px sans-serif'; g.fillText(pl.name, 8, 50); }
+    if (px) {
+      // Laid over the dark ground, so a shape on a see-through background shows
+      // as it would over black (putImageData would leave the canvas see-through).
+      const t = document.createElement('canvas');
+      t.width = c.width;
+      t.height = c.height;
+      t.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(px.buffer), c.width, c.height), 0, 0);
+      g.drawImage(t, 0, 0);
+    } else { g.fillStyle = '#99a'; g.font = '14px sans-serif'; g.fillText(pl.name, 8, 50); }
     return c;
   }
 
@@ -438,6 +593,14 @@
     parse,
     check,
     unitFormat,
+    hsv2rgb,
+    rgb2hsv,
+    hexToRgb,
+    rgbToHex,
+    colorIds,
+    colorHex,
+    rows,
+    paintSwatches,
     load,
     remove,
     reload,
@@ -448,6 +611,13 @@
     get restoreErrors() { return restoreErrors.slice(); },
     get bundled() { return bundled; },
     list(kind) { return Array.from(registry.values()).filter((p) => !kind || p.kind === kind); },
+    // The generators for menus: the built-in ones first (Shape, Gradient, Colour,
+    // Dither field), then the loaded ones; those with a GLSL error left out.
+    generators() {
+      const first = ['shape', 'gradient', 'solid', 'dither_field'];
+      const rank = (p) => (p.builtin && first.includes(p.id) ? first.indexOf(p.id) : first.length);
+      return this.list('generator').filter((p) => !p.error).map((p, i) => [p, i]).sort((a, b) => rank(a[0]) - rank(b[0]) || a[1] - b[1]).map((x) => x[0]);
+    },
     get(id) { return registry.get(id) || null; },
     // 'id@major' for a loaded plugin id, or null.
     ref(id) { const p = registry.get(id); return p ? p.ref : null; },
