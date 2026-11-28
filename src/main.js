@@ -1351,6 +1351,7 @@
     makeGroup(camT, 'mix');
     const cc = plainCard(camT, 'camera', 'Camera', MV.scene.camIds, MV.scene.camIds);
     cc.insertBefore(MV.scene.viewButtons(), cc.children[1]);
+    cc.insertBefore(MV.snap.controls(), cc.children[2]); // snapping while dragging objects (snap.js)
     cc.insertBefore(el('p', 'hint camnote', 'The camera moves 3D layers only: 2D layers stay flat on the picture. Turn 3D on for a layer in the Layers list or its Transform card.'), cc.children[2]);
     camT.group.append(cc);
     unfold('cam', 'camera');
@@ -1728,6 +1729,7 @@
     const def = FX.switchDefault(id); // an effect's On switch, in a chain right now
     if (def != null) return !!P.opt(id, def);
     if (id === 'scene.auto') return !!P.opt(id, false);
+    if (id === 'scene.snap') return MV.snap.on();
     if (id === 'an.onsets' || id === 'an.pitch') return MV.analysis.on(id.slice(3));
     if (/^o\d+\.show$/.test(id)) return MV.clips.visible(id.slice(0, -5));
     if (/^o\d+\.frame\.on$/.test(id)) return P.values[id] >= 0.5;
@@ -2006,6 +2008,7 @@
     { label: 'Arrangement: Add pads (overdub)', id: 'arr.add' },
     { label: 'Arrangement: Loop on / off (⌘L also loops the selection)', id: 'arr.loop', keys: '⌘L' },
     { label: 'Autopilot', id: 'scene.auto' },
+    { label: 'Snap objects while dragging on / off (⌘ while dragging bypasses)', id: 'scene.snap' },
     { label: 'MIDI map mode', id: 'ui.map', keys: 'M' },
     { label: 'Modulate mode (LFO)', id: 'ui.modulate', keys: '⇧L' },
     { label: 'Macro map mode', id: 'ui.macromap', keys: '⇧K' },

@@ -169,8 +169,8 @@ CHECKS = [
     ("picture is not black", "MV.mixer.fx.probe() > 0.005", True),
     # with no clips loaded there are no objects yet: the mix, the camera, the audio amounts
     ("sliders: 18 + 7 for the camera, none for objects yet", "document.querySelectorAll('.row input[type=range]').length", 25),
-    # 42 + the pad card's + one per scene row (4) = 47, + the pad page's ▲ / ▼ + the arrangement's Loop + New
-    ("learn dots: 47 + pad page up / down + Loop + New", "document.querySelectorAll('.learn').length", 51),
+    # 42 + the pad card's + one per scene row (4) = 47, + the pad page's ▲ / ▼ + the arrangement's Loop + New, + the Camera card's Snap
+    ("learn dots: 47 + pad page up / down + Loop + New + Snap", "document.querySelectorAll('.learn').length", 52),
     # frame rate: at 5 a second, half a second makes two or three pictures, not thirty
     ("frame rate slider is on the Mix tab", "!!document.querySelector('#groups .group [id=\"p-out.fps\"]')", True),
     ("low frame rate makes fewer pictures", """new Promise(r => { MV.mixer.setValue('out.fps', 5); const p0 = MV.mixer.pictures, s0 = MV.mixer.steps; let n = 0;
@@ -1069,6 +1069,75 @@ GROUP_CHECKS = [
 
 # Clip checks: two 2-second test videos (one red, one blue) loaded as if dropped on the page:
 # pads 1 and 2, objects o1 and o2 in the 3D scene.
+# Snapping while dragging objects (snap.js): two small 2D objects (and a generator
+# for even spacing), Snap on (the rest of the run has it off, so drags are exact).
+SNAP_CHECKS = [
+    ("snap: setup (Snap on, two small objects)", FRAMES % """(() => { MV.mixer.setMode('perform'); window._snapWas = { vis: MV.clips.objectIds().filter(id => MV.clips.visible(id)), base: {} };
+        for (const id of ['o1', 'o2']) for (const k of ['x', 'y', 'z', 'rx', 'ry', 'rz', 'scale']) _snapWas.base[id + '.' + k] = MV.params.base[id + '.' + k];
+        _snapWas.d3 = ['o1', 'o2'].map(id => MV.layers.is3d(id));
+        hideAll(); MV.layers.select([]); MV.params.setOpt('scene.snap', true); MV.params.setOpt('snap.dist', 4); MV.params.setOpt('snap.grid', 0); MV.params.setOpt('snap.gridShow', 'drag');
+        window.cvr = () => document.getElementById('out').getBoundingClientRect();
+        window.sbx = (ids) => MV.scene.box(typeof ids === 'string' ? [ids] : ids);
+        window.scx = (ids) => { const b = sbx(ids); return (b[0] + b[2]) / 2; };
+        window.spos = (id, x, y, s) => { MV.clips.show(id); MV.clips.resetTransform(id); MV.layers.set3d(id, false); MV.mixer.setValue(id + '.scale', s || 0.2); MV.mixer.setValue(id + '.x', x); MV.mixer.setValue(id + '.y', y || 0); MV.mixer.tick(); };
+        window.sdrag = (id, dx, dy, o) => { const c = MV.scene.screenOf(id); sev('pointerdown', c.x, c.y); sev('pointermove', c.x + dx / 2, c.y + dy / 2, o); sev('pointermove', c.x + dx, c.y + dy, o);
+          MV.mixer.tick(); const during = MV.snap.shown; sev('pointerup', c.x + dx, c.y + dy, o); MV.mixer.tick(); return [during, MV.snap.shown]; };
+        window.s6 = (a, b) => Math.abs(a - b) < 0.6;
+        window.key = window.key || ((k, o) => window.dispatchEvent(new KeyboardEvent('keydown', Object.assign({key: k, bubbles: true}, o))));
+        spos('o1', -1.3, 0.6); spos('o2', 1, -0.6);
+        return [MV.snap.on(), cvr().width > 300, !!document.querySelector('.viewbtns .snapbtn.on'), !!document.querySelector('.snaprow [data-learn="scene.snap"]')]; })()""", [True, True, True, True]),
+    ("  ...both drawn", WAIT % "!!MV.scene.box(['o1']) && !!MV.scene.box(['o2'])", True),
+    ("  ...dragged to 3 px from the picture's centre, its centre lands on it, with a guide that goes when you let go", """(() => { const W = cvr().width, x0 = scx('o2'), y0 = sbx('o2')[1];
+        const [d, a] = sdrag('o2', W / 2 + 3 - x0, 0); return [s6(scx('o2'), W / 2), s6(sbx('o2')[1], y0), d.guides > 0, a.guides]; })()""", [True, True, True, 0]),
+    ("  ...20 px away it does not snap (and shows no guide)", """(() => { const W = cvr().width; spos('o2', 1, -0.6); const x0 = scx('o2');
+        const [d] = sdrag('o2', W / 2 + 20 - x0, 0); return [s6(scx('o2'), W / 2 + 20), d.guides]; })()""", [True, 0]),
+    ("  ...holding ⌘ bypasses it", """(() => { const W = cvr().width; spos('o2', 1, -0.6); const x0 = scx('o2');
+        const [d] = sdrag('o2', W / 2 + 3 - x0, 0, {metaKey: true}); return [s6(scx('o2'), W / 2 + 3), d.guides]; })()""", [True, 0]),
+    ("  ...Snap off (scene.snap, MIDI-learnable): no snapping; on again", """(() => { const W = cvr().width; spos('o2', 1, -0.6); const x0 = scx('o2'); P_fire('scene.snap'); MV.mixer.tick();
+        const off = [MV.snap.on(), !!document.querySelector('.viewbtns .snapbtn.on'), MV.params.target('scene.snap').type]; sdrag('o2', W / 2 + 3 - x0, 0); const moved = s6(scx('o2'), W / 2 + 3);
+        P_fire('scene.snap'); MV.mixer.tick(); return off.concat([moved, MV.snap.on()]); })()""", [False, False, "button", True, True]),
+    ("  ...its left edge snaps to the picture's left third, its right edge to the picture's edge", """(() => { const W = cvr().width; spos('o2', 1, -0.6);
+        sdrag('o2', W / 3 + 3 - sbx('o2')[0], 0); const third = s6(sbx('o2')[0], W / 3); spos('o2', 1, -0.6); sdrag('o2', W - 3 - sbx('o2')[2], 0);
+        return [third, s6(sbx('o2')[2], W)]; })()""", [True, True]),
+    ("  ...its left edge snaps to another object's right edge", """(() => { spos('o1', -0.6, 0.6); spos('o2', 1, -0.6); const e = sbx('o1')[2];
+        const [d] = sdrag('o2', e + 3 - sbx('o2')[0], 0); return [s6(sbx('o2')[0], e), d.guides > 0]; })()""", [True, True]),
+    ("  ...between two objects in a row it snaps to equal gaps, showing them", FRAMES % """(() => { MV.clips.addGenerator(MV.plugins.generators()[0].id, 9); window._sg = oid(9);
+        spos('o1', -1.2, 0); spos(_sg, 1.4, 0); spos('o2', 0.2, 0.25); MV.layers.select([]); MV.mixer.tick();
+        const L = sbx('o1'), R = sbx(_sg), b = sbx('o2'); const x0 = (L[2] + R[0] - (b[2] - b[0])) / 2; const [d] = sdrag('o2', x0 + 3 - b[0], 0);
+        const n = sbx('o2'); return [s6(n[0] - L[2], R[0] - n[2]), d.gaps >= 2]; })()""", [True, True]),
+    ("  ...the grid: shown while dragging, the box snaps to its lines; 'always' shows it without a drag", FRAMES % """(() => { MV.clips.hide(_sg); MV.clips.hide('o1'); MV.clips.clearPad(9);
+        MV.params.setOpt('snap.grid', 16); spos('o2', 1, -0.6); const r = cvr(), W = r.width, H = r.height, cell = Math.min(W, H) / 16;
+        const [d, a] = sdrag('o2', W / 2 + 3 * cell + 3 - scx('o2'), 0); const b = sbx('o2'), lines = MV.snap.gridLines(W, W, H);
+        const on = [b[0], (b[0] + b[2]) / 2, b[2]].some(x => lines.some(l => s6(l, x)));
+        MV.params.setOpt('snap.gridShow', 'always'); MV.mixer.tick(); const always = MV.snap.shown.grid > 0;
+        MV.params.setOpt('snap.gridShow', 'drag'); MV.params.setOpt('snap.grid', 0); MV.mixer.tick(); return [d.grid > 0, a.grid, on, always, MV.snap.shown.grid]; })()""", [True, 0, True, True, 0]),
+    ("  ...Alt-drag turning snaps near 15° steps (88° → 90°, 80° stays, ⌘ 88° stays)", """(() => { const turn = (deg, o) => { spos('o2', 0, -0.2, 0.3); const c = MV.scene.screenOf('o2');
+          sev('pointerdown', c.x + 50, c.y, Object.assign({altKey: true}, o)); const a = -deg * Math.PI / 180;
+          sev('pointermove', c.x + 50 * Math.cos(a / 2), c.y + 50 * Math.sin(a / 2), Object.assign({altKey: true}, o)); sev('pointermove', c.x + 50 * Math.cos(a), c.y + 50 * Math.sin(a), Object.assign({altKey: true}, o));
+          sev('pointerup', c.x + 50 * Math.cos(a), c.y + 50 * Math.sin(a), Object.assign({altKey: true}, o)); return Math.round(MV.mixer.values['o2.rz'] * 100) / 100; };
+        return [turn(88), turn(80), turn(88, {metaKey: true})]; })()""", [90, 80, 88]),
+    ("  ...a corner handle snaps the scale near 100 % (and not at 106 %)", FRAMES % """(() => { const sc = (t) => { spos('o2', 0, 0, 0.2); MV.layers.select(['o2']); MV.mixer.tick(); const c = MV.scene.screenOf('o2');
+          const h = MV.scene.overlay.querySelectorAll('.handle')[1]; const hr = h.getBoundingClientRect(); const hx = hr.left + hr.width / 2, hy = hr.top + hr.height / 2, f = t / 0.2;
+          sev('pointerdown', hx, hy, {}, h); sev('pointermove', c.x + (1 + f) / 2 * (hx - c.x), c.y + (1 + f) / 2 * (hy - c.y)); sev('pointermove', c.x + f * (hx - c.x), c.y + f * (hy - c.y));
+          sev('pointerup', c.x + f * (hx - c.x), c.y + f * (hy - c.y)); return Math.round(MV.mixer.values['o2.scale'] * 1000) / 1000; };
+        return [sc(0.995), sc(1.06)]; })()""", [1, 1.06]),
+    ("  ...a multi-selection snaps by the box round it all", FRAMES % """(() => { const W = cvr().width; spos('o1', -0.9, 0.6); spos('o2', 0.5, -0.6); MV.layers.select(['o1', 'o2']); MV.mixer.tick();
+        const x0 = scx(['o1', 'o2']), a = scx('o1'), b = scx('o2'); const [d] = sdrag('o1', W / 2 + 3 - x0, 0);
+        return [s6(scx(['o1', 'o2']), W / 2), s6(scx('o1') - a, scx('o2') - b), d.guides > 0]; })()""", [True, True, True]),
+    ("  ...so does a group", FRAMES % """(() => { const W = cvr().width; spos('o1', -0.9, 0.6); spos('o2', 0.5, -0.6); MV.layers.select(['o1', 'o2']); const g = MV.layers.group(); MV.mixer.tick();
+        const x0 = scx(g); sdrag('o1', W / 2 + 3 - x0, 0); const r = [!!g, s6(scx(g), W / 2), s6(scx(['o1', 'o2']), W / 2)]; MV.layers.ungroup(g); MV.layers.select([]); MV.mixer.tick(); return r; })()""", [True, True, True]),
+    ("  ...a turned 3D layer snaps on the screen at its depth: its projected box's centre lands on the centre line, its depth kept", FRAMES % """(() => { const W = cvr().width; MV.clips.hide('o1');
+        spos('o2', 1.5, -1); MV.layers.set3d('o2', true); MV.mixer.setValue('o2.z', -3); MV.mixer.setValue('o2.ry', 30); MV.mixer.setValue('o2.scale', 0.4); MV.mixer.tick();
+        const [d] = sdrag('o2', W / 2 + 3 - scx('o2'), 0); const r = [s6(scx('o2'), W / 2), Math.abs(MV.mixer.values['o2.z'] + 3) < 1e-6, d.guides > 0]; MV.layers.set3d('o2', false); return r; })()""", [True, True, True]),
+    ("  ...arrow keys still nudge exactly", """(() => { spos('o2', 0.013, -0.6); MV.layers.select(['o2']); document.activeElement.blur(); key('ArrowRight'); key('ArrowUp');
+        return [Math.round(MV.mixer.values['o2.x'] * 1e6) / 1e6, Math.round(MV.mixer.values['o2.y'] * 1e6) / 1e6]; })()""", [0.063, -0.55]),
+    ("  ...in 9:16 the thirds follow the picture", FRAMES % """(() => { MV.layers.select([]); MV.format.set('9:16', 720); MV.mixer.tick(); spos('o2', 0.7, -0.6, 0.3); const W = cvr().width;
+        const [d] = sdrag('o2', W / 3 + 2 - sbx('o2')[0], 0); const r = [W < cvr().height, s6(sbx('o2')[0], W / 3), d.guides > 0]; MV.format.set('16:9', 720); MV.mixer.tick(); return r; })()""", [True, True, True]),
+    ("  ...tidy (Snap off again for the exact drag checks)", FRAMES % """(() => { MV.params.setOpt('scene.snap', false); hideAll(); MV.layers.select([]);
+        for (const k in _snapWas.base) MV.params.set(k, _snapWas.base[k]); ['o1', 'o2'].forEach((id, i) => MV.layers.set3d(id, _snapWas.d3[i])); for (const id of _snapWas.vis) MV.clips.show(id);
+        MV.mixer.tick(); return [MV.snap.on(), MV.clips.pads[9] || null]; })()""", [False, None]),
+]
+
 CLIP_CHECKS = [
     # Play / Pause above (with and without Live) leave the transport either way; clips run
     # while it plays (with no song, the silent clock), so start it.
@@ -1504,7 +1573,7 @@ CLIP_CHECKS = [
     ("  ...the map shows 3D layers only, 2D ones listed as flat", FRAMES % """(() => { MV.layers.set3d('o1', false); MV.mixer.tick(); MV.mixer.tick();
         const t = document.querySelector('[data-target=o2] .mapflat').textContent; MV.layers.set3d('o2', false); MV.mixer.tick(); MV.mixer.tick();
         return [t, document.querySelector('[data-target=o2] .mapflat').textContent]; })()""", ["Flat (2D, not on the map): 1", "Flat (2D, not on the map): 1, this one"]),
-] + LAYER_CHECKS + FORMAT_CHECKS + GROUP_CHECKS + [
+] + LAYER_CHECKS + FORMAT_CHECKS + GROUP_CHECKS + SNAP_CHECKS + [
     ("every move is a slider: mappable, automatable, named", "[MV.params.target('o2.x').type, MV.arr.label('o2.ry'), MV.arr.label('o2.frame.width'), MV.arr.label('cam.fov'), !!document.querySelector('[data-learn=\"o2.z\"]')]",
      ["slider", "Object 2 Rotate Y", "Object 2 Frame Width", "Camera Field of view", True]),
     ("at most twelve objects show at once: the one shown longest ago hides, with a note", FRAMES % """(() => { const before = JSON.parse(JSON.stringify(MV.clips.pads.slice(0, 2)));
@@ -2851,7 +2920,7 @@ try:
             if r.get("id") == mid[0]: return r
 
     call("Runtime.enable"); call("Page.enable")
-    call("Page.addScriptToEvaluateOnNewDocument", {"source": "try { if (!localStorage.getItem('mv.mixer.v1')) localStorage.setItem('mv.mixer.v1', JSON.stringify({opts: {'link.port': %d}})); } catch (e) {}" % LINK_PORT})
+    call("Page.addScriptToEvaluateOnNewDocument", {"source": "try { if (!localStorage.getItem('mv.mixer.v1')) localStorage.setItem('mv.mixer.v1', JSON.stringify({opts: {'link.port': %d, 'scene.snap': false}})); } catch (e) {}" % LINK_PORT})
     call("Emulation.setFocusEmulationEnabled", {"enabled": True})
     call("Page.navigate", {"url": "file://" + ROOT + "/index.html"})
     time.sleep(4)

@@ -9,7 +9,12 @@
 //   wheel / Shift-drag      push it away or pull it closer, along the view
 //   Alt-drag / Alt-wheel    turn it like a trackball (Y and X) / roll it (Z)
 //   corner handles          scale it
-//   ⌘ / Ctrl while dragging snap: 0.25 units, 15°, scale in quarters
+//   snapping (snap.js)      a move snaps the selection's screen box to the picture's
+//                           edges, centre and thirds, other objects, even spacing and
+//                           the grid, showing guides; turning snaps near 15°, scaling
+//                           near round factors. ⌘ / Ctrl while dragging: no snapping
+//                           (with Snap off, ⌘ gives fixed steps: 0.25 units, 15°,
+//                           scale in quarters)
 //   double-click it         put its transform back (double-click empty space: fullscreen)
 //   arrow keys              nudge X / Y; Shift+arrows nudge Z; [ ] roll
 //   drag empty space        orbit the camera round the scene's centre
@@ -386,7 +391,7 @@
   function trackball(items, dx, dy, snap) {
     const c = camNow();
     let ay = dx * 0.5, ax = dy * 0.5;
-    if (snap) { ay = snapTo(ay, SNAP_DEG); ax = snapTo(ax, SNAP_DEG); }
+    if (snap) { ay = snap(ay); ax = snap(ax); }
     const Rd = GR().compose({ R: GR().rotAxis(c.up, ay * S.RAD), s: 1, t: [0, 0, 0] }, { R: GR().rotAxis(c.right, ax * S.RAD), s: 1, t: [0, 0, 0] }).R;
     turnAbout(items, Rd);
   }
@@ -401,6 +406,30 @@
     }
   }
   function shift(it, d) { setEff(it, { R: it.T.R, s: it.T.s, t: S.add(it.T.t, d) }, { pos: true }); }
+
+  // ---- snapping (snap.js) ---------------------------------------------------------
+
+  // The world move, in the plane facing camera c at point p's depth, that moves p
+  // by (dx, dy) px on the screen.
+  function screenDelta(c, p, dx, dy) {
+    const k = (2 * Math.max(0.05, S.depth(c, p)) * c.tan) / (rect().height || 1);
+    return S.add(S.scl(c.right, dx * k), S.scl(c.up, -dy * k));
+  }
+  // The px (dx, dy) that snaps the box round these moving layers, or null; the drag
+  // keeps its snapping (the other objects' boxes, from when it started) in d.snapS.
+  function snapDelta(d, list) {
+    if (!d.snapS) {
+      const R = res();
+      const moving = new Set(list.flatMap((id) => (isGroup(id) ? MV.layers.objectsOf(id) : [id])));
+      const others = MV.clips.objectIds().filter((id) => !moving.has(id) && MV.clips.visible(id)).map((id) => boxOf([id], R));
+      const r = rect();
+      d.snapS = MV.snap.begin(others, r.width, r.height);
+    }
+    const bx = boxOf(list);
+    if (!bx) { d.snapS.guides = []; return null; }
+    const c = MV.snap.fit(d.snapS, bx);
+    return c[0] || c[1] ? c : null;
+  }
 
   // ---- Fit arrangement to screen ------------------------------------------------
 
@@ -617,7 +646,10 @@
     const dy = e.clientY - drag.y;
     if (!drag.moved && Math.hypot(dx, dy) < 3) return;
     drag.moved = true;
-    const snap = e.metaKey || e.ctrlKey;
+    // Snapping (snap.js) unless ⌘ / Ctrl bypasses it; with Snap off, ⌘ gives fixed steps.
+    const smart = MV.snap.live(e);
+    const snap = (e.metaKey || e.ctrlKey) && !MV.snap.on();
+    if (!smart && drag.snapS) drag.snapS.guides = [];
     if (drag.mode === 'pending') {
       // The drag starts: on the selection if the layer is in it, else on the layer alone.
       if (!inSel(drag.item)) select(drag.item);
@@ -637,15 +669,23 @@
       if (!p) return;
       let pos = S.add([drag.o.x, drag.o.y, drag.o.z], S.sub(p, drag.hit0));
       if (snap) pos = pos.map((x) => snapTo(x, SNAP));
-      setv(id + '.x', pos[0]);
-      setv(id + '.y', pos[1]);
-      if (!drag.flat) setv(id + '.z', pos[2]);
+      const put = () => { setv(id + '.x', pos[0]); setv(id + '.y', pos[1]); if (!drag.flat) setv(id + '.z', pos[2]); };
+      put();
+      // Snap the box on the screen, then move that far at its depth (twice: a turned
+      // 3D layer's box does not quite shift as its centre does).
+      for (let k = 0; smart && k < 2; k++) {
+        const c = snapDelta(drag, [id]);
+        if (!c) break;
+        pos = S.add(pos, screenDelta(drag.c, drag.ctr, c[0], c[1]));
+        put();
+      }
     } else if (drag.mode === 'spin') {
       // Turn a 2D layer about its centre on the screen (the screen's y runs down).
       if (!drag.sc) return;
       const a = Math.atan2(e.clientY - drag.sc.y, e.clientX - drag.sc.x);
       let rz = drag.o.rz - ((a - drag.a0) * 180) / Math.PI;
       if (snap) rz = snapTo(rz, SNAP_DEG);
+      else if (smart) rz = MV.snap.angle(rz);
       setv(id + '.rz', wrap(rz));
     } else if (drag.mode === 'depth') {
       // Up pushes it away, down pulls it nearer, faster the further it is.
@@ -659,15 +699,19 @@
       let ry = drag.o.ry + dx * 0.5;
       let rx = drag.o.rx + dy * 0.5;
       if (snap) { ry = snapTo(ry, SNAP_DEG); rx = snapTo(rx, SNAP_DEG); }
+      else if (smart) { ry = MV.snap.angle(ry); rx = MV.snap.angle(rx); }
       setv(id + '.ry', wrap(ry));
       setv(id + '.rx', wrap(rx));
     } else if (drag.mode === 'scale') {
-      let s = drag.s0 * (Math.hypot(e.clientX - drag.ctr.x, e.clientY - drag.ctr.y) / drag.r0);
+      const r = Math.hypot(e.clientX - drag.ctr.x, e.clientY - drag.ctr.y);
+      let s = drag.s0 * (r / drag.r0);
       if (snap) s = Math.max(SNAP, snapTo(s, SNAP));
+      else if (smart) s = MV.snap.factor(s, r, drag.r0, drag.s0);
       setv(id + '.scale', s);
     } else if (drag.mode === 'moveall') {
       const [nx, ny] = ndc(e);
-      // Each follows the pointer at its own depth (⌘ snaps the move to 0.25).
+      // Each follows the pointer at its own depth (Snap off, ⌘: the move in steps of 0.25).
+      const moved = [];
       for (const it of drag.items) {
         const p = it.hit0 && onPlane(it.cam, nx, ny, it.T.t);
         if (!p) continue;
@@ -675,6 +719,19 @@
         if (snap) d = d.map((x) => snapTo(x, SNAP));
         if (!it.d3) d[2] = 0;
         shift(it, d);
+        moved.push([it, d]);
+      }
+      // The box round them all snaps; each moves that far on the screen at its own depth.
+      for (let k = 0; smart && k < 2; k++) {
+        const c = snapDelta(drag, drag.items.map((it) => it.id));
+        if (!c) break;
+        for (const m of moved) {
+          const [it, d] = m;
+          const d2 = S.add(d, screenDelta(it.cam, S.add(it.T.t, d), c[0], c[1]));
+          if (!it.d3) d2[2] = 0;
+          m[1] = d2;
+          shift(it, d2);
+        }
       }
     } else if (drag.mode === 'depthall') {
       for (const it of drag.items) if (it.real) shift(it, S.scl(it.cam.fwd, -dy * it.dist * 0.006));
@@ -683,12 +740,15 @@
       const a = Math.atan2(e.clientY - drag.sh.px[1], e.clientX - drag.sh.px[0]);
       let th = -(a - drag.a0);
       if (snap) th = snapTo(th / S.RAD, SNAP_DEG) * S.RAD;
+      else if (smart) th = MV.snap.angle(th / S.RAD) * S.RAD;
       for (const it of drag.items) screenMove(it, drag.sh.n, th, 1);
     } else if (drag.mode === 'trackball') {
-      trackball(drag.items, dx, dy, snap);
+      trackball(drag.items, dx, dy, snap ? (a) => snapTo(a, SNAP_DEG) : smart ? MV.snap.angle : null);
     } else if (drag.mode === 'scaleall') {
-      let k = Math.hypot(e.clientX - drag.sh.px[0], e.clientY - drag.sh.px[1]) / drag.r0;
+      const r = Math.hypot(e.clientX - drag.sh.px[0], e.clientY - drag.sh.px[1]);
+      let k = r / drag.r0;
       if (snap) k = Math.max(SNAP, snapTo(k, SNAP));
+      else if (smart) k = MV.snap.factor(k, r, drag.r0, 1);
       for (const it of drag.items) screenMove(it, drag.sh.n, 0, k);
     }
   }
@@ -859,7 +919,7 @@
       const h = svg('rect', { class: 'handle', width: 9, height: 9 });
       h.dataset.corner = k;
       const tip = svg('title', {});
-      tip.textContent = 'Drag to scale (⌘ snaps to quarters)';
+      tip.textContent = 'Drag to scale (snaps near 50 %, 100 %, 200 % …; ⌘: no snapping)';
       h.append(tip);
       ui.handles.push(h);
       o.append(h);
@@ -867,7 +927,7 @@
     o.append(ui.band);
     stage.append(o);
     const views = el('div', 'viewbtns');
-    views.append(viewButtons(true));
+    views.append(viewButtons(true), MV.snap.button());
     stage.append(views);
     ui.views = views;
   }
@@ -902,6 +962,7 @@
     if (!ui.svg) return;
     paintMaps();
     ui.views.hidden = !active();
+    paintSnap();
     const R = res();
     const sel = active() ? MV.layers.selection().filter((id) => visibleItem(id)) : [];
     const one = sel.length === 1 && !isGroup(sel[0]);
@@ -968,6 +1029,19 @@
       ui.band.setAttribute('width', Math.abs(box[2] - box[0]).toFixed(1));
       ui.band.setAttribute('height', Math.abs(box[3] - box[1]).toFixed(1));
     }
+  }
+
+  // The snapping guides and grid (snap.js), over the canvas as the outline is.
+  function paintSnap() {
+    MV.snap.paintButtons();
+    let frame = null;
+    if (active()) {
+      const r = rect();
+      const sr = stage.getBoundingClientRect();
+      frame = [r.left - sr.left, r.top - sr.top, r.width, r.height].map((x) => Math.round(x * 10) / 10);
+    }
+    const moving = !!drag && /^move/.test(drag.mode);
+    MV.snap.paint(stage, frame, moving && drag.snapS ? drag.snapS.guides : null, moving);
   }
 
   // ---- the top-down map -----------------------------------------------------

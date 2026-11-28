@@ -1008,6 +1008,12 @@ body.mode-perform.sized-arr #arrange { height: var(--arr-h); }
 #stage:hover .viewbtns { opacity: .9; }
 #stage .viewbtns .btn { background: #000b; font-size: var(--fs-xs); padding: 0 5px; line-height: 16px; }
 #stage .viewbtns[hidden] { display: none; }
+/* Snapping (snap.js): guides while dragging, the grid; the Snap switch. */
+#stage .overlay.snapguides .guide { stroke: var(--accent); stroke-width: 1; vector-effect: non-scaling-stroke; }
+#stage .overlay.snapguides .guide.gap { stroke-dasharray: none; }
+#stage .overlay.snapguides .grid { fill: none; stroke: #ffffff26; stroke-width: 1; vector-effect: non-scaling-stroke; }
+#stage .viewbtns { display: flex; gap: 4px; }
+.snaprow { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; margin: 4px 0; }
 .views { display: flex; }
 .fxcard .views { margin: var(--s1) 0 var(--s2); }
 .fxcard .views .btn { flex: 1; }

@@ -65,7 +65,7 @@ On the picture (Perform and Arrange modes):
   - Alt-scroll does roll (rz).
 - **Scale:** corner handles on the selected object's outline (drawn in screen space at the projected corners); drag to scale uniformly.
 - **Snapping and keys:**
-  - Hold ⌘/Ctrl while dragging to snap to a grid of 0.25 units and 15°.
+  - Snapping (src/snap.js, README "Snapping"): the selection's screen box snaps to the picture, other objects, equal gaps and the grid; turns near 15°, scales near round factors. ⌘/Ctrl while dragging bypasses it; with Snap off, ⌘ snaps to a grid of 0.25 units and 15°.
   - Double-click an object to reset its transform.
   - Arrow keys nudge X/Y, Shift+arrows nudge Z, [ ] roll.
 - **Camera:**
