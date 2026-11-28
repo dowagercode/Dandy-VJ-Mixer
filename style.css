@@ -1204,3 +1204,17 @@ body.macromapping::after { content: 'Macro map · pick a macro, then click slide
 .anlive:empty { display: none; }
 .lfosrc { max-width: 9em; }
 .beats.hit i { box-shadow: 0 0 0 2px var(--accent); }
+
+/* Random layouts (randomize.js): 🎲, its seed and its options in the Clips pane's head. */
+#layoutBox { display: contents; }
+.rnd { position: relative; display: inline-flex; align-items: center; gap: 2px; }
+.rnd .rndseed { font-variant-numeric: tabular-nums; color: var(--dim); min-width: 48px; }
+.rnd .rndfield { width: 64px; font: inherit; font-size: var(--fs-s); background: var(--field); color: var(--text); border: 1px solid var(--line); border-radius: 4px; padding: 1px 4px; }
+.rndpop { position: absolute; top: calc(100% + 4px); right: 0; z-index: 30; width: 230px; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: var(--s2); box-shadow: 0 6px 24px #0008; display: flex; flex-direction: column; gap: var(--s1); }
+.rndpop[hidden] { display: none; }
+.rndrow { display: flex; align-items: center; gap: var(--s1); font-size: var(--fs-s); }
+.rndrow label { color: var(--dim); }
+.rndrow select { flex: 1; min-width: 0; }
+.rndrow input[type=number] { width: 48px; }
+.rndrow.rndchecks { flex-wrap: wrap; gap: 2px var(--s2); }
+.rndchk { display: inline-flex; align-items: center; gap: 2px; color: var(--text) !important; cursor: pointer; }

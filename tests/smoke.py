@@ -2768,6 +2768,95 @@ PLUGIN_CHECKS = [
 ]
 
 
+
+# Random layouts (src/randomize.js): red and blue on pads 1 and 2, four generators
+# on pads 3 to 6. rndRun(seed) lays one out and runs frames until it has settled
+# (fitted again once every object drew); rndState(ids) is what a layout sets.
+RAND_HELPERS = """
+window.rndOpts = (o) => { const P = MV.params; const d = { n: 6, style: 'any', pp: false, d3: false, frames: false, blends: false, rot: false };
+  for (const k in d) P.applyOpt('layout.' + k, o && k in o ? o[k] : d[k]); };
+window.rndRun = (seed) => new Promise(r => { MV.randomize.randomize(seed); let n = 0, k = 0; const id = setInterval(() => { try { MV.mixer.tick();
+  if (MV.randomize.settled) k++; if (k > 3 || ++n > 300) { clearInterval(id); r(MV.randomize.settled); } } catch (e) { clearInterval(id); r('THREW ' + e); } }, 20); });
+window.rndState = (ids) => { const P = MV.params; ids = ids || MV.clips.objectIds(); return JSON.stringify({ shown: MV.clips.shownIds().filter(id => ids.includes(id)).sort(),
+  base: Object.keys(P.base).filter(k => ids.includes(k.split('.')[0]) && /[.](x|y|z|rx|ry|rz|scale|frame[.]on|frame[.]style)$/.test(k)).sort().map(k => [k, P.base[k]]),
+  opts: ids.map(id => [id, P.opt(id + '.blend', 0), MV.layers.is3d(id)]),
+  pads: MV.clips.pads.map((p, i) => { const q = MV.clips.padInfo(i); return q && ids.includes(q.obj) ? [q.obj, q.in, q.out, q.mode] : null; }) }); };
+window.rndPicked = () => MV.randomize.last.picks.map(p => p.obj);
+// Every picked object's screen box inside the picture and inside its tile (px, 1.5 px slack).
+window.rndInside = () => { const r = document.getElementById('out').getBoundingClientRect(); const bad = [];
+  for (const p of MV.randomize.last.picks) { const b = MV.scene.box([p.obj]); if (!b) { bad.push(p.obj + ' no box'); continue; }
+    const t = [p.tile[0] * r.width, p.tile[1] * r.height, p.tile[2] * r.width, p.tile[3] * r.height], e = 1.5;
+    if (b[0] < -0.5 || b[1] < -0.5 || b[2] > r.width + 0.5 || b[3] > r.height + 0.5) bad.push(p.obj + ' off the picture ' + b.map(Math.round));
+    else if (b[0] < t[0] - e || b[1] < t[1] - e || b[2] > t[2] + e || b[3] > t[3] + e) bad.push(p.obj + ' out of its tile ' + b.map(Math.round) + ' / ' + t.map(Math.round)); }
+  return bad.length ? bad : true; };
+"""
+RAND_CHECKS = [
+    ("Random layout: the 🎲, its seed and ▾ are in the Clips pane's head; six pads to use; in the palette", """(eval(%s), MV.audio.pause(), MV.arr.armed && MV.arr.toggleRecord(), MV.format.set('16:9', 720),
+        (() => { const g = MV.plugins.generators()[0].id; for (let i = 2; i < 6; i++) MV.clips.addGenerator(g, i); rndOpts(); MV.tempo.setBpm(120);
+        const h = document.querySelector('#clips .panehead'); return [!!h.querySelector('#layoutRandom'), !!h.querySelector('.rndseed'), !!h.querySelector('.rndmore'), !!h.querySelector('.learn[data-learn="layout.random"]'),
+          MV.randomize.items().length, MV.mixer.actionLabel('layout.random').length > 0, MV.mixer.actionLabel('layout.undo').length > 0]; })())""" % json.dumps(RAND_HELPERS),
+     [True, True, True, True, 6, True, True]),
+    ("  ...1 to N clips, never more than N or the render cap; all of 1..N happen", """(() => { const out = {};
+        for (const n of [1, 2, 3, 6, 40]) { rndOpts({ n }); const seen = new Set(); let ok = true;
+          for (let s = 1; s <= 60; s++) { const k = MV.randomize.planFor(s).picks.length; seen.add(k); if (k < 1 || k > Math.min(n, 12, 6)) ok = false; }
+          out[n] = [ok, seen.size]; } rndOpts(); return out; })()""", {"1": [True, 1], "2": [True, 2], "3": [True, 3], "6": [True, 6], "40": [True, 6]}),
+    ("  ...laid out: exactly the picked pads show, the rest hide; the seed is shown", """rndRun(4242).then(ok => [ok, JSON.stringify(MV.clips.shownIds().sort()) === JSON.stringify(rndPicked().sort()),
+        document.querySelector('.rndseed').textContent])""", [True, True, "#4242"]),
+    ("  ...the same seed makes the same layout again; another seed another", """(async () => { await rndRun(4242); const ids = rndPicked(); const a = rndState(ids);
+        await rndRun(777); const other = JSON.stringify(MV.randomize.last.picks) !== JSON.stringify(MV.randomize.planFor(4242).picks); await rndRun(4242); return [rndState(ids) === a, other]; })()""", [True, True]),
+    ("  ...the seed can be typed in", """(async () => { document.querySelector('.rndseed').click(); const f = document.querySelector('.rndfield'); f.value = '#31337';
+        f.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' })); for (let i = 0; i < 20; i++) MV.mixer.tick(); return [MV.randomize.last.seed, document.querySelector('.rndseed').textContent, f.hidden]; })()""",
+     [31337, "#31337", True]),
+    ("  ...every style keeps every tile on the picture and in its tile, 16:9 and 9:16, tilted too", """(async () => { const bad = [];
+        for (const f of ['16:9', '9:16']) { MV.format.set(f, 720); for (const style of MV.randomize.STYLES) for (const s of [11, 12]) {
+          rndOpts({ style, rot: s === 12, d3: style === 'd3' }); const ok = await rndRun(s); const r = rndInside(); if (ok !== true || r !== true) bad.push([f, style, s, ok, r]); } }
+        MV.format.set('16:9', 720); rndOpts(); return bad.length ? bad : true; })()""", True),
+    ("  ...frames on: the fit allows for them", """(async () => { rndOpts({ frames: true, style: 'grid' }); const bad = [];
+        for (const s of [21, 22, 23]) { await rndRun(s); const r = rndInside(); if (r !== true) bad.push(r); }
+        const any = MV.randomize.last.picks.some(p => p.frame); rndOpts(); return [bad.length ? bad : true, any]; })()""", [True, True]),
+    ("  ...regions lie inside the clips and are whole half beats at the tempo (120: quarter seconds), at least 0.25 s", """(() => { const bad = [];
+        const dur = Object.fromEntries(MV.randomize.items().map(x => [x.pad, x.dur]));
+        for (let s = 1; s <= 40; s++) for (const p of MV.randomize.planFor(s).picks) { const g = p.region; if (!g) { bad.push(['none', p.pad]); continue; }
+          const out = g.out == null ? dur[p.pad] : g.out, L = out - g.in, b = L / 0.25;
+          if (g.in < 0 || out > dur[p.pad] + 1e-6 || L < 0.25 || Math.abs(b - Math.round(b)) > 0.002) bad.push([s, p.pad, g.in, g.out, dur[p.pad]]); }
+        MV.tempo.setBpm(90); const p90 = MV.randomize.planFor(5).picks.filter(p => p.region && p.region.out != null).map(p => ((p.region.out - p.region.in) / (60 / 90)));
+        MV.tempo.setBpm(120); return [bad.length ? bad.slice(0, 5) : true, p90.every(b => Math.abs(b - Math.round(b * 2) / 2) < 0.003) || p90]; })()""", [True, True]),
+    ("  ...the pads get their regions, looping", """rndRun(4242).then(() => MV.randomize.last.picks.every(p => { const q = MV.clips.padInfo(p.pad);
+        return q.mode === p.mode && p.mode === 'loop' && (!p.region || (q.in === p.region.in && q.out === p.region.out)); }))""", True),
+    ("  ...ping-pong only when allowed, never on a generator", """(async () => { const gen = new Set(MV.randomize.items().filter(x => x.gen).map(x => x.pad)); let off = 0, on = 0, onGen = 0;
+        for (let s = 1; s <= 40; s++) for (const p of MV.randomize.planFor(s).picks) if (p.mode === 'pingpong') off++;
+        rndOpts({ pp: true }); for (let s = 1; s <= 40; s++) for (const p of MV.randomize.planFor(s).picks) if (p.mode === 'pingpong') { on++; if (gen.has(p.pad)) onGen++; }
+        let s = 1; while (s < 400 && !MV.randomize.planFor(s).picks.some(p => p.mode === 'pingpong')) s++; await rndRun(s);
+        const pads = MV.randomize.last.picks.map(p => MV.clips.padInfo(p.pad)); rndOpts();
+        return [off, on > 0, onGen, pads.some(q => q.mode === 'pingpong'), pads.filter(q => q.gen).every(q => q.mode !== 'pingpong')]; })()""", [0, True, 0, True, True]),
+    ("  ...3D only when allowed: 3D spread turns the layers 3D, the other styles 2D", """(async () => { let d3 = 0;
+        for (let s = 1; s <= 60; s++) { const pl = MV.randomize.planFor(s); if (pl.style === 'd3' || pl.picks.some(p => p.d3)) d3++; }
+        rndOpts({ style: 'd3' }); const forced = MV.randomize.planFor(3).style; rndOpts({ d3: true, style: 'd3' }); await rndRun(3);
+        const all3 = rndPicked().every(id => MV.layers.is3d(id)); rndOpts(); await rndRun(3); const all2 = rndPicked().every(id => !MV.layers.is3d(id));
+        return [d3, forced !== 'd3', all3, all2]; })()""", [0, True, True, True]),
+    ("  ...Undo layout puts back everything, two layouts deep", """(async () => { MV.clips.selectPad(0); rndOpts({ frames: true, blends: true, rot: true, pp: true });
+        const s0 = rndState(); const d0 = MV.randomize.undoDepth; await rndRun(91); const s1 = rndState(); await rndRun(92); const changed = rndState() !== s1;
+        MV.randomize.undo(); const back1 = rndState() === s1; document.querySelector('.rndmore').click(); document.getElementById('layoutUndo').click();
+        for (let i = 0; i < 6; i++) MV.mixer.tick(); const back0 = rndState() === s0; document.querySelector('.rndmore').click(); rndOpts();
+        return [changed, back1, back0, MV.randomize.undoDepth === Math.min(d0 + 2, 10) - 2]; })()""", [True, True, True, True]),
+    ("  ...its moves go through P.set and P.setOpt, as an armed arrangement records them", """(async () => { const P = MV.params; const was = P.onSet, wasO = P.onOpt; const ids = new Set();
+        P.onSet = (id, v) => { ids.add(id); if (was) was(id, v); }; P.onOpt = (k, v) => { ids.add(k); if (wasO) wasO(k, v); };
+        for (const id of MV.clips.objectIds()) P.applyOpt(id + '.blend', 0); rndOpts({ blends: true, style: 'stack' }); try { await rndRun(55); } finally { P.onSet = was; P.onOpt = wasO; }
+        const picks = MV.randomize.last.picks; rndOpts();
+        return [picks.every(p => ids.has(p.obj + '.scale') && ids.has(p.obj + '.x')), picks.filter(p => p.blend).every(p => ids.has(p.obj + '.blend')), ids.has('layout.n')]; })()""",
+     [True, True, False]),
+    ("  ...a slider a macro owns is left alone", """(async () => { let s = 1; while (s < 400 && !MV.randomize.planFor(s).picks.some(p => p.obj === 'o1')) s++;
+        MV.mod.mapMacro(1, 'o1.scale'); MV.mod.step(0); const before = MV.params.base['o1.scale']; await rndRun(s);
+        const r = [MV.params.base['o1.scale'] === before, rndPicked().includes('o1')]; MV.mod.unmapMacro(1, 'o1.scale'); MV.mod.step(0); return r; })()""", [True, True]),
+    ("  ...a MIDI note and the palette's action fire it", """(async () => { const a = MV.randomize.last.seed; MV.midi.toggleLearn('layout.random'); MV.midi.inject('Test Pads', [0x99, 110, 100]);
+        const learned = MV.midi.describe('layout.random'); MV.midi.inject('Test Pads', [0x99, 110, 100]); for (let i = 0; i < 6; i++) MV.mixer.tick(); const b = MV.randomize.last.seed;
+        MV.mixer.fire('layout.random'); for (let i = 0; i < 6; i++) MV.mixer.tick(); const c = MV.randomize.last.seed;
+        MV.midi.toggleLearn('layout.random'); return [learned, a !== b, b !== c]; })()""", ["Test Pads: note 110 (ch 10)", True, True]),
+    ("  ...tidy", FRAMES % """(() => { while (MV.randomize.undoDepth) MV.randomize.undo(); for (const i of [5, 4, 3, 2]) MV.clips.clearPad(i);
+        for (const id of ['o1', 'o2']) { MV.clips.resetTransform(id); MV.layers.set3d(id, false); MV.params.setOpt(id + '.blend', 0); MV.params.set(id + '.frame.on', 0); }
+        MV.clips.setRegion(0, 0, null, 'loop'); MV.clips.setRegion(1, 0, null, 'loop'); MV.clips.stopAll(); MV.clips.launchScene(0); return [MV.randomize.items().length, MV.mixer.fx.error()]; })()""", [2, 0]),
+]
+
 # New (src/session.js): set up a session and some preferences, check New → Cancel
 # leaves everything, then New → Start over: the page reloads blank but keeps the
 # MIDI maps, plugins, dither patterns and preferences. Saves still pending when it
@@ -2973,7 +3062,7 @@ try:
         call("Runtime.evaluate", {"expression": "window._vids = " + json.dumps(vids) + ";" + HELPERS})
         return ready
     NEW_WAIT[0] = new_wait
-    checks = CHECKS + (CLIP_CHECKS + BLEND_CHECKS + ARR_CHECKS + PP_CHECKS + OV_CHECKS + MOD_CHECKS + AN_CHECKS + TRANSPORT_CHECKS + LOOP_CHECKS + NOSONG_CHECKS + PLUGIN_CHECKS + SESSION_CHECKS if vids else [])
+    checks = CHECKS + (CLIP_CHECKS + BLEND_CHECKS + ARR_CHECKS + PP_CHECKS + OV_CHECKS + MOD_CHECKS + AN_CHECKS + TRANSPORT_CHECKS + LOOP_CHECKS + NOSONG_CHECKS + PLUGIN_CHECKS + RAND_CHECKS + SESSION_CHECKS if vids else [])
     if os.environ.get("CHECK_GROUPS"):  # debugging aid: CHECK_GROUPS=PLUGIN_CHECKS runs just those lists, in order
         checks = [c for g in os.environ["CHECK_GROUPS"].split(",") for c in globals()[g.strip()]]
     if os.environ.get("CHECKS_FILE"):  # debugging aid: run a JSON list of [name, js, want] instead

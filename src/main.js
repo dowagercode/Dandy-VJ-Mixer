@@ -2000,6 +2000,8 @@
     { label: 'Record arrangement', id: 'arr.rec', keys: 'R' },
     { label: 'Record output', id: 'rec.out', keys: '⇧R' },
     { label: 'Fit arrangement to screen', id: 'out.fit' },
+    { label: 'Random layout (🎲: random clips, loops and arrangement)', id: 'layout.random' },
+    { label: 'Undo random layout', id: 'layout.undo' },
     { label: 'Transients (onset detection) on / off', id: 'an.onsets' },
     { label: 'Pitch detection on / off', id: 'an.pitch' },
     { label: 'Follow arrangement', id: 'arr.follow' },
@@ -2213,6 +2215,7 @@
       fx.frame(state, n, time, STEP);
       steps += n;
       fx.draw();
+      MV.randomize.tick(); // a random layout fits again once its objects have drawn (randomize.js)
       MV.push2.grab(outCanvas); // the Push screen's copy, only while it wants one
       pictures++;
     }
@@ -2252,6 +2255,7 @@
     MV.link.init({ light: $('liveLight'), box: $('linkSetup') });
     MV.clips.init({ fx, pads: $('pads'), preview: $('preview'), note: $('clipsNote'), running });
     MV.clips.onGrid = () => midiHost.onMaps(); // new rows' learn dots
+    MV.randomize.init({ box: $('layoutBox') }); // 🎲 random layouts in the Clips pane's head
     MV.scene.init({ fx, stage: $('stage'), canvas: $('out'), fullscreen });
     $('stage').addEventListener('pointerdown', pickAt, true); // the key's eyedropper, before scene.js
     window.addEventListener('keydown', (e) => { if (e.key === 'Escape' && pickArmed) armPick(null); });
