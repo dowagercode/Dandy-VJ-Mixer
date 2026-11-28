@@ -387,6 +387,7 @@
     put, get, list: () => loadMeta().then(() => Array.from(meta.values())),
     has: (name) => loadMeta().then(() => meta.has(name)),
     delete: remove, clear, usage, gc,
+    get restoring() { return restoring; }, // the startup restore is running (main.js: a song it brings back leaves the clips running)
     idle: () => Promise.all(Array.from(inflight)).then(() => queue).then(() => true),
     get ready() { return ready; },  // the startup restore: { clips, song, missing } or null
     get keep() { return keepOn(); },

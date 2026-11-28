@@ -3033,6 +3033,7 @@ STORE_CHECKS = [
     ("  ...(which part)", """(() => { const r = window._srr || {}; return [r.clips >= 2, r.song, MV.audio.hasSong && MV.audio.name, Math.abs(MV.audio.time - 3) < 0.3, MV.clips.pads[0].clip, MV.clips.pads[1].clip, MV.clips.pads[1].mode,
         MV.mixer.values[oid(0) + '.x'], MV.arr.data.blocks.some(b => b.clip === 'blue.mp4') && !!MV.clips.pool.get('blue.mp4') && !MV.clips.pool.get('blue.mp4').error, MV.clips.shownIds().join() === oid(0), /^Restored 2 clips and the song\\.$/.test(MV.store.note)]; })()""",
      [True, True, "song.wav", True, "red.mp4", "blue.mp4", "gate", 1.5, True, True, True]),
+    ("  ...and the clips are moving, with the song paused (as before the reload, until the transport is used)", WAIT % "!MV.audio.playing && !obj(0).video.paused && obj(0).video.currentTime > 0.05", True),
     ("  ...the restored clip is drawn (the transport is stopped, so it holds its first frame)", WAIT % "obj(0).video.readyState >= 2 && MV.mixer.fx.drawn().includes(oid(0))", True),
     ("replacing a pad's clip replaces the stored copy", "(MV.clips.addFiles([new File([vid('ramp')], 'red.mp4', {type: 'video/mp4'})], {pad: 0}), MV.store.idle().then(() => MV.store.get('red.mp4')).then(f => [f.size === vid('ramp').size, f.name, f.type]))", [True, "red.mp4", "video/mp4"]),
     ("  ...put back", "(MV.clips.addFiles([vid('red')], {pad: 0}), MV.store.idle().then(() => MV.store.get('red.mp4')).then(f => f.size === vid('red').size))", True),
@@ -3214,7 +3215,7 @@ try:
         call("Runtime.evaluate", {"expression": "window._vids = " + json.dumps(vids) + ";" + HELPERS + "window._ppHelpers = " + json.dumps(PP_HELPERS) + ";" + "window._blendHelpers = " + json.dumps(BLEND_HELPERS) + ";"})
     else:
         print("skip  clip checks (no ffmpeg)")
-    STORE = "Object.keys(localStorage).sort().join() + ' ' + localStorage.getItem('mv.arr.(no song)')"
+    STORE = "Object.keys(localStorage).sort().join() + ' ' + localStorage.getItem('mv.arr.(no song)') + ' ' + JSON.stringify(((JSON.parse(localStorage.getItem('mv.mixer.v1') || '{}').opts || {}).pads || []).map(p => p && p.clip))"
     def value(js):
         return call("Runtime.evaluate", {"expression": js, "returnByValue": True}).get("result", {}).get("result", {}).get("value")
     def reload():

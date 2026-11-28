@@ -1518,6 +1518,7 @@
   }
 
   function loadSong(file) {
+    songBack = !!(MV.store && MV.store.restoring);
     MV.audio.load(file);
     if (MV.store) MV.store.keepSong(file); // a copy for the next reload (store.js)
     $('songName').textContent = file.name;
@@ -1563,14 +1564,18 @@
   // clock (audio.js), which Play / Pause starts and stops just the same. Until the
   // transport is first used with no song, loaded clips run freely and the clock stays
   // at 0, so dropping clips on the page shows them moving at once.
+  // A song brought back by a reload (store.js) counts as no song until the transport
+  // is used, so the clips are moving after a refresh as they were before it.
   let touched = false;
+  let songBack = false;
+  const free = () => !touched && (!MV.audio.hasSong || songBack);
 
   function running() {
-    return MV.audio.playing || (!MV.audio.hasSong && !touched);
+    return MV.audio.playing || free();
   }
 
   function playing() {
-    return MV.audio.playing || (!MV.audio.hasSong && !touched && MV.clips.any());
+    return MV.audio.playing || (free() && MV.clips.any());
   }
 
   function togglePlay() {
