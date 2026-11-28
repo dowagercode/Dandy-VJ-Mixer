@@ -2927,6 +2927,7 @@ SESSION_SNAP = """(() => { const P = MV.params; return [MV.clips.pads.filter(Boo
     MV.midi.describe('session.new'), !!MV.plugins.get('trails'), !!MV.dither.get('keep pat'), P.opt('rec.audio'), P.opt('arr.lanesSmall', false), P.opt('ui.sizes.test'), P.opt('link.port') > 0]; })()"""
 SESSION_CHECKS = [
     ("New: set up pads, an effect, a slider, the arrangement, modulation, tempo, format, a song, a MIDI map, a plugin, a pattern and preferences", WAIT.replace("8000", "30000") % """(window._ns || (window._ns = (() => {
+        MV.clips.pads.forEach((p, i) => { if (p) MV.clips.clearPad(i); }); // whatever earlier checks left on pads: this starts from one pad
         MV.clips.addFiles([vid('red')], {pad: 0}); MV.mixer.takeFiles([plugFile('trails'), song()]);
         const px = []; for (let i = 0; i < 16; i++) { const g = i * 17; px.push(g, g, g, 255); } MV.dither.addPixels('keep pat', 4, 4, px);
         MV.midi.toggleLearn('session.new'); MV.midi.inject('New Knobs', [0x90, 60, 127]); MV.midi.inject('New Knobs', [0x80, 60, 0]);
