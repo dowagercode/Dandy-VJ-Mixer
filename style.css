@@ -1272,3 +1272,13 @@ body.macromapping::after { content: 'Macro map · pick a macro, then click slide
 .rndrow input[type=number] { width: 48px; }
 .rndrow.rndchecks { flex-wrap: wrap; gap: 2px var(--s2); }
 .rndchk { display: inline-flex; align-items: center; gap: 2px; color: var(--text) !important; cursor: pointer; }
+
+/* Media folders (helper.js) */
+#helperSetup .linkish { background: none; border: 0; padding: 0; color: var(--text); font: inherit; text-align: left; cursor: pointer; }
+#helperSetup .linkish:hover { color: var(--accent2); }
+#helperSetup .patitem.on .linkish { color: var(--accent2); }
+#helperSetup input[type="text"] { flex: 1; min-width: 0; background: var(--field); color: var(--text); border: 1px solid var(--line); padding: 2px var(--s1); font: inherit; }
+.helperfiles { max-height: 240px; overflow: auto; }
+.helperfiles .patitem { cursor: grab; }
+.helperfiles .patitem.dir { cursor: pointer; color: var(--dim); }
+.helperbanner { position: fixed; left: var(--s4); bottom: var(--s4); z-index: 50; display: flex; align-items: center; gap: var(--s2); padding: var(--s2) var(--s3); background: var(--panel); border: 1px solid var(--accent2); color: var(--text); font-size: var(--fs-s); }

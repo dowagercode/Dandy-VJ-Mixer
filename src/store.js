@@ -33,6 +33,15 @@
 // the clearing short. A store that fails (the browser's storage is full: a
 // QuotaExceededError) is said in the clips note; the clip plays as ever.
 //
+// With the media helper (helper.js, MV.helper.on) a file is first looked up in
+// the media folders (name, size, date): found, its reference is kept (opt
+// 'files.refs') instead of a copy, and a stored copy of that name goes; not found,
+// the clips note says so and the copy is made. A helper reference put in the pool
+// (Setup's Media folders) is kept as a reference. On startup references come back
+// first (by URL: nothing is downloaded), then copies, then what has neither is
+// looked up by name alone (one match only), as after moving from a file:// page.
+// The garbage collection drops references nothing uses too.
+//
 // Opts are written with applyOpt, not setOpt: setOpt is what a person does, and
 // the arrangement records it as a lane while recording.
 // Opts (session, cleared by New): 'files.song' the last song's name,
@@ -173,11 +182,31 @@
   let said = ''; // the last thing said in the clips note (for tests)
   function say(text) { said = text; if (MV.clips && MV.clips.say) MV.clips.say(text); }
 
+  const H = () => (MV.helper && MV.helper.on ? MV.helper : null);
+  // A copy of a file now known by reference is not needed.
+  function dropCopy(name) { return loadMeta().then(() => (meta.has(name) ? remove(name) : false)); }
+
   function keep(file, kind) {
     if (restoring || !keepOn() || !file || !file.name) return Promise.resolve(false);
+    if (file.ref) { // a media helper reference (helper.js): kept as one, never copied
+      if (H()) { H().setRef(file.name, file); return track(dropCopy(file.name).then(() => 'ref')); }
+      return Promise.resolve(false);
+    }
     if (!(file instanceof Blob)) return Promise.resolve(false);
+    if (H()) {
+      return track(H().resolve(file).then((ref) => {
+        if (ref) { H().setRef(file.name, ref); return dropCopy(file.name).then(() => 'ref'); }
+        H().dropRef(file.name); // the name is now this file, which is in no media folder
+        say(H().notFound(file.name));
+        return copy(file, kind);
+      }));
+    }
+    return track(copy(file, kind));
+  }
+
+  function copy(file, kind) {
     askPersist();
-    return track(loadMeta().then(() => {
+    return (loadMeta().then(() => {
       const had = meta.get(file.name);
       if (had && had.size === file.size && had.lastModified === file.lastModified && had.kind === kind) return false;
       return put(file.name, file, { kind });
@@ -225,6 +254,7 @@
     if (restoring || !keepOn()) return Promise.resolve([]);
     return loadMeta().then(() => {
       const u = used();
+      if (MV.helper) MV.helper.prune(u);
       const gone = Array.from(meta.keys()).filter((n) => !u.has(n));
       return Promise.all(gone.map(remove)).then(() => gone);
     });
@@ -248,6 +278,20 @@
     });
   }
 
+  // A file to bring back: by its helper reference (a URL), else the stored copy, else
+  // (with the helper) the one file of that name in the media folders.
+  async function fileFor(name) {
+    const h = H();
+    const ref = h && h.refOf(name);
+    if (ref) return h.refFile(name, ref);
+    if (meta.has(name)) { const f = await get(name); if (f) return f; }
+    if (!h) return null;
+    const found = await h.findByName(name);
+    if (!found) return null;
+    h.setRef(name, found);
+    return h.refFile(name, found);
+  }
+
   let watching = false;
   async function restore() {
     await loadMeta();
@@ -256,8 +300,8 @@
     const songName = P_.opt('files.song', '');
     let song = false;
     let seek = Promise.resolve();
-    if (songName && meta.has(songName) && !(MV.audio.hasSong && MV.audio.name === songName)) {
-      const f = await get(songName);
+    if (songName && !(MV.audio.hasSong && MV.audio.name === songName) && (meta.has(songName) || H())) {
+      const f = await fileFor(songName);
       if (f) {
         MV.mixer.takeFiles([f]);
         song = true;
@@ -274,13 +318,13 @@
       try { clipsOf(JSON.parse(localStorage.getItem(k)), want); } catch (e) { /* none */ }
     }
     const names = Array.from(want).filter((n) => !MV.clips.pool.has(n) && !MV.clips.isGenerator(n));
-    const stored = names.filter((n) => meta.has(n));
+    const stored = names.filter((n) => meta.has(n) || H());
     let back = 0;
     if (stored.length) {
       say('Restoring ' + stored.length + (stored.length === 1 ? ' clip…' : ' clips…'));
       const files = [];
       for (const n of stored) {
-        const f = await get(n);
+        const f = await fileFor(n);
         if (f) files.push(f);
       }
       if (files.length) MV.clips.restoreFiles(files);
@@ -295,7 +339,9 @@
     const missing = names.length - back;
     if (back || song) {
       say('Restored ' + (back ? back + (back === 1 ? ' clip' : ' clips') : '') + (back && song ? ' and ' : '') + (song ? 'the song' : '')
-        + (missing > 0 ? '; ' + missing + ' not stored: load ' + (missing === 1 ? 'it' : 'them') + ' again.' : '.'));
+        + (missing > 0 ? '; ' + missing + (H() ? ' not found in the media folders: add ' + (missing === 1 ? 'its folder' : 'their folders') + ' in Setup → Media folders.' : ' not stored: load ' + (missing === 1 ? 'it' : 'them') + ' again.') : '.'));
+    } else if (missing > 0 && H()) {
+      say(missing + (missing === 1 ? ' clip' : ' clips') + ' not found in the media folders: add ' + (missing === 1 ? 'its folder' : 'their folders') + ' in Setup → Media folders.');
     }
     return { clips: back, song, missing, seek };
   }
@@ -402,7 +448,7 @@
       return keep(file, 'song');
     },
     // The pads changed (clips.js savePads): what nothing uses any more goes, soon.
-    padsChanged() { if (!restoring && keepOn() && meta.size) gcSoon(); },
+    padsChanged() { if (!restoring && keepOn() && (meta.size || (MV.helper && MV.helper.count()))) gcSoon(); },
 
     // Called once by main.js when everything else has started.
     init(opts) {

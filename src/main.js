@@ -2364,7 +2364,8 @@
     window.addEventListener('dragleave', () => stage.classList.remove('over'));
     window.addEventListener('drop', (e) => {
       e.preventDefault();
-      if (ours(e)) { stage.classList.remove('over'); return; }
+      const media = MV.helper.isMediaDrag(e); // a file from Setup's Media folders (helper.js)
+      if (ours(e) && !media) { stage.classList.remove('over'); return; }
       stage.classList.remove('over');
       // Dropped on a pad: that pad gets the (first) video.
       const pad = e.target.closest && e.target.closest('.pad');
@@ -2375,6 +2376,7 @@
         const hit = MV.scene.hit(((e.clientX - r.left) / r.width) * 2 - 1, 1 - ((e.clientY - r.top) / r.height) * 2);
         if (hit && hit.id && hit.id[0] === 'o') at = { obj: hit.id };
       }
+      if (media) { MV.helper.takeDrop(e, at); return; }
       takeFiles(Array.from(e.dataTransfer.files), at);
     });
 
@@ -2491,6 +2493,7 @@
       },
     };
     MV.push2.init({ button: $('pushScreen'), note: $('pushNote'), picture: $('pushPicture'), mirror: $('pushMirror'), mirrorButton: $('pushMirrorBtn'), diag: $('midiDiag') });
+    MV.helper.init({ box: $('helperSetup') }); // the media helper's folders (helper.js)
     MV.store.init({ box: $('storeSetup') }); // the clips and song kept between reloads come back
     last = performance.now();
     requestAnimationFrame(frame);

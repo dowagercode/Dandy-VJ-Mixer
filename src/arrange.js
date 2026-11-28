@@ -1833,7 +1833,7 @@
       // Drops: a pad or bin chip (CLIP_TYPE), or video files from the desktop.
       const accepts = (e) => {
         const types = Array.from((e.dataTransfer && e.dataTransfer.types) || []);
-        return types.includes(CLIP_TYPE) ? 'clip' : types.includes('Files') ? 'files' : null;
+        return types.includes(CLIP_TYPE) ? 'clip' : types.includes('Files') || types.includes(MV.helper.MEDIA) ? 'files' : null;
       };
       canvas.addEventListener('dragover', (e) => {
         const what = accepts(e);
@@ -1863,7 +1863,7 @@
         ghost = null;
         dirty = true;
         if (pass) return;
-        if (what === 'files') { placeFiles(i, t, Array.from(e.dataTransfer.files)); return; }
+        if (what === 'files') { placeFiles(i, t, MV.helper.isMediaDrag(e) ? MV.helper.dropFiles(e) : Array.from(e.dataTransfer.files)); return; }
         let d = null;
         try { d = JSON.parse(e.dataTransfer.getData(CLIP_TYPE)); } catch (err) { /* not ours after all */ }
         dragInfo = null;
