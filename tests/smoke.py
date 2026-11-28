@@ -3075,6 +3075,7 @@ RAND_CHECKS = [
         window._rndAdded = []; for (const c of ['red', 'blue']) { const was = MV.clips.pads.findIndex(p => p && p.clip === c + '.mp4');
           if (was >= 0) MV.clips.addFiles([vid(c)], { pad: was }); // its file again: earlier reloads may have left the name without it
           else { const i = empty()[0] != null ? empty()[0] : MV.clips.pads.length; MV.clips.addFiles([vid(c)], { pad: i }); _rndAdded.push(i); } }
+        window._rndN0 = MV.randomize.items().length - _rndAdded.length; // what the tidy-up leaves: the pads given their file again stay
         const g = MV.plugins.generators()[0].id; for (let k = 0; k < 4; k++) { const i = empty()[0] != null ? empty()[0] : MV.clips.pads.length; MV.clips.addGenerator(g, i); _rndAdded.push(i); }
         rndOpts(); MV.tempo.setBpm(120);
         const h = document.querySelector('#clips .panehead'); return [!!h.querySelector('#layoutRandom'), !!h.querySelector('.rndseed'), !!h.querySelector('.rndmore'), !!h.querySelector('.learn[data-learn="layout.random"]'),
