@@ -33,6 +33,8 @@
 // the clearing short. A store that fails (the browser's storage is full: a
 // QuotaExceededError) is said in the clips note; the clip plays as ever.
 //
+// Opts are written with applyOpt, not setOpt: setOpt is what a person does, and
+// the arrangement records it as a lane while recording.
 // Opts (session, cleared by New): 'files.song' the last song's name,
 // 'files.songAt' where it was, 'files.shown' the objects showing.
 (function () {
@@ -310,12 +312,12 @@
         const t = Math.round(MV.audio.time * 100) / 100;
         const was = Number(P_.opt('files.songAt', 0)) || 0;
         if (Math.abs(t - was) > 0.25 && (!MV.audio.playing || performance.now() - lastAt > 5000)) {
-          P_.setOpt('files.songAt', t);
+          P_.applyOpt('files.songAt', t);
           lastAt = performance.now();
         }
       }
       const ids = MV.clips ? MV.clips.shownIds() : [];
-      if (JSON.stringify(ids) !== JSON.stringify(P_.opt('files.shown', []))) P_.setOpt('files.shown', ids);
+      if (JSON.stringify(ids) !== JSON.stringify(P_.opt('files.shown', []))) P_.applyOpt('files.shown', ids);
     };
     setInterval(tick, 1000);
   }
@@ -346,7 +348,7 @@
     sw.id = 'storeKeep';
     sw.checked = keepOn();
     sw.addEventListener('change', () => {
-      P().setOpt('files.keep', sw.checked);
+      P().applyOpt('files.keep', sw.checked);
       if (sw.checked) askPersist();
       paint();
     });
@@ -395,7 +397,7 @@
     // A song was loaded (main.js loadSong): stored, and remembered as the last song.
     keepSong(file) {
       if (restoring || !keepOn() || !file || !file.name) return Promise.resolve(false);
-      if (P().opt('files.song', '') !== file.name) { P().setOpt('files.song', file.name); P().setOpt('files.songAt', 0); }
+      if (P().opt('files.song', '') !== file.name) { P().applyOpt('files.song', file.name); P().applyOpt('files.songAt', 0); }
       return keep(file, 'song');
     },
     // The pads changed (clips.js savePads): what nothing uses any more goes, soon.
@@ -437,7 +439,7 @@
       if (restoring || !keepOn() || !MV.audio || !MV.audio.hasSong) return;
       const t = Math.round(MV.audio.time * 100) / 100;
       if (MV.audio.name !== P().opt('files.song', '') || Math.abs(t - (Number(P().opt('files.songAt', 0)) || 0)) < 0.01) return;
-      P().setOpt('files.songAt', t);
+      P().applyOpt('files.songAt', t);
       localStorage.setItem('mv.mixer.v1', JSON.stringify(P().snapshot())); // the debounced save would not fire now
     } catch (e) { /* leaving anyway */ }
   });

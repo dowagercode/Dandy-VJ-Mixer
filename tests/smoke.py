@@ -2710,7 +2710,7 @@ STORE_CHECKS = [
         MV.mixer.setMode('perform'); MV.clips.addFiles([vid('red')], {pad: 0}); MV.clips.addFiles([vid('blue')], {pad: 1}); MV.mixer.takeFiles([song()]); window._st2 = 1; }), 1)),
         window._st2 && MV.audio.duration > 7 && (window._st3 || (window._st3 = (MV.clips.selectPad(1), btn('Gate').click(), MV.mixer.setValue(oid(0) + '.x', 1.5),
           MV.arr.place(oid(1), 10, {clip: 'blue.mp4', in: 0, out: 2, mode: 'loop', obj: oid(1)}), MV.audio.pause(), MV.audio.seek(3), hideAll(), MV.clips.showPad(0), 1)))
-        && MV.params.opt('files.songAt') > 2.5 && MV.params.opt('files.shown', []).join() === oid(0))""", True),
+        && MV.params.opt('files.songAt') > 2.5 && MV.params.opt('files.shown', []).join() === oid(0) && (localStorage.getItem('mv.arr.song.wav') || '').includes('blue.mp4'))""", True),
     ("  ...stored, the song as the song", STORE_NAMES, ["blue.mp4", "red.mp4", "song.wav"]),
     ("  ...Setup shows the switch, the use and the files", "[document.getElementById('storeKeep').checked, /^Stored clips: [\\d.]+ (KB|MB) \\(\\d+ files?\\)$/.test(document.getElementById('storeUse').textContent), !!document.querySelector('#storeSetup [data-file=\"song.wav\"]'), MV.session.keeps('files.keep'), MV.session.keeps('files.song')]", [True, True, True, True, False]),
     ("  ...reload", "RELOAD", True),
@@ -2733,6 +2733,7 @@ STORE_CHECKS = [
     ("  ...reload", "RELOAD", True),
     ("  ...nor restored", "MV.store.ready.then(r => [r, MV.params.opt('files.keep'), document.getElementById('storeKeep').checked, MV.clips.pool.has('red.mp4'), MV.audio.hasSong, MV.clips.pads[0] && MV.clips.pads[0].clip])", [None, False, False, False, False, "red.mp4"]),
     ("  ...Forget clears the store", "(document.getElementById('storeKeep').click(), MV.clips.clearPad(MV.clips.pads.findIndex(p => p && p.clip === 'off.mp4')), document.getElementById('storeForget').click(), MV.store.idle().then(() => MV.store.list()).then(l => [MV.params.opt('files.keep'), l.length, MV.store.usage(), document.getElementById('storeUse').textContent]))", [True, 0, 0, "Stored clips: none"]),
+    ("  ...tidy: the song's arrangement back, the two pads (and the block) go", WAIT % "(window._sx || (window._sx = (MV.mixer.takeFiles([song()]), 1)), MV.audio.duration > 7) && (MV.audio.pause(), MV.clips.clearPad(1), MV.clips.clearPad(0), MV.clips.pads.filter(Boolean).length === 0 && MV.arr.data.blocks.length === 0)", True),
 ]
 
 # New (src/session.js): set up a session and some preferences, check New → Cancel
