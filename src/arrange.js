@@ -17,6 +17,22 @@
 // you touch is rewritten; everything else keeps playing back. With Follow on, the
 // arrangement drives the objects and the sliders.
 //
+// Loop (like Live's arrangement loop): a brace in the strip above the time ruler,
+// { on, start, end } (start / end null until one is drawn). Drag empty strip to
+// draw one (Loop goes on), its body to move it, its ends to resize it; all snap to
+// the grid as blocks do (Alt or Shift: no snap). Click it to select its span on
+// the ruler; double-click the strip to switch Loop on or off. Dim while off,
+// bright while on. The Loop button (arr.loop, learnable) and Cmd/Ctrl-L switch it;
+// Cmd/Ctrl-L with a ruler selection or a selected block sets the brace to that
+// span and switches it on. The transport does the looping (audio.js setLoop): play
+// started before the brace runs into it and loops, started after its end plays on.
+// Each wrap while recording ends one pass at the loop's end and starts the next at
+// its start (one Undo step each): what you touch in a pass is written over (Latch
+// or Touch as set), what you leave plays back what earlier passes wrote, and Add
+// layers pad presses. Punch with no ruler selection punches the brace. Saved with
+// the arrangement (its file and the browser's copy), not in Undo. Export plays
+// a..b straight; the Export menu has "Video: loop" for the brace's span.
+//
 // Tracks: one per object that has blocks or is showing, in pad order, named
 // "<pad> · <clip>" in the object's colour. Arrangements saved before objects
 // existed (blocks on channels 0 to 3, 'ch') are moved onto the object of the first
@@ -35,7 +51,7 @@
   //   Touch (else Latch): a slider lane is written only while its control is held
   //     or moving, then the old curve comes back over RAMP seconds; an object only
   //     while a press plays, until its block ends by itself.
-  //   Punch: with a ruler range, Rec writes only inside it (earlier is pre-roll).
+  //   Punch: with a ruler range (else the loop brace), Rec writes only inside it (earlier is pre-roll).
   //   Add: pad presses add blocks over the old ones instead of rewriting the track.
   const TOUCH_MS = 300; // a knob is let go after this long without input
   const RAMP = 0.25;    // seconds from the released value back to the old curve
@@ -49,6 +65,8 @@
   let openInput = null;
   let note = null;
   let range = null;      // selected stretch of song time [from, to], or null
+  let loop = { on: false, start: null, end: null }; // the loop brace (see the top)
+  let seenWraps = 0;     // MV.audio.wraps when last looked at
   // The arrangement is saved per song file name; with no song file under NO_SONG,
   // on the silent clock (audio.js). Loading a song that has no arrangement of its
   // own carries the one made without a song over to it (see setSong).
@@ -808,8 +826,82 @@
   function beginPass(t) {
     snapshot();
     pass = { live: {}, open: {}, at: {}, latch: {}, touched: {}, before: undo[undo.length - 1],
-      punch: punchOn() && range ? range.slice() : null, entered: false, punchedOut: false };
+      punch: punchOn() ? punchSpan() : null, entered: false, punchedOut: false };
     for (const i of MV.clips.objectIds()) passStart(i, t);
+  }
+
+  // Where Punch writes: the ruler selection, else the loop brace, else nowhere set (null).
+  function punchSpan() {
+    if (range) return range.slice();
+    const l = loopSpan();
+    return l ? l.slice() : null;
+  }
+
+  // ---- the loop brace -------------------------------------------------------
+
+  function loopSpan() { // [start, end] of the brace, or null with none
+    return loop.start != null && loop.end > loop.start ? [loop.start, loop.end] : null;
+  }
+  function readLoop(d) {
+    const ok = d && typeof d === 'object' && Number.isFinite(d.start) && Number.isFinite(d.end) && d.end > d.start;
+    return { on: !!(d && d.on && ok), start: ok ? Math.max(0, d.start) : null, end: ok ? d.end : null };
+  }
+  // Tell the transport (audio.js), keeping the end inside the song.
+  function pushLoop() {
+    const l = loopSpan();
+    if (!l) { MV.audio.setLoop(false, 0, 0); return; }
+    const end = MV.audio.hasSong && MV.audio.duration > 0 ? Math.min(l[1], MV.audio.duration) : l[1];
+    MV.audio.setLoop(loop.on && end - l[0] >= MIN_BRACE, l[0], end);
+  }
+  const MIN_BRACE = 0.1; // shortest loop, in seconds, unsnapped
+  // Set the brace to a..b (on: switch Loop on or off too; undefined leaves it).
+  function setLoop(a, b, on) {
+    if (a != null && b != null) {
+      a = Math.max(0, Math.min(a, b));
+      b = Math.max(a + MIN_BRACE, Math.max(a, b));
+      loop.start = a;
+      loop.end = b;
+    }
+    if (on !== undefined) loop.on = !!on && !!loopSpan();
+    pushLoop();
+    saveLoop();
+    dirty = true;
+    if (ui) ui.loopBtn.classList.toggle('on', loop.on);
+  }
+  function toggleLoop() {
+    if (!loopSpan()) { const d = defaultBrace(); setLoop(d[0], d[1], true); return; }
+    setLoop(null, null, !loop.on);
+  }
+  // With no brace yet: four bars from the bar the playhead is in (8 s without a tempo).
+  function defaultBrace() {
+    const t = MV.audio.time;
+    const g = grid();
+    if (!g) { const a = Math.floor(t); return [a, a + 8]; }
+    const a = Math.max(0, g.one + Math.floor((t - g.one) / g.bar + 1e-6) * g.bar);
+    return [a, a + 4 * g.bar];
+  }
+  // Cmd/Ctrl-L: loop the ruler selection, else the selected block; else Loop on / off.
+  function loopKey() {
+    const span = range ? range : sel ? [sel.start, sel.end] : null;
+    if (span && span[1] - span[0] >= MIN_BRACE) setLoop(span[0], span[1], true);
+    else toggleLoop();
+  }
+  // The brace is saved with the arrangement (the browser's copy) but takes no Undo step.
+  function saveLoop() { save(); }
+
+  // A wrap of the loop while recording: what is being written goes up to the loop's
+  // end and that pass ends; tick() starts the next one at the loop's start.
+  function wrapPass(end) {
+    if (!pass) return;
+    if (pass.punch && !pass.punchedOut && end >= pass.punch[1]) punchOut(end);
+    else {
+      for (const i of Object.keys(pass.live)) if (pass.live[i]) recordChannel(i, end);
+      for (const id in pass.latch) {
+        const L = pass.latch[id];
+        if (end > L.at) { removeRange(arr.lanes[id], L.at, end); L.at = end - 0.001; }
+      }
+    }
+    endPass();
   }
 
   // An object with nothing arranged yet is recorded from the start; one that
@@ -855,7 +947,7 @@
     if (!saveTimer) return;
     clearTimeout(saveTimer);
     saveTimer = 0;
-    try { localStorage.setItem(LS + songKey, JSON.stringify(Object.assign({ plugins: pluginsUsed() }, arr))); } catch (e) { /* private window or full */ }
+    try { localStorage.setItem(LS + songKey, JSON.stringify(Object.assign({ plugins: pluginsUsed() }, arr, { loop }))); } catch (e) { /* private window or full */ }
   }
   function isEmpty(a) {
     return !a.blocks.length && !Object.values(a.lanes).some((l) => l && l.length);
@@ -889,7 +981,12 @@
     return { moved, lost, lanes };
   }
 
-  function adopt(data) {
+  // keepLoop: the loop brace stays as it is unless data has one of its own (Undo,
+  // Clear and the like); otherwise it is data's, or none.
+  function adopt(data, keepLoop) {
+    if (data && data.loop !== undefined) loop = readLoop(data.loop);
+    else if (!keepLoop) loop = readLoop(null);
+    pushLoop();
 
     const ok = data && Array.isArray(data.blocks) && data.lanes && typeof data.lanes === 'object' && !Array.isArray(data.lanes);
     arr = ok ? { blocks: data.blocks, lanes: data.lanes } : { blocks: [], lanes: {} };
@@ -951,6 +1048,28 @@
       const x = X(t, w);
       g.fillRect(x, h - 5, 1, 5);
       g.fillText(stamp(t), x + 3, h - 6);
+    }
+  }
+
+  // The loop brace: a bar with grips at its ends, in the accent colour while Loop
+  // is on, grey while off; red corner marks when Punch uses it (no ruler selection).
+  function drawLoopBar() {
+    const { g, w, h } = prep(ui.loopBar);
+    const l = loopSpan();
+    if (!w || !l) return;
+    const x1 = X(l[0], w), x2 = X(l[1], w);
+    if (x2 < 0 || x1 > w) return;
+    const col = loop.on ? css('--accent2', '#3ff0d0') : css('--dim', '#888');
+    g.globalAlpha = loop.on ? 0.85 : 0.4;
+    g.fillStyle = col;
+    g.fillRect(x1, 2, Math.max(1, x2 - x1), h - 4);
+    g.globalAlpha = 1;
+    g.fillRect(x1, 0, 2, h);
+    g.fillRect(x2 - 2, 0, 2, h);
+    if (punchOn() && !range) {
+      g.fillStyle = '#ff3b3b';
+      g.beginPath(); g.moveTo(x1, 0); g.lineTo(x1 + 6, 0); g.lineTo(x1, 6); g.fill();
+      g.beginPath(); g.moveTo(x2, 0); g.lineTo(x2 - 6, 0); g.lineTo(x2, 6); g.fill();
     }
   }
 
@@ -1194,6 +1313,7 @@
     if (dirty && w) {
       dirty = false;
       drawRuler();
+      drawLoopBar();
       for (const i of trackIds) drawTrack(i);
       drawTrack('new');
 
@@ -1214,10 +1334,12 @@
     ui.touchBtn.classList.toggle('on', touchMode());
     ui.punchBtn.classList.toggle('on', punchOn());
     ui.addBtn.classList.toggle('on', addMode());
+    ui.loopBtn.classList.toggle('on', loop.on);
     const ex = MV.exporter.active;
     ui.stopExport.hidden = !ex;
     ui.exportMenu.hidden = !!ex;
     ui.exportMenu.options[2].disabled = ui.exportMenu.options[3].disabled = !range;
+    ui.exportMenu.options[4].disabled = !loopSpan();
     if (ex) note = { text: 'Exporting ' + ex.file + ' in real time: ' + stamp(MV.audio.time) + ' of ' + stamp(ex.b) + '. Keep this tab in front.', until: performance.now() + 300 };
     ui.rec.classList.toggle('on', armed);
     ui.rec.classList.toggle('live', !!pass);
@@ -1441,10 +1563,12 @@
     rec.id = 'arrRec';
     const touchBtn = button('Latch', 'Latch: a control you touch is rewritten until Rec stops. Touch: only while you hold or move it; then the old curve comes back (pads: until the pressed block ends)', () => MV.arr.toggleTouch());
     touchBtn.id = 'arrTouch';
-    const punchBtn = button('Punch', 'Punch in/out: Rec writes only inside the part selected on the time ruler (Shift-drag); play from earlier for a pre-roll', () => MV.arr.togglePunch());
+    const punchBtn = button('Punch', 'Punch in/out: Rec writes only inside the part selected on the time ruler (Shift-drag), or with none the loop brace; play from earlier for a pre-roll', () => MV.arr.togglePunch());
     punchBtn.id = 'arrPunch';
     const addBtn = button('Add', 'Add: pad presses add blocks over what is arranged instead of rewriting the track; the old blocks play again after each one', () => MV.arr.toggleAdd());
     addBtn.id = 'arrAdd';
+    const loopBtn = button('Loop', 'Loop: play the part under the brace above the time ruler over and over (Cmd/Ctrl-L; with a ruler selection or a selected block, loops that). Drag in the strip above the ruler to draw, move or resize the brace', () => MV.arr.toggleLoop());
+    loopBtn.id = 'arrLoop';
     const fol = button('Follow', 'On: the arrangement drives the clips and sliders. Off: everything is by hand.', () => MV.arr.toggleFollow());
     const add = el('select');
     add.title = 'Add an empty automation lane to draw in';
@@ -1458,7 +1582,7 @@
     });
     const exportMenu = el('select');
     exportMenu.title = 'Export a video, or part of the arrangement. Shift-drag on the time ruler to select a part.';
-    for (const [text, value] of [['Export…', ''], ['Video: whole song', 'video'], ['Video: selected part', 'video-part'], ['Arrangement file: selected part', 'file-part']]) {
+    for (const [text, value] of [['Export…', ''], ['Video: whole song', 'video'], ['Video: selected part', 'video-part'], ['Arrangement file: selected part', 'file-part'], ['Video: loop', 'video-loop']]) {
       exportMenu.add(new Option(text, value));
     }
     exportMenu.addEventListener('change', () => {
@@ -1470,14 +1594,14 @@
     stopExport.hidden = true;
     head.append(
       el('h2', '', 'Arrangement'), status, rec, P.learnDot('arr.rec', 'record'),
-      touchBtn, P.learnDot('arr.touch', 'latch / touch'), punchBtn, P.learnDot('arr.punch', 'punch'), addBtn, P.learnDot('arr.add', 'add'), fol, P.learnDot('arr.follow', 'follow'),
+      touchBtn, P.learnDot('arr.touch', 'latch / touch'), punchBtn, P.learnDot('arr.punch', 'punch'), addBtn, P.learnDot('arr.add', 'add'), loopBtn, P.learnDot('arr.loop', 'loop'), fol, P.learnDot('arr.follow', 'follow'),
       button('Undo', 'Undo the last recording or edit', () => MV.arr.undo()), add,
       button('−', 'Zoom out', () => zoom(1.6)), button('+', 'Zoom in', () => zoom(1 / 1.6)),
       button('Fit', 'Show the whole song', () => setView(0, songLength())),
       button('Save', 'Save the arrangement to a file (the same file again after the first time)', () => saveFile(false)),
       button('Save as…', 'Save the arrangement to a new file', () => saveFile(true)),
       button('Open…', 'Load an arrangement file', openFile), exportMenu, stopExport,
-      button('Clear', 'Empty the arrangement (Undo brings it back)', () => { if (pass) return; snapshot(); adopt({ blocks: [], lanes: {} }); save(); })
+      button('Clear', 'Empty the arrangement (Undo brings it back)', () => { if (pass) return; snapshot(); adopt({ blocks: [], lanes: {} }, true); save(); })
     );
     const imp = el('input');
     imp.type = 'file';
@@ -1500,6 +1624,7 @@
       canvas.addEventListener('wheel', onWheel, { passive: false });
       return canvas;
     };
+    const loopBar = mk('', 'loopbar');
     const ruler = mk('', 'ruler');
     // The tracks (syncTracks makes one per object), then a last row to drop a pad
     // on for a track of its own.
@@ -1547,7 +1672,7 @@
     const bin = el('div', 'abin');
     bin.title = 'Every loaded clip. Drag one onto an object\'s track; drop videos on the page to add more.';
     root.append(head, bin, rows, imp);
-    ui = { root, status, rec, touchBtn, punchBtn, addBtn, follow: fol, add, ruler, tracks, trackBox, lanes, playhead, range: rangeEl, exportMenu, stopExport,
+    ui = { root, status, rec, touchBtn, punchBtn, addBtn, loopBtn, loopBar, follow: fol, add, ruler, tracks, trackBox, lanes, playhead, range: rangeEl, exportMenu, stopExport,
       autoBar, autoToggle, autoCount, autoSmall, picker, bin, wireTrack: null };
     fillBin();
 
@@ -1575,6 +1700,63 @@
     ruler.addEventListener('pointerup', () => { rdrag = null; });
     ruler.addEventListener('pointercancel', () => { rdrag = null; });
     ruler.addEventListener('dblclick', () => { range = null; });
+
+    // The loop strip: drag empty space to draw the brace, its body to move it, its
+    // ends to resize it (snapped; Alt or Shift: free). A click on it selects its span.
+    let ldrag = null;
+    const ltime = (e) => {
+      const r = loopBar.getBoundingClientRect();
+      return P.clamp(T(e.clientX - r.left, r.width), 0, songLength());
+    };
+    const lpart = (e) => { // 'a' | 'b' (its ends) | 'body' | null, under the pointer
+      const l = loopSpan();
+      const w = loopBar.clientWidth;
+      if (!l || !w) return null;
+      const r = loopBar.getBoundingClientRect();
+      const x = e.clientX - r.left;
+      const xa = X(l[0], w), xb = X(l[1], w);
+      const grab = Math.min(6, Math.max(2, (xb - xa) / 4));
+      if (Math.abs(x - xa) <= grab) return 'a';
+      if (Math.abs(x - xb) <= grab) return 'b';
+      return x > xa && x < xb ? 'body' : null;
+    };
+    loopBar.title = 'Loop brace. Drag here to draw it, drag it to move it, drag its ends to resize it (Alt: no snap). Click it to select its span; double-click to switch Loop on or off.';
+    loopBar.addEventListener('pointerdown', (e) => {
+      const part = lpart(e);
+      const t = ltime(e);
+      ldrag = { part: part || 'draw', t, x: e.clientX, l: loopSpan(), moved: false };
+      try { loopBar.setPointerCapture(e.pointerId); } catch (err) { /* synthetic event */ }
+    });
+    loopBar.addEventListener('pointermove', (e) => {
+      if (!ldrag) { const p = lpart(e); loopBar.style.cursor = p === 'a' || p === 'b' ? 'ew-resize' : p ? 'grab' : 'crosshair'; return; }
+      if (!ldrag.moved && Math.abs(e.clientX - ldrag.x) < 3) return;
+      ldrag.moved = true;
+      const w = loopBar.clientWidth;
+      const t = ltime(e);
+      const len = songLength();
+      const min = Math.max(MIN_BRACE, e.altKey || e.shiftKey ? 0 : snapStep(w));
+      const l = ldrag.l;
+      if (ldrag.part === 'draw') {
+        const a = snap(ldrag.t, w, e), b = snap(t, w, e);
+        const lo = Math.min(a, b), hi = Math.max(a, b);
+        if (hi - lo >= min) setLoop(lo, hi, true); // a brace drawn is one to loop
+      } else if (ldrag.part === 'body') {
+        const d = l[1] - l[0];
+        const a = P.clamp(snap(l[0] + (t - ldrag.t), w, e), 0, Math.max(0, len - d));
+        setLoop(a, a + d);
+      } else if (ldrag.part === 'a') {
+        setLoop(P.clamp(snap(t, w, e), 0, l[1] - min), l[1]);
+      } else {
+        setLoop(l[0], P.clamp(snap(t, w, e), l[0] + min, len));
+      }
+    });
+    const lup = () => {
+      if (ldrag && !ldrag.moved && ldrag.part !== 'draw') { const l = loopSpan(); if (l) range = l.slice(); }
+      ldrag = null;
+    };
+    loopBar.addEventListener('pointerup', lup);
+    loopBar.addEventListener('pointercancel', () => { ldrag = null; });
+    loopBar.addEventListener('dblclick', () => MV.arr.toggleLoop());
 
     // tracks: click a block to select it, drag to move it in time; drag its edges
     // to trim it, the first loop line to change its loop length; drop clips on them.
@@ -1723,7 +1905,7 @@
 
     new ResizeObserver(() => { dirty = true; }).observe(rows);
     // A new song shows whole; the silent clock growing (no song) keeps the view.
-    MV.audio.el.addEventListener('durationchange', () => (MV.audio.hasSong ? setView(0, songLength()) : setView(view.t0, view.span)));
+    MV.audio.el.addEventListener('durationchange', () => { pushLoop(); if (MV.audio.hasSong) setView(0, songLength()); else setView(view.t0, view.span); });
     syncLaneRows();
   }
 
@@ -1732,7 +1914,7 @@
   const FILE_TYPES = [{ description: 'Arrangement', accept: { 'application/json': ['.json'] } }];
 
   function fileText() {
-    return JSON.stringify({ version: 1, song: songFile(), plugins: pluginsUsed(), blocks: arr.blocks, lanes: arr.lanes, mod: MV.mod ? MV.mod.save() : undefined }, null, 1);
+    return JSON.stringify({ version: 1, song: songFile(), plugins: pluginsUsed(), blocks: arr.blocks, lanes: arr.lanes, loop, mod: MV.mod ? MV.mod.save() : undefined }, null, 1);
   }
 
   // The plugins (plugins.js) an arrangement uses, so a file says what it needs on
@@ -1867,6 +2049,7 @@
       P.button('arr.touch', () => this.toggleTouch());
       P.button('arr.punch', () => this.togglePunch());
       P.button('arr.add', () => this.toggleAdd());
+      P.button('arr.loop', () => this.toggleLoop());
       // Which sliders are held with the mouse, for Touch (params.js rows are 'p-<id>').
       document.addEventListener('pointerdown', (e) => {
         const r = e.target;
@@ -1896,7 +2079,7 @@
       let data = null;
       try { data = JSON.parse(localStorage.getItem(LS + songKey)); } catch (e) { /* none saved */ }
       if (!data && name && from === NO_SONG && !isEmpty(carried)) {
-        adopt(carried);
+        adopt(carried, true);
         save();
         flushSave();
         try { localStorage.removeItem(LS + NO_SONG); } catch (e) { /* private window */ }
@@ -1920,10 +2103,15 @@
     toggleTouch() { P.setOpt('arr.touch', !touchMode()); dirty = true; },
     togglePunch() {
       P.setOpt('arr.punch', !punchOn());
-      if (punchOn() && !range) say('Punch: Shift-drag on the time ruler to select where Rec writes.');
+      if (punchOn() && !range && !loopSpan()) say('Punch: Shift-drag on the time ruler (or draw a loop brace above it) to select where Rec writes.');
       dirty = true;
     },
     toggleAdd() { P.setOpt('arr.add', !addMode()); dirty = true; },
+    // The loop brace (see the top): toggleLoop is the Loop button, loopKey Cmd/Ctrl-L.
+    toggleLoop,
+    loopKey,
+    setLoop: (a, b, on) => setLoop(a, b, on),
+    get loop() { return { on: loop.on, start: loop.start, end: loop.end }; },
     get touch() { return touchMode(); },
     get punch() { return punchOn(); },
     get adding() { return addMode(); },
@@ -1932,7 +2120,7 @@
 
     undo() {
       if (pass || !undo.length) return;
-      adopt(JSON.parse(undo.pop()));
+      adopt(JSON.parse(undo.pop()), true);
       save();
     },
 
@@ -1950,11 +2138,18 @@
       const jumped = lastT != null && Math.abs(t - lastT - (playing ? dt * A.rate : 0)) > 0.3;
       const back = playing && A.direction < 0;
       const want = armed && playing && !back; // nothing is recorded while playing backwards
+      // The loop wrapped (audio.js): the pass is written up to the loop's end, then a new one starts.
+      if (A.wraps !== seenWraps) {
+        seenWraps = A.wraps;
+        const w = A.lastWrap;
+        if (pass && w && w.dir > 0) wrapPass(w.from);
+      }
       if (pass && (!want || jumped)) endPass(); // a jump in song time starts a fresh pass
       if (!pass && want) beginPass(t);
       if (pass && pass.punch && !pass.punchedOut && t >= pass.punch[1]) punchOut(t);
       if (pass && inPunch(t)) pass.entered = true;
       if (pass) releaseTouches(t);
+      const ls = loop.on && playing && !back ? loopSpan() : null;
 
       for (const i of MV.clips.objectIds()) {
         const ch = MV.clips.object(i);
@@ -1992,6 +2187,11 @@
         for (const k of arr.blocks) {
           if (k.obj === i && k.start > t && k.start < t + 2) MV.clips.prepare(k.clip, i, k.offset);
         }
+        // ...and, nearing the loop's end, the clip at its start.
+        if (ls && t < ls[1] && t > ls[1] - 2) {
+          const k = blockAt(i, ls[0]);
+          if (k) MV.clips.prepare(k.clip, i, pos(k, ls[0]));
+        }
       }
 
       if (pass) {
@@ -2017,7 +2217,9 @@
     // what: 'video' (whole song), 'video-part' or 'file-part' (the selected part).
     export(what) {
       if (pass) return false;
-      if (what !== 'video' && !range) { say('Shift-drag on the time ruler to select a part first.'); return false; }
+      if (what === 'video-loop') {
+        if (!loopSpan()) { say('Draw a loop brace above the time ruler first.'); return false; }
+      } else if (what !== 'video' && !range) { say('Shift-drag on the time ruler to select a part first.'); return false; }
       // Without a song, the whole video runs to the end of what is arranged.
       if (what === 'video' && !MV.audio.hasSong && !(contentEnd() > 0)) { say('Nothing is arranged yet: record or place clips first, or select a part.'); return false; }
       const base = (songFile() || 'mixer').replace(/\.[^.]+$/, '');
@@ -2032,8 +2234,10 @@
       }
       armed = false;
       follow = true;
-      const from = what === 'video' ? 0 : range[0];
-      const to = what === 'video' ? (MV.audio.hasSong ? songLength() : Math.min(songLength(), contentEnd())) : range[1];
+      // Export plays from..to once, straight through: the transport does not loop while it runs.
+      const part = what === 'video-loop' ? loopSpan() : range;
+      const from = what === 'video' ? 0 : part[0];
+      const to = what === 'video' ? (MV.audio.hasSong ? songLength() : Math.min(songLength(), contentEnd())) : Math.min(part[1], songLength());
       const ok = MV.exporter.start(from, to, base, what === 'video');
       if (!ok) say(MV.exporter.error || 'Could not start the export.');
       return ok;
@@ -2068,6 +2272,7 @@
     },
 
     get data() { return arr; },
+    get undoDepth() { return undo.length; }, // for tests
     get recording() { return !!pass; },
     // For tests: the lanes being written right now.
     get latched() { return pass ? Object.keys(pass.latch) : []; },
@@ -2093,7 +2298,7 @@
     get armed() { return armed; },
     get following() { return follow; },
     // For tests.
-    load(data) { adopt(data); save(); },
+    load(data) { adopt(data, true); save(); },
     fileText,
     pluginsUsed,
     openText,

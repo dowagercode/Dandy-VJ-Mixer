@@ -13,6 +13,17 @@
 // clock of its own, seeking the song element along every SCRUB_MS so the picture,
 // the arrangement and the automation follow it back; at 0:00 it stops. play() is
 // forward again. rate is the two together (-4..4), time per second of real time.
+//
+// Loop (setLoop, the arrangement's loop brace): with it on, song time that runs
+// forward across the loop's end goes back to its start, and backwards across its
+// start to its end, the overshoot carried over so time keeps its pace. Like
+// Live, play started after the loop's end runs on past it; started before its
+// start, it runs into the loop and then loops (a seek counts as starting again). The song element, the reverse
+// clock and the silent clock are all moved. The check happens whenever time is
+// read, plus a timer set just before the end, so a wrap is never more than a few
+// ms late. wraps counts them and lastWrap says { from, to } of the newest, so
+// the arrangement can tell a wrap from a seek. No wrapping while exporting:
+// export renders a..b straight.
 (function () {
   const MV = (window.MV = window.MV || {});
 
@@ -96,6 +107,56 @@
     rev.seekAt = 0;
     rev.on = true;
   }
+  // The loop (see the top of the file).
+  const loop = { on: false, a: 0, b: 0 };
+  const LOOP_MIN = 0.05;
+  let loopIn = false;  // inside the loop since the last seek (see looped)
+  let wraps = 0;
+  let lastWrap = null;
+  let loopTimer = 0;
+  const loopLive = () => loop.on && loop.b - loop.a >= LOOP_MIN && !(MV.exporter && MV.exporter.active);
+  function moveTo(t) { // song time is t from now on, playing on as it was
+    if (!loaded) { sil.pos = t; sil.from = performance.now(); return; }
+    if (rev.on) { revStart(t); rev.seekAt = performance.now(); }
+    el.currentTime = t;
+  }
+  // t: song time as read; returns it after any wrap. loopIn: play has been inside
+  // the loop since the last seek, so reaching its end (its start, backwards) turns.
+  function looped(t, playing) {
+    const ended = loaded && el.ended && !rev.on; // played to the song's very end
+    if (!(playing || ended) || !loopLive()) { loopIn = false; return t; }
+    if (loaded && el.seeking) return t; // a seek under way can report stale positions
+    const len = loop.b - loop.a;
+    const fwd = dir > 0;
+    // Backwards the clocks stop at 0:00, so a loop starting there turns a little early.
+    const atA = loop.a + (loop.a <= 0 ? 0.03 : 0);
+    if (fwd && loopIn && (t >= loop.b || (ended && t >= loop.b - 0.05))) {
+      const over = Math.max(0, t - loop.b);
+      const to = loop.a + (over < len ? over : 0); // far over (the page was held up): the start
+      wrapTo(loop.b, to);
+      if (ended) el.play().catch(() => {});
+      t = to;
+    } else if (!fwd && loopIn && t <= atA) {
+      const over = Math.max(0, loop.a - t);
+      const to = loop.b - (over < len ? over : 0);
+      wrapTo(loop.a, to);
+      t = to;
+    } else {
+      loopIn = fwd ? t >= loop.a && t < loop.b : t > loop.a && t <= loop.b;
+    }
+    // Close to the turn: a timer reads the time then, so the wrap is on time.
+    const left = fwd ? loop.b - t : t - atA;
+    if (loopIn && !loopTimer && left > 0 && left < 0.3) {
+      loopTimer = setTimeout(() => { loopTimer = 0; void MV.audio.time; }, Math.max(0, (left / speed) * 1000 - 2));
+    }
+    return t;
+  }
+  function wrapTo(from, to) { // from: the loop end turned at (its start, backwards)
+    moveTo(to);
+    wraps++;
+    lastWrap = { from, to, at: performance.now(), dir };
+  }
+
   function applyRate() {
     el.defaultPlaybackRate = speed; // el.load() puts playbackRate back to this
     el.playbackRate = speed;
@@ -126,7 +187,21 @@
     get hasSong() { return loaded; },
     get loaded() { return loaded; }, // old name of hasSong
     get playing() { return loaded ? rev.on || (!el.paused && !el.ended) : sil.playing; },
-    get time() { return loaded ? (rev.on ? revTime() : el.currentTime || 0) : silTime(); },
+    get time() {
+      const t = loaded ? (rev.on ? revTime() : el.currentTime || 0) : silTime();
+      return looped(t, this.playing);
+    },
+    // The loop: on, and song time a..b (see the top of the file).
+    setLoop(on, a, b) {
+      loop.on = !!on;
+      loop.a = Math.max(0, Number(a) || 0);
+      loop.b = Math.max(loop.a, Number(b) || 0);
+      loopIn = false;
+      void this.time; // starts watching from where time is now
+    },
+    get loop() { return { on: loop.on, a: loop.a, b: loop.b }; },
+    get wraps() { return wraps; },
+    get lastWrap() { return lastWrap; },
     get speed() { return speed; },
     get direction() { return this.playing ? dir : 1; },
     get rate() { return this.direction * speed; },
@@ -227,6 +302,7 @@
     },
 
     seek(t) {
+      loopIn = false; // a seek is not a wrap: from here time is watched afresh
       if (!loaded) {
         sil.pos = Math.max(0, Math.min(this.duration, Number(t) || 0));
         sil.from = performance.now();

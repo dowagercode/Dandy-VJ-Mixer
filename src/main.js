@@ -1699,6 +1699,7 @@
     if (id === 'arr.touch') return MV.arr.touch;
     if (id === 'arr.punch') return MV.arr.punch;
     if (id === 'arr.add') return MV.arr.adding;
+    if (id === 'arr.loop') return MV.arr.loop.on;
     if (id === 'play') return playing();
     return null;
   }
@@ -1963,6 +1964,7 @@
     { label: 'Arrangement: Latch / Touch', id: 'arr.touch' },
     { label: 'Arrangement: Punch in/out', id: 'arr.punch' },
     { label: 'Arrangement: Add pads (overdub)', id: 'arr.add' },
+    { label: 'Arrangement: Loop on / off (⌘L also loops the selection)', id: 'arr.loop', keys: '⌘L' },
     { label: 'Autopilot', id: 'scene.auto' },
     { label: 'MIDI map mode', id: 'ui.map', keys: 'M' },
     { label: 'Modulate mode (LFO)', id: 'ui.modulate', keys: '⇧L' },
@@ -2306,6 +2308,12 @@
       if ((e.metaKey || e.ctrlKey) && !e.altKey && (e.key === 'k' || e.key === 'K') && !typing(e)) {
         e.preventDefault();
         MV.palette.open();
+        return;
+      }
+      // ⌘L / Ctrl-L: loop the arrangement's ruler selection or selected block, else Loop on / off (arrange.js).
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && (e.key === 'l' || e.key === 'L') && !typing(e)) {
+        e.preventDefault();
+        if (!MV.exporter.active) MV.arr.loopKey();
         return;
       }
       // ⌘G / Ctrl-G groups the selected layers, ⇧⌘G ungroups.

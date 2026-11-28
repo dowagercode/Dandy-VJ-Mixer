@@ -771,6 +771,9 @@ body.mapping::after {
 .arow canvas { flex: 1; min-width: 0; width: 0; height: 100%; display: block; touch-action: none; }
 .arow.ruler { height: 20px; }
 .arow.ruler canvas { cursor: pointer; }
+/* the loop brace's strip, above the ruler (Live's loop bar) */
+.arow.loopbar { height: 12px; }
+.arow.loopbar canvas { cursor: crosshair; }
 .arow.track { height: 26px; }
 .arow.lane { height: 52px; }
 .arow.lane canvas { cursor: crosshair; }

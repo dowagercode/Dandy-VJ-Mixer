@@ -169,7 +169,8 @@ CHECKS = [
     ("picture is not black", "MV.mixer.fx.probe() > 0.005", True),
     # with no clips loaded there are no objects yet: the mix, the camera, the audio amounts
     ("sliders: 18 + 7 for the camera, none for objects yet", "document.querySelectorAll('.row input[type=range]').length", 25),
-    ("learn dots: 42 + the pad card's + one per scene row", "document.querySelectorAll('.learn').length", 47),
+    # 42 + the pad card's + one per scene row (4) = 47, + the pad page's ▲ / ▼ + the arrangement's Loop
+    ("learn dots: 47 + pad page up / down + Loop", "document.querySelectorAll('.learn').length", 50),
     # frame rate: at 5 a second, half a second makes two or three pictures, not thirty
     ("frame rate slider is on the Mix tab", "!!document.querySelector('#groups .group [id=\"p-out.fps\"]')", True),
     ("low frame rate makes fewer pictures", """new Promise(r => { MV.mixer.setValue('out.fps', 5); const p0 = MV.mixer.pictures, s0 = MV.mixer.steps; let n = 0;
@@ -430,10 +431,12 @@ CHECKS = [
           MV.output.close(); f.remove(); return r.concat(MV.output.isOpen, document.getElementById('output').classList.contains('on'));
         } finally { window.open = real; } })()""", [True, True, True, True, True, False, False]),
     # lights back to Push, through a stand-in output
-    # 16 pads + 4 scene buttons, all dark while empty, + 9 default buttons by the screen (push2.js)
-    ("Push lights: every default light is sent once", """(() => { window._fo = MV.midi.fakeOutput('Ableton Push 2 User Port'); MV.mixer.tick(); const s = _fo.sent;
-        return [s.length, s.filter(m => m[0] === 0x90 || (m[1] >= 36 && m[1] <= 43)).every(m => m[2] === 0), s.some(m => m[0] === 0x90 && m[1] === 92), s.some(m => m[0] === 0xb0 && m[1] === 43)]; })()""",
-     [30, True, True, True]),  # 30 with the MACROS button (lower 3)
+    # 16 pads + 4 scene buttons, all dark while empty, + one per default Push button that has a
+    # light (push2.js's CCS: the buttons by the screen, MACROS, the Up / Down page arrows): 32 now
+    ("Push lights: every default light is sent once", """(() => { const P2 = 'Ableton Push 2 User Port'; window._fo = MV.midi.fakeOutput(P2); MV.mixer.tick(); const s = _fo.sent;
+        let lit = 0; for (let n = 0; n < 128; n++) { const id = MV.push2.cc(n, P2); if (id && MV.midi.light(id) != null) lit++; }
+        return [s.length === 20 + lit || [s.length, 20 + lit], s.length, s.filter(m => m[0] === 0x90 || (m[1] >= 36 && m[1] <= 43)).every(m => m[2] === 0), s.some(m => m[0] === 0x90 && m[1] === 92), s.some(m => m[0] === 0xb0 && m[1] === 43)]; })()""",
+     [True, 32, True, True, True]),
     ("  ...then only changes", "(_fo.sent.length = 0, MV.mixer.tick(), MV.mixer.tick(), _fo.sent.length)", 0),
     ("a learned Push button lights its switch", """(() => { const P2 = 'Ableton Push 2 User Port'; MV.midi.toggleLearn('dither.on');
         MV.midi.inject(P2, [0xb0, 20, 127]); MV.midi.inject(P2, [0xb0, 20, 0]); MV.mixer.tick(); const dim = _fo.sent.filter(m => m[1] === 20 && m[0] === 0xb0);
@@ -2266,6 +2269,100 @@ TRANSPORT_CHECKS = [
     ("transport keys: tidy", "(MV.audio.pause(), MV.audio.setSpeed(1), MV.audio.seek(0), MV.tempo.setBpm(_tb), [MV.audio.playing, MV.audio.speed])", [False, 1]),
 ]
 
+# The arrangement's loop brace (arrange.js, audio.js setLoop). With the song loaded,
+# 120 BPM (a beat 0.5 s), the arrangement pane showing 16 s so the brace snaps to beats.
+LOOP_HELPERS = TRANSPORT_HELPERS + r"""
+window.lb = () => document.querySelector('#arrange .arow.loopbar canvas');
+window.lx = (t) => { const r = lb().getBoundingClientRect(), v = MV.arr.view; return r.left + (t - v.t0) / v.span * r.width; };
+window.lp = (type, t, o) => lb().dispatchEvent(new PointerEvent(type, Object.assign({clientX: lx(t), clientY: lb().getBoundingClientRect().top + 5, pointerId: 1, bubbles: true}, o)));
+window.ldrag = (t0, t1, o) => { lp('pointerdown', t0, o); lp('pointermove', (t0 + t1) / 2, o); lp('pointermove', t1, o); lp('pointerup', t1, o); };
+window.bs = (b) => MV.tempo.one + b * 0.5;   // beats from beat 1, in song time
+window.lbeats = () => { const l = MV.arr.loop; return [l.start, l.end].map(x => Math.round((x - MV.tempo.one) / 0.5 * 10) / 10); };
+// Run frames for ms, noting the song time each frame: { lo, hi, back } (back: it went down while playing forward).
+window.lwatch = (ms) => new Promise(r => { let lo = 1e9, hi = -1e9, prev = null, back = false; const t0 = performance.now();
+  const id = setInterval(() => { MV.mixer.tick(); const t = MV.audio.time; lo = Math.min(lo, t); hi = Math.max(hi, t);
+    if (prev != null && t < prev - 0.2) back = true; prev = t;
+    if (performance.now() - t0 > ms) { clearInterval(id); r({lo, hi, back}); } }, 15); });
+"""
+LOOP_CHECKS = [
+    ("loop: set up (song loaded, 120 BPM, arrangement showing 0-16 s, nothing arranged)", "(eval(" + json.dumps(LOOP_HELPERS) + "), " + """MV.params.setOpt('link.transport', false),
+        MV.arr.armed && MV.arr.toggleRecord(), MV.audio.pause(), MV.audio.setSpeed(1), MV.layers.select([]), window._lb = MV.tempo.bpm, MV.tempo.setBpm(120),
+        MV.params.setOpt('arr.punch', false), MV.params.setOpt('arr.touch', false), MV.params.setOpt('arr.add', false), MV.arr.setRange(null), hideAll(),
+        MV.arr.load({blocks: [], lanes: {}}), MV.arr.setLoop(null, null, false), MV.mixer.setMode('arrange'), MV.audio.hasSong || MV.mixer.takeFiles([song()]), true)""", True),
+    ("  ...the song is there, the strip above the ruler is wide enough to aim at beats", WAIT % "MV.audio.hasSong && MV.audio.duration > 30 && (MV.arr.setView(0, 16), lb().clientWidth > 460)", True),
+    ("dragging empty strip draws a brace on the beat grid and switches Loop on; the button lights", FRAMES % """(ldrag(bs(4.2), bs(12.1)),
+        [lbeats(), MV.arr.loop.on, MV.audio.loop.on, document.getElementById('arrLoop').classList.contains('on')])""", [[4, 12], True, True, True]),
+    ("  ...Alt: no snapping", "(ldrag(bs(20.3), bs(26.6), {altKey: true}), lbeats())", [20.3, 26.6]),
+    ("  ...dragging its body moves it, start on the grid, same length", "(lp('pointerdown', bs(22)), lp('pointermove', bs(23)), lp('pointermove', bs(24.4)), lp('pointerup', bs(24.4)), lbeats())", [23, 29.3]),
+    ("  ...dragging its ends resizes it", "(ldrag(bs(29.3), bs(31.8)), ldrag(bs(23), bs(20.9)), lbeats())", [21, 32]),
+    ("  ...a click on it selects its span on the ruler", "(lp('pointerdown', bs(26)), lp('pointerup', bs(26)), (r => r && [Math.round((r[0] - MV.tempo.one) * 2), Math.round((r[1] - MV.tempo.one) * 2)])(MV.arr.range))", [21, 32]),
+    ("  ...double-click switches Loop off (the brace stays) and on", """(MV.arr.setRange(null), lb().dispatchEvent(new MouseEvent('dblclick', {bubbles: true})), window._ld = [MV.arr.loop.on, MV.audio.loop.on, lbeats()],
+        lb().dispatchEvent(new MouseEvent('dblclick', {bubbles: true})), _ld.concat(MV.arr.loop.on))""", [False, False, [21, 32], True]),
+    ("the Loop button, Cmd-L and Ctrl-L switch it; a button with a learn dot, in the palette", """(() => { const b = document.getElementById('arrLoop'); b.click(); const a = MV.arr.loop.on; b.click(); const c = MV.arr.loop.on;
+        tk('l', {metaKey: true}); const d = MV.arr.loop.on; tk('l', {ctrlKey: true}); const e = MV.arr.loop.on;
+        MV.palette.open(); const i = document.getElementById('palInput'); i.value = 'loop'; i.dispatchEvent(new Event('input'));
+        const l = MV.palette.labels(); i.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}));
+        return [a, c, d, e, MV.params.target('arr.loop').type, !!document.querySelector('#arrange [data-learn="arr.loop"]'), l.some(x => /Arrangement: Loop/.test(x))]; })()""",
+     [False, True, False, True, "button", True, True]),
+    ("  ...a learned MIDI button switches it and lights bright while on, dim while off", FRAMES % """(() => { const P2 = 'Ableton Push 2 User Port'; const fo = MV.midi.fakeOutput(P2); MV.midi.toggleLearn('arr.loop');
+        MV.midi.inject(P2, [0xb0, 22, 127]); MV.midi.inject(P2, [0xb0, 22, 0]); MV.mixer.tick(); const learned = MV.midi.short('arr.loop') !== ''; const on0 = MV.arr.loop.on; fo.sent.length = 0;
+        MV.midi.inject(P2, [0xb0, 22, 127]); MV.midi.inject(P2, [0xb0, 22, 0]); MV.mixer.tick(); const on1 = MV.arr.loop.on, l1 = MV.midi.light('arr.loop');
+        MV.midi.inject(P2, [0xb0, 22, 127]); MV.midi.inject(P2, [0xb0, 22, 0]); MV.mixer.tick(); const on2 = MV.arr.loop.on, l2 = MV.midi.light('arr.loop');
+        MV.midi.toggleLearn('arr.loop'); MV.midi.fakeOutput(P2, false); return [learned, on0, on1, l1, on2, l2]; })()""", [True, True, False, "dim", True, "on"]),
+    ("Cmd-L with a ruler selection loops it (Loop on); with a selected block, the block's span", """(() => { MV.arr.setLoop(null, null, false); MV.arr.setRange(bs(8), bs(16));
+        tk('l', {metaKey: true}); const a = [lbeats(), MV.arr.loop.on]; MV.arr.setRange(null);
+        const b = MV.arr.place(oid(0), bs(2), {clip: MV.clips.pads[0].clip, in: 0, out: 1.5, mode: 'loop', obj: oid(0)}); const sel = MV.arr.selected === b;
+        MV.arr.setLoop(null, null, false); tk('l', {metaKey: true}); const c = [Math.abs(MV.arr.loop.start - b.start) < 1e-9 && Math.abs(MV.arr.loop.end - b.end) < 1e-9, MV.arr.loop.on];
+        MV.arr.undo(); return [a, sel, c]; })()""", [[[8, 16], True], True, [True, True]]),
+    # Playback: a 1.5 s loop over a block of the red clip (looping 0..2, so each wrap has to move the clip).
+    ("playback: at the loop's end song time goes back to its start, and keeps looping", """(MV.arr.load({blocks: [{obj: oid(0), start: 0, end: 30, clip: MV.clips.pads[0].clip, offset: 0, rate: 1, loop: true, in: 0, out: 2}], lanes: {}}),
+        MV.arr.setLoop(bs(8), bs(11), true), window._lw0 = MV.audio.wraps, MV.audio.seek(bs(8) + 0.8), MV.audio.play(),
+        lwatch(2600).then(w => [w.back, MV.audio.wraps - _lw0 >= 1, w.lo >= bs(8) - 0.01, w.hi < bs(11) + 0.05, MV.audio.lastWrap.from === bs(11), MV.audio.playing]))""",
+     [True, True, True, True, True, True]),
+    ("  ...the arranged clip is at its right frame after a wrap", WAIT % """(window._lc || (window._lc = MV.audio.wraps), MV.audio.wraps > _lc && (() => { const b = MV.arr.data.blocks[0], t = MV.audio.time;
+        if (t > bs(8) + 0.6) return false; let off = Math.abs(obj(0).video.currentTime - MV.arr.position(b, t)); off = Math.min(off, 2 - off); return off < 0.2; })())""", True),
+    ("  ...at 2× too", "(MV.audio.setSpeed(2), window._lw1 = MV.audio.wraps, lwatch(2000).then(w => [MV.audio.wraps - _lw1 >= 2, w.lo >= bs(8) - 0.01, w.hi < bs(11) + 0.08, (MV.audio.setSpeed(1), MV.audio.speed)]))",
+     [True, True, True, 1]),
+    ("  ...started after the loop's end, play runs on past it (as Live)", "(MV.audio.seek(bs(11) + 0.3), window._lw2 = MV.audio.wraps, lwatch(1000).then(w => [MV.audio.wraps === _lw2, w.hi > bs(11) + 0.9, w.back]))", [True, True, False]),
+    ("  ...started before its start, it plays into the loop and then loops", "(MV.audio.seek(bs(8) - 0.5), window._lw3 = MV.audio.wraps, lwatch(2800).then(w => [MV.audio.wraps > _lw3, w.lo < bs(8), w.hi < bs(11) + 0.05, MV.audio.time >= bs(8) - 0.01]))", [True, True, True, True]),
+    ("  ...J (backwards) wraps from its start to its end", "(MV.audio.pause(), MV.audio.seek(bs(8) + 0.5), window._lw4 = MV.audio.wraps, tk('j'), lwatch(1400).then(w => [MV.audio.wraps > _lw4, MV.audio.lastWrap.dir, MV.audio.lastWrap.from === bs(8), w.lo >= bs(8) - 0.05, w.hi <= bs(11) + 0.01, MV.audio.direction]))",
+     [True, -1, True, True, True, -1]),
+    ("  ...Home still goes to the song's start (as Live)", "(tk('k'), tku('k'), MV.audio.seek(bs(9)), tk('Home'), [MV.audio.time, MV.audio.playing])", [0, False]),
+    # Recording across wraps (Latch): each pass is its own Undo step; what is touched in a pass is written over to the loop's end.
+    ("recording across wraps: a pass per loop, written up to the loop's end", """(MV.arr.load({blocks: [], lanes: {}}), hideAll(), MV.clips.show(oid(0)), MV.arr.setLoop(bs(8), bs(11), true), MV.audio.seek(bs(8)),
+        window._lid = oid(0) + '.opacity', window._lw5 = MV.audio.wraps, MV.arr.toggleRecord(),
+        // (A busy headless page's timers can stall for many seconds while the song plays on: each step waits for the next pass
+        // rather than counting on timing, and there is up to two minutes for it.)
+        new Promise(r => { let step = 0, t2 = null, n1 = 0, n2 = 0, k = 0; const tr = []; const t0 = performance.now(); const id = setInterval(() => { MV.mixer.tick(); const t = MV.audio.time, n = MV.audio.wraps - _lw5;
+          if (k++ % 40 === 0 && tr.length < 30) tr.push([Math.round(performance.now() - t0), Math.round(t * 100) / 100, n, MV.arr.recording, MV.arr.armed, MV.audio.playing]);
+          const inside = MV.arr.recording && t > bs(8) + 0.1 && t < bs(11) - 0.3;
+          if (step === 0 && inside) { MV.mixer.setValue(_lid, 0.3); n1 = n; step = 1; }
+          else if (step === 1 && n > n1 && inside) { MV.mixer.setValue(_lid, 0.7); t2 = t; n2 = n; step = 2; }
+          else if ((step === 2 && n > n2 && t > bs(8) + 0.1) || performance.now() - t0 > 120000) {
+            clearInterval(id); const rec = MV.arr.recording; MV.arr.toggleRecord(); MV.audio.pause();
+            const blk = MV.arr.data.blocks.filter(b => b.obj === oid(0)); const lane = MV.arr.data.lanes[_lid];
+            const out = [rec, blk.some(b => Math.abs(b.end - bs(11)) < 0.03), lane ? Math.round(MV.arr.value(_lid, bs(11) - 0.05) * 10) / 10 : null,
+              lane ? Math.round(MV.arr.value(_lid, bs(8) + 0.05) * 10) / 10 : null];
+            r(out.join() === 'true,true,0.7,0.3' ? out : out.concat([step, n, t2, JSON.stringify(lane), MV.arr.undoDepth, JSON.stringify(tr)])); } }, 15); }))""", [True, True, 0.7, 0.3]),
+    ("  ...Undo takes back one pass: the first pass's 0.3 is back at the loop's end", "(MV.arr.undo(), [Math.round(MV.arr.value(_lid, bs(11) - 0.05) * 10) / 10, MV.arr.data.blocks.some(b => b.obj === oid(0))])", [0.3, True]),
+    ("  ...Punch with no ruler selection punches the brace: earlier is pre-roll", FRAMES % """(MV.params.setOpt('arr.punch', true), MV.arr.setRange(null), MV.audio.seek(bs(8) - 1.5), MV.arr.toggleRecord(), MV.mixer.tick(), MV.mixer.tick(),
+        window._lpr = document.querySelector('#arrange .panehead .hint').textContent, MV.arr.toggleRecord(), MV.audio.pause(), MV.params.setOpt('arr.punch', false), /Pre-roll/.test(_lpr) || _lpr)""", True),
+    ("save: the brace goes in the arrangement file and the browser's copy; opening a file brings its brace", WAIT.replace("8000", "30000") % """(window._ls || (window._ls = (MV.arr.setLoop(bs(4), bs(12), true), 1)),
+        (() => { const f = JSON.parse(MV.arr.fileText()).loop; const st = (JSON.parse(localStorage.getItem('mv.arr.song.wav') || '{}').loop || {});
+          return f && f.on === true && Math.abs(f.start - bs(4)) < 1e-9 && Math.abs(f.end - bs(12)) < 1e-9 && st.on === true && Math.abs(st.end - bs(12)) < 1e-9; })())""", True),
+    ("  ...round trip: a file's brace (off) replaces it; a file without one has none", """(() => { const d = JSON.parse(MV.arr.fileText()); d.loop = {on: false, start: bs(2), end: bs(6)}; MV.arr.openText(JSON.stringify(d), 'x.json');
+        const a = [MV.arr.loop.on, lbeats(), MV.audio.loop.on]; delete d.loop; MV.arr.openText(JSON.stringify(d), 'y.json'); const b = MV.arr.loop;
+        MV.arr.undo(); MV.arr.undo(); return [a, b.on, b.start, MV.arr.loop.start]; })()""", [[False, [2, 6], False], False, None, None]),
+    ("  ...Undo leaves the brace alone", "(MV.arr.setLoop(bs(4), bs(12), true), MV.arr.place(oid(0), bs(30), {clip: MV.clips.pads[0].clip, in: 0, out: 1, mode: 'loop', obj: oid(0)}), MV.arr.setLoop(bs(6), bs(10)), MV.arr.undo(), lbeats())", [6, 10]),
+    ("export does not loop: song time runs straight through a..b with Loop on", WAIT.replace("8000", "30000") % """(window._le || (window._le = (MV.arr.setLoop(bs(8), bs(10), true), window._lw6 = MV.audio.wraps, window._lhi = 0,
+        MV.exporter.start(bs(8), bs(13), 'looptest'), 1)), (window._lhi = Math.max(_lhi, MV.audio.time)), !MV.exporter.active && _lhi > bs(12.5) && MV.audio.wraps === _lw6)""", True),
+    ("  ...the Export menu has Video: loop, the brace's span; off without a brace", FRAMES % """(() => { const opt = Array.from(document.querySelectorAll('#arrange .panehead select option')).find(o => o.value === 'video-loop'); const en = !opt.disabled;
+        const ok = MV.arr.export('video-loop'); const j = MV.exporter.active; const r = [!!opt, en, ok, j && Math.abs(j.a - bs(8)) < 1e-9, j && Math.abs(j.b - bs(10)) < 1e-9];
+        MV.exporter.stop(); MV.arr.load({blocks: [], lanes: {}}); MV.arr.openText(JSON.stringify({blocks: [], lanes: {}}), 'z.json'); MV.mixer.tick(); return r.concat(opt.disabled); })()""",
+     [True, True, True, True, True, True]),
+    ("loop: tidy", "(MV.audio.pause(), MV.audio.setSpeed(1), MV.audio.seek(0), MV.arr.setLoop(null, null, false), MV.tempo.setBpm(_lb), MV.mixer.setMode('perform'), [MV.audio.playing, MV.arr.loop.on, MV.audio.loop.on])", [False, False, False]),
+]
+
 # Without a song file: the page is reloaded (so no song is loaded) and everything runs
 # on the silent clock. RELOAD[0] is set once the browser is connected.
 RELOAD = [None]
@@ -2278,6 +2375,9 @@ NOSONG_CHECKS = [
     ("  ...Pause stops it", "(MV.mixer.togglePlay(), window._n2 = MV.audio.time, [MV.audio.playing, MV.audio.time === _n2])", [False, True]),
     ("  ...at 2× it runs twice as fast, J runs it back, K stops it at 1×", "(eval(" + json.dumps(TRANSPORT_HELPERS) + "), " + """MV.audio.seek(100), MV.audio.setSpeed(2), MV.audio.play(),
         tRate(800).then(a => (MV.audio.reverse(), tRate(800).then(b => (tk('k'), tku('k'), [a > 1.5 && a < 2.5 || a, b < -1.5 && b > -2.5 || b, MV.audio.playing, MV.audio.speed, MV.audio.direction])))))""", [True, True, False, 1, 1]),
+    ("  ...a loop brace loops the silent clock too, forward and back", "(eval(" + json.dumps(LOOP_HELPERS) + "), " + """MV.arr.setLoop(10, 11, true), window._nw = MV.audio.wraps, MV.audio.seek(10.3), MV.audio.play(),
+        lwatch(1500).then(a => (MV.audio.seek(10.5), MV.audio.reverse(), lwatch(1200).then(b => { const r = [a.back, a.lo >= 9.99, a.hi < 11.05, MV.audio.wraps - _nw >= 2, MV.audio.lastWrap.dir, b.lo >= 9.95, b.hi <= 11.01];
+          tk('k'); tku('k'); MV.arr.setLoop(null, null, false); return r; }))))""", [True, True, True, True, -1, True, True]),
     ("  ...J runs it back to 0:00 and stops there", WAIT % "(window._nj || (window._nj = (MV.audio.seek(0.3), tk('j'), 1)), !MV.audio.playing && MV.audio.time === 0)", True),
     ("  ...running past the end makes it longer", WAIT % "(window._n3 || (window._n3 = (MV.audio.seek(299.5), MV.audio.play(), 1)), MV.audio.duration === 360 && MV.audio.time > 299.6)", True),
     ("  ...a clip for it", WAIT % "(window._n4 || (window._n4 = (MV.audio.pause(), MV.audio.seek(0), MV.clips.addFiles([vid('red')], {pad: 0}), 1)), !!MV.clips.pads[0] && MV.clips.pads[0].clip === 'red.mp4' && !!obj(0) && obj(0).video.readyState >= 2)", True),
@@ -2612,7 +2712,7 @@ try:
         call("Runtime.evaluate", {"expression": "window._vids = " + json.dumps(vids) + ";" + HELPERS})
         return ready and (after == before or "localStorage differs: " + str(before)[:200] + " -> " + str(after)[:200])
     RELOAD[0] = reload
-    checks = CHECKS + (CLIP_CHECKS + BLEND_CHECKS + ARR_CHECKS + PP_CHECKS + OV_CHECKS + MOD_CHECKS + AN_CHECKS + TRANSPORT_CHECKS + NOSONG_CHECKS + PLUGIN_CHECKS if vids else [])
+    checks = CHECKS + (CLIP_CHECKS + BLEND_CHECKS + ARR_CHECKS + PP_CHECKS + OV_CHECKS + MOD_CHECKS + AN_CHECKS + TRANSPORT_CHECKS + LOOP_CHECKS + NOSONG_CHECKS + PLUGIN_CHECKS if vids else [])
     if os.environ.get("CHECK_GROUPS"):  # debugging aid: CHECK_GROUPS=PLUGIN_CHECKS runs just those lists, in order
         checks = [c for g in os.environ["CHECK_GROUPS"].split(",") for c in globals()[g.strip()]]
     if os.environ.get("CHECKS_FILE"):  # debugging aid: run a JSON list of [name, js, want] instead
