@@ -903,6 +903,43 @@ body.monitor-open #work { padding-bottom: max(46vh, 260px); }
 .mdwhy p.warn { color: #ffd479; }
 .mdwhy p.bad { color: var(--accent); }
 
+/* ---- performance panel (perf.js) ---- */
+
+#perfpanel {
+  position: fixed;
+  top: 56px;
+  right: 8px;
+  bottom: 8px;
+  width: min(720px, calc(100vw - 16px));
+  display: flex;
+  flex-direction: column;
+  background: #0b0a0f;
+  border: 1px solid var(--line);
+  border-top: 2px solid var(--accent2);
+  border-radius: 6px;
+  z-index: 11;
+  box-shadow: 0 8px 30px rgba(0, 0, 0, .5);
+}
+#perfpanel[hidden] { display: none; }
+.pfbar { display: flex; align-items: center; gap: 10px; padding: var(--s2) var(--s3); border-bottom: 1px solid var(--line); }
+.pfbar h2 { margin: 0; color: var(--accent2); }
+.pfbar .grow { flex: 1; }
+.pfbar label { display: flex; align-items: center; gap: 4px; margin: 0; white-space: nowrap; cursor: pointer; }
+.pfbody { flex: 1; min-height: 0; overflow: auto; padding: 0 var(--s3) var(--s3); font-variant-numeric: tabular-nums; }
+.pfsec h3 { margin: var(--s3) 0 var(--s1); font-size: var(--fs-s); color: var(--dim); text-transform: uppercase; letter-spacing: .05em; }
+.pfbigs { display: flex; flex-wrap: wrap; gap: var(--s3); }
+.pfbig { display: flex; flex-direction: column; min-width: 64px; }
+.pfbig b { font-size: 20px; line-height: 1.1; }
+.pfbig span { color: var(--dim); font-size: var(--fs-s); }
+.pfline { margin: var(--s1) 0; font-size: var(--fs-s); }
+#perfpanel .dim { color: var(--dim); font-size: var(--fs-s); }
+.pfhints ul, .pflongs ul { margin: 0; padding-left: 18px; font-size: var(--fs-s); }
+.pfhints li { color: #ffd479; margin: 2px 0; }
+.pftable { border-collapse: collapse; width: 100%; font-size: var(--fs-s); margin-bottom: var(--s2); }
+.pftable th { text-align: left; color: var(--dim); font-weight: normal; border-bottom: 1px solid var(--line); padding: 2px 6px 2px 0; white-space: nowrap; }
+.pftable td { padding: 2px 6px 2px 0; border-bottom: 1px solid #1b1a22; vertical-align: top; }
+#load.on { outline: 1px solid var(--accent2); border-radius: 3px; }
+
 /* ---- pane dividers ---- */
 
 /* Thin hit areas over the pane edges (made and placed by main.js): drag to resize,

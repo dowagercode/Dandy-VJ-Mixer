@@ -2063,6 +2063,7 @@
     push({ label: 'LFO pane', kind: 'action', run: () => { if (mode === 'setup') setMode('perform'); togglePane('lfo'); } });
     push({ label: 'Macros pane', kind: 'action', run: () => { if (mode === 'setup') setMode('perform'); togglePane('macros'); } });
     push({ label: 'MIDI monitor', kind: 'action', keys: '⇧M', run: () => MV.midiDebug.toggle() });
+    push({ label: 'Performance panel (frame times, per-object cost, hints)', kind: 'action', keys: '⇧D', value: () => (MV.perf.open ? 'on' : ''), run: () => MV.perf.toggle() });
     push({ label: 'Load song…', kind: 'action', run: () => $('songFile').click() });
     push({ label: 'Save arrangement', kind: 'action', run: () => MV.arr.saveFile() });
     push({ label: 'Open arrangement…', kind: 'action', run: () => MV.arr.openFile() });
@@ -2179,6 +2180,9 @@
   // manual: called by a test instead of by the browser's frame clock.
   function frame(now, manual) {
     const began = performance.now();
+    // The performance panel (perf.js), only while it is open: where the frame's time goes.
+    const pf = MV.perf.on ? MV.perf : null;
+    if (pf) pf.begin(now, manual === true, began);
     const gapMs = now - last;
     // The first frame's timestamp can be earlier than the moment the loop was started.
     const dt = P.clamp((now - last) / 1000, 0, 0.1);
@@ -2187,10 +2191,14 @@
 
     MV.exporter.tick();
     MV.recorder.tick();
+    if (pf) pf.go('arrangement');
     MV.arr.tick();
     MV.tempo.tick(); // launches waiting for this beat fire before the clips tick
+    if (pf) pf.go('clips');
     MV.clips.tick();
+    if (pf) pf.go('analysis');
     MV.analysis.tick(); // transient envelopes and the pitch, before the modulation reads them
+    if (pf) pf.go('mod');
 
     const lv = MV.audio.bands(dt);
     pushBands(lv);
@@ -2212,6 +2220,7 @@
         n++;
       }
       if (n === MAX_PASSES) acc = 0; // fell behind (slow rate or hidden tab); don't try to catch up
+      if (pf) pf.go('state');
       state.objects = MV.clips.state();
       // Groups (groups.js): each object where its groups put it, and the tree to draw.
       const R = MV.groups.resolve();
@@ -2236,11 +2245,15 @@
       const time = MV.audio.playing ? MV.audio.time : steps * STEP;
       fx.frame(state, n, time, STEP);
       steps += n;
+      if (pf) pf.go('present');
       fx.draw();
+      if (pf) pf.go('ui');
       MV.randomize.tick(); // a random layout fits again once its objects have drawn (randomize.js)
+      if (pf) pf.go('push');
       MV.push2.grab(outCanvas); // the Push screen's copy, only while it wants one
       pictures++;
     }
+    if (pf) pf.go('ui');
     MV.scene.paint(); // the selection outline and handles over the picture (never in it)
     MV.layers.paint();
 
@@ -2254,6 +2267,7 @@
     drawTransport();
     MV.midi.tick();
     drawMeter(now, began, gapMs);
+    if (pf) pf.end();
     if (manual !== true) {
       MV.keepalive.frame();
       requestAnimationFrame(frame);
@@ -2416,6 +2430,7 @@
       else if (e.key === 'L' && e.shiftKey) MV.mod.setModulate();
       else if (e.key === 'K' && e.shiftKey) MV.mod.setMacroMap();
       else if (e.key === 'R' && e.shiftKey) MV.recorder.toggle();
+      else if (e.key === 'D' && e.shiftKey) MV.perf.toggle();
       else if (e.key === 'm' || e.key === 'M') setMapMode();
       else if (e.key === 't' || e.key === 'T') P.target('tempo.tap').fire();
       else if (e.key === '1') setMode('stage');

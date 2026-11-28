@@ -1171,7 +1171,7 @@ float patternLit(float v, vec2 cell) {
       }
       gl.clearColor(0, 0, 0, 1);
       gl.clear(gl.COLOR_BUFFER_BIT);
-      return { tex, fbo, w, h };
+      return { tex, fbo, w, h, f: useFloat }; // f: 8 bytes a pixel (half float), else 4
     }
 
     function dropTarget(t) {
@@ -1440,6 +1440,9 @@ float patternLit(float v, vec2 cell) {
     }
 
     let shown = mix.tex;
+    // The performance panel (perf.js) while it is open, else null: its go(stage, id)
+    // says where the time from now on goes. Set at the start of each frame().
+    let pf = null;
     const ran = {};    // for tests: the keys of the effects each chain ran last frame
     let drawnIds = []; // for tests: the objects drawn last frame, back to front
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
@@ -1598,6 +1601,41 @@ float patternLit(float v, vec2 cell) {
         if (on && !k.wasOn && !pairFor(k, size)) clearPair(k.pair);
         k.wasOn = on;
       }
+    }
+
+    // Does a chain hold a Feedback that is on (built in, or a feedback plugin): one
+    // that keeps a picture from step to step.
+    function stepsFeedback(chain) {
+      for (const e of chain) {
+        if (!e.on) continue;
+        if (e.type === 'feedback') return true;
+        const pl = plugs.get(e.type);
+        if (pl && pl.def.kind === 'effect' && pl.def.feedback) return true;
+      }
+      return false;
+    }
+    // ... in a flattened group's chain anywhere in the tree (groups.js).
+    function treeFeedback(entries) {
+      for (const e of entries || []) {
+        if (typeof e === 'string') continue;
+        if (stepsFeedback(e.chain || []) || treeFeedback(e.children)) return true;
+      }
+      return false;
+    }
+
+    // Is the composite the same picture at every step of a frame: nothing in it
+    // runs on time (see frame(), 'first').
+    function timeFree(list, tree, any) {
+      if (!any && MV.params.opt('ui.idleDots', false)) return false;
+      for (const { s, sh } of list) {
+        if ((s.chain || []).some((e) => e.on)) return false;
+        if (typeof s.mode === 'string') return false; // a blend plugin
+        if (s.frame && s.frame.on && s.frame.plugin && !sh) return false;
+        if (sh && sh.geo.grid && sh.wave && sh.wspeed) return false;
+      }
+      const groups = (entries) => (entries || []).every((e) => typeof e === 'string' ||
+        (!(e.chain || []).some((x) => x.on) && typeof e.mode !== 'string' && groups(e.children)));
+      return groups(tree);
     }
 
     // The frame pass for an object (f: its frame settings), or its chain's picture
@@ -2087,6 +2125,7 @@ float patternLit(float v, vec2 cell) {
         // A 3D group's card is in the space; its contents are seen from the front.
         g.drawn = composite(g.buf, e.children, e.d3 ? flatCam : cam3, false, run, byId, null);
         if (!g.drawn.length) continue;
+        if (pf) pf.go('fx.group', e.group);
         const chain = e.chain || [];
         if (run.k === 0) wake(chain, true, MIX_SIZE);
         if (chain.some((x) => x.on)) {
@@ -2109,6 +2148,7 @@ float patternLit(float v, vec2 cell) {
         ids.push(e.group);
       }
       stack(items, order || ids, cam3);
+      if (pf) pf.go('fx.composite', null);
       if (isMix) {
         const u = back.uniforms;
         gl.useProgram(back.prog);
@@ -2135,6 +2175,7 @@ float patternLit(float v, vec2 cell) {
         if (it.g) drawn.push(...it.g.drawn); else drawn.push(s.id);
         const isMatte = (s.mode | 0) >= BL.MATTE0 && (s.mode | 0) <= BL.MATTE1;
         if (!((s.alpha > 0.001 || isMatte) && s.scale > 0)) continue;
+        if (pf) { pf.go('fx.composite', s.id); o.pfDeep = deep.has(it.run); }
         if (deep.has(it.run) && it.run !== runNow) { clearDepth(dst); runNow = it.run; k = 0; }
         if (it.sh) {
           if (it.run < 0) clearDepth(dst);
@@ -2334,6 +2375,10 @@ float patternLit(float v, vec2 cell) {
       // For tests: is object id crossfading.
       fading(id) { const o = objs.get(id); return !!o && o.fading; },
 
+      // For tests: true runs every due step in full, as before the composite was
+      // made once a frame (to check that both give the same picture).
+      stepAll: false,
+
       // Kept for main.js: frame() uploads the frames of the objects it draws.
       uploadSources() {},
 
@@ -2358,6 +2403,7 @@ float patternLit(float v, vec2 cell) {
       //   passes:        how many fixed-rate feedback passes are due this frame
       //   time:          seconds, for effects that move by themselves (song time while the song plays)
       frame(state, passes, time, stepLen) {
+        pf = MV.perf && MV.perf.on ? MV.perf : null;
         let any = false;
         // The plugins' standard uniforms (see setEnv).
         const bpb = state.bpb || 4;
@@ -2378,6 +2424,7 @@ float patternLit(float v, vec2 cell) {
         const share = PP_BUDGET / Math.max(1, asked.size);
         for (const o of objs.values()) if (o.pp && !asked.has(o.id) && nowMs - o.pp.used > PP_IDLE) ppFree(o);
         for (const s of state.objects || []) {
+          if (pf) pf.go('fx.source', s.id);
           const o = obj(s.id);
           const t = s.fade == null ? 1 : s.fade;
           if (o.fading && t >= 1) { o.fading = false; o.fadeVideo = null; }
@@ -2452,17 +2499,44 @@ float patternLit(float v, vec2 cell) {
 
         // With no feedback pass due (a display faster than 60 Hz), the chains still
         // run once, so every slider answers at once, but Feedback does not step.
+        // Several passes due (a late frame). The steps before the last matter only
+        // through a Feedback, so they are cut down where the picture stays the same:
+        //   'last'  no Feedback after the composite (the mix's, a flattened group's):
+        //           those steps run just the chains that step a Feedback of their own,
+        //           and the layers are composited once, for the last step
+        //   'first' a Feedback after it, but nothing in the composite moves with time
+        //           (no effects on the objects or groups, no wave, no plugin blends or
+        //           frames, no idle dots): composited once, and the mix's chain steps
+        //           over that picture each time
+        // Before, a late frame cost up to MAX_PASSES full composites, which made the
+        // next frame late too.
         const runs = Math.max(passes, 1);
+        let once = null;
+        if (!this.stepAll && runs > 1) {
+          if (!stepsFeedback(mixChain) && !treeFeedback(state.tree)) once = 'last';
+          else if (timeFree(list, state.tree, any)) once = 'first';
+        }
+        for (const it of list) it.fb = stepsFeedback(it.s.chain || []);
         for (let k = 0; k < runs; k++) {
           const t = time + k * stepLen;
           const beat = state.beat == null ? null : state.beat + k * stepLen * (state.bps || 2);
           const hold = passes === 0;
+          const draw = !once || (once === 'last' ? k === runs - 1 : k === 0);
           setEnv(t, beat);
-          for (const { o, s } of list) {
+          if (!draw && once === 'first') {
+            if (pf) pf.go('fx.mix', 'mix');
+            shown = runChain(mixChain, mix.tex, mixScratch, t, hold, (ran.mix = []), beat, MIX_SIZE);
+            continue;
+          }
+          for (const { o, s, fb } of list) {
+            if (!draw && !fb) continue;
+            if (pf) pf.go('fx.chain', s.id);
             o.out = runChain(s.chain || [], o.pic, o.scratch, t, hold, (ran[s.id] = []), beat, o.size);
           }
+          if (!draw) continue;
           // Each object's own picture: its key, then its frame.
           for (const { o, s, sh } of list) {
+            if (pf) pf.go('fx.own', s.id);
             o.unkeyed = null;
             if (s.key && (s.mode | 0) === BL.CHROMA) keyPass(o, s.key);
             // Frames are not drawn on shapes (docs/SCENE.md, "Shapes").
@@ -2473,8 +2547,9 @@ float patternLit(float v, vec2 cell) {
               : { hw: ax + (2 * o.border) / o.size.h, hh: 1 + (2 * o.border) / o.size.h, aspect: ax };
           }
           // The background, then every layer over it, back to front.
-          const run = { k, t, beat, hold, any };
+          const run = { k: once ? 0 : k, t, beat, hold, any }; // k 0: a group's Feedback wakes (once a frame)
           drawnIds = composite(mix, entries, cam, true, run, byId, state.tree ? null : state.order);
+          if (pf) pf.go('fx.mix', 'mix');
           shown = runChain(mixChain, mix.tex, mixScratch, t, hold, (ran.mix = []), beat, MIX_SIZE);
         }
       },
@@ -2522,6 +2597,42 @@ float patternLit(float v, vec2 cell) {
         let sum = 0;
         for (let i = 0; i < px.length; i += 4) sum += px[i] + px[i + 1] + px[i + 2];
         return sum / (W * H * 3 * 255);
+      },
+
+      // For the performance panel (perf.js): what each object, group and the mix
+      // hold on the GPU and did last frame, and the estimated GPU memory (bytes) in all.
+      perfInfo() {
+        const tb = (t) => (t ? t.w * t.h * (t.f ? 8 : 4) : 0);
+        const pb = (pr) => (pr ? tb(pr.front) + tb(pr.back) : 0);
+        const kb = (key) => { const k = kept.get(key); return k ? pb(k.pair) + (k.tmp ? k.tmp.reduce((n, t) => n + tb(t), 0) : 0) + (k.pat ? k.pat.w * k.pat.tiles * k.pat.h : 0) : 0; };
+        const fxBytes = (id) => { let n = 0; for (const key of kept.keys()) if (key.startsWith(id + ':')) n += kb(key); return n; };
+        const sc = (x) => tb(x.a) + tb(x.b);
+        const mem = { objects: 0, sources: 0, groups: 0, mix: 0, depth: 0, meshes: 0, pp: ppBytes, canvas: W * H * 4 * 2, effects: 0 };
+        const out = { W, H, float, objects: [], groups: [], mem, meshCount: meshes.size, programs: Object.keys(progs).length + plugs.size };
+        for (const o of objs.values()) {
+          const v = o.video;
+          const src = v && !v.mvGen && v.videoWidth ? v.videoWidth * v.videoHeight * 4 : 4;
+          const bufs = tb(o.adj) + sc(o.scratch) + tb(o.framed) + tb(o.keyed) + tb(o.prev) + tb(o.mixd) + tb(o.genT);
+          const own = fxBytes(o.id);
+          mem.objects += bufs;
+          mem.sources += src + (o.fadeTex && o.fadeVideo && o.fadeVideo.videoWidth ? o.fadeVideo.videoWidth * o.fadeVideo.videoHeight * 4 : 0);
+          out.objects.push({ id: o.id, live: o.live, video: v, size: o.size ? [o.size.w, o.size.h] : null, bufBytes: bufs, fxBytes: own,
+            ppBytes: o.pp ? o.pp.bytes : 0, ppMode: o.pp ? (o.pp.plan ? 'cache' : 'seek') : '', fromCache: !!o.fromCache,
+            chain: (ran[o.id] || []).length, framed: !!(o.framed && o.tex === o.framed.tex), keyed: !!o.unkeyed, fading: !!o.fading, deep: !!o.pfDeep });
+        }
+        for (const [id, g] of groupBufs) {
+          const n = tb(g.buf) + tb(g.straight) + sc(g.scratch);
+          mem.groups += n;
+          out.groups.push({ id, bytes: n + fxBytes(id), chain: (ran[id] || []).length, members: g.drawn.length });
+        }
+        mem.mix = tb(mix) + tb(mixCopy) + sc(mixScratch) + tb(matte);
+        mem.effects = 0; // every effect's own buffers (Feedback pairs, plugin passes, patterns), whoever runs it
+        for (const key of kept.keys()) mem.effects += kb(key);
+        mem.depth = depthRb ? depthW * depthH * 4 : 0;
+        for (const geo of meshes.keys()) mem.meshes += geo.data.byteLength;
+        out.mixChain = (ran.mix || []).length;
+        out.total = mem.objects + mem.sources + mem.groups + mem.mix + mem.depth + mem.meshes + mem.pp + mem.canvas + mem.effects;
+        return out;
       },
 
       // For tests: the shapes' meshes on the GPU now.

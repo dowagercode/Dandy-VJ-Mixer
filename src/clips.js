@@ -1985,6 +1985,7 @@
     w.seekAt = 0;
     w.frameAt = now;
     stalls++;
+    o.stalls = (o.stalls || 0) + 1; // per object, for the performance panel (perf.js)
     const to = t >= b - 0.05 || t < a ? a : t + 0.001;
     try { v.currentTime = to; } catch (e) { /* not seekable yet */ }
     if (v.paused) v.play().catch(() => {});
@@ -2465,6 +2466,8 @@
     any() { return pads.some((p) => playable(p)); },
     // How many times a stuck video was kicked (see watchdog).
     get stalls() { return stalls; },
+    // For the performance panel (perf.js): object id's clip name and its kicks.
+    perfOf(id) { const o = objects.get(id); return o ? { clip: o.clip ? o.clip.name : null, gen: !!(o.clip && o.clip.gen), stalls: o.stalls || 0 } : null; },
     // Is any object showing.
     anyShown,
 
@@ -2535,6 +2538,7 @@
     tick() {
       for (const o of objects.values()) tick(o);
       autoTick();
+      if (MV.perf && MV.perf.on) MV.perf.go('thumbs'); // the performance panel's stages (perf.js)
       thumbs(performance.now());
       paintLit();
       paintCardHead();
