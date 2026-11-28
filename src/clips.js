@@ -2756,6 +2756,22 @@
     // For tests: an object's ping-pong state { u, pos, dir, full, key } (null if none).
     ppState(id) { const o = objects.get(id); return o && o.pp ? { u: o.pp.u, pos: o.pp.pos, dir: o.pp.dir, full: o.pp.full, key: o.pp.key } : null; },
     showPad,
+    // For randomize.js: what a playable pad holds ({ obj, clip, gen, dur, in, out,
+    // mode }), or null; and setting its region and mode as the pad card does.
+    padInfo(i) {
+      const p = pads[i];
+      if (!playable(p)) return null;
+      const e = padEntry(p);
+      return { obj: p.obj, clip: p.clip, gen: !!e.gen, dur: e.dur || 0, in: p.in, out: p.out, mode: p.mode };
+    },
+    setRegion(i, a, b, mode) {
+      const p = pads[i];
+      if (!p) return;
+      p.in = a;
+      p.out = b;
+      if (mode && MODES.some((m) => m.id === mode) && !(mode === 'pingpong' && padEntry(p) && padEntry(p).gen)) p.mode = mode;
+      padChanged(p);
+    },
     release,
     restorePads,
     restoreFiles,
