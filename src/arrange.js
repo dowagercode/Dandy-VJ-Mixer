@@ -1788,7 +1788,7 @@
   // Save writes back to the file last saved or opened; Save as always asks.
   // Browsers without a save dialog (Brave by default, Firefox) get a download instead.
   async function saveFile(asNew) {
-    if (pass) return;
+    if (pass) return false;
     const text = fileText();
     if (window.showSaveFilePicker) {
       try {
@@ -1799,9 +1799,9 @@
         await w.write(text);
         await w.close();
         say('Saved to ' + fileHandle.name);
-        return;
+        return true;
       } catch (e) {
-        if (e.name === 'AbortError') return; // the dialog was cancelled
+        if (e.name === 'AbortError') return false; // the dialog was cancelled
         fileHandle = null;
       }
     }
@@ -1811,6 +1811,7 @@
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
     say('Saved to your downloads folder as ' + a.download);
+    return 'download';
   }
 
   async function openFile() {
