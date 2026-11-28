@@ -3334,8 +3334,8 @@ try:
         Headless Chrome now and then hands a reloaded file:// page an empty localStorage of
         its own (the next load sees the real one again), so a load whose storage does not
         match the page before it is tried again."""
+        time.sleep(1)  # saves still pending (a pad given a file just now) are written first
         before = value(STORE)
-        time.sleep(1)
         for attempt in range(6):
             value("window._old = 1")
             call("Page.navigate", {"url": PAGE[0]})
