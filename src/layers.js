@@ -371,6 +371,8 @@
     grip.title = 'Drag to restack (among the layers next to it)';
     grip.addEventListener('pointerdown', (e) => startDrag(e, id, r));
     const chip = el('i', 'lchip');
+    // A small icon of its shape (mesh.js), empty while it is flat.
+    const shp = el('span', 'lshape');
     const name = el('span', 'lname');
     let eye;
     if (grpRow) {
@@ -414,13 +416,15 @@
     const dnB = el('button', 'btn sm lmv', '▼');
     dnB.title = 'Send backward';
     dnB.addEventListener('click', () => step(id, -1));
-    r.append(grip, chip, name, eye, bwrap, op, opDot, d3, upB, dnB);
+    const namew = el('span', 'lnamew');
+    namew.append(shp, name);
+    r.append(grip, chip, namew, eye, bwrap, op, opDot, d3, upB, dnB);
     r.addEventListener('click', (e) => {
       if (e.target.closest('button, select, input, .grip')) return;
       if (e.shiftKey) toggle(id);
       else select([id], id);
     });
-    r._ui = { name, eye, blend, keyB, op, d3, upB, dnB };
+    r._ui = { name, shp, eye, blend, keyB, op, d3, upB, dnB };
     return r;
   }
 
@@ -507,6 +511,8 @@
         u.eye.classList.toggle('on', shown);
         const name = MV.clips.padOf(id) + 1 + ' · ' + (MV.clips.objectName(id).split(' · ')[1] || '');
         if (u.name.textContent !== name) { u.name.textContent = name; u.name.title = MV.clips.objectName(id); }
+        const ic = MV.mesh.icon(id);
+        if (u.shp.textContent !== ic) { u.shp.textContent = ic; u.shp.title = ic ? 'Shape: ' + MV.mesh.summary(id) : ''; }
       }
       const b = String(P.opt(id + '.blend', 0));
       if (u.blend.value !== b) MV.clips.setBlendMenu(u.blend, b);

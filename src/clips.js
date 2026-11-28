@@ -454,6 +454,7 @@
     def({ id: 'key.spill', label: 'Spill removal', min: 0, max: 1, def: 0.5, fmt: pct });
     P.button(id + '.show', () => { const o = objects.get(id); if (o) toggleObj(o); });
     P.button(id + '.reset', () => resetTransform(id));
+    MV.mesh.define(id); // its Shape settings (mesh.js)
     const o = {
       id, n, clip: null, video: blank, playing: false, in: 0, out: null, follow: null, blank: false, loops: 0,
       fadeVideo: null, fadeAt: 0, fadeLen: 0,
@@ -482,6 +483,7 @@
     P.unbutton(id + '.reset');
     P.dropOpt(id + '.blend');
     P.dropOpt(id + '.frame.pat');
+    MV.mesh.forget(id);
     MV.effects.removeTarget(id);
     fx.drop(id);
     fx.forget(id + ':frame');

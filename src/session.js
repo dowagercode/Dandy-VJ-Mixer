@@ -9,7 +9,8 @@
 // and every slider, blends, frames, chroma, LFOs and macros, the arrangement, the
 // song, the tempo, launch quantise, the output format, the selection, the pad page,
 // undo) goes; the preferences and the library stay: MIDI mappings and the
-// controllers' listen and lights boxes, plugins, dither patterns, the Live link and
+// controllers' listen and lights boxes, plugins, 3D models (IndexedDB, mesh.js: New
+// never touches it), dither patterns, the Live link and
 // its pairing, Record output's sound, the analysers' settings, the Push screen
 // switches and the layout of the panes.
 //
