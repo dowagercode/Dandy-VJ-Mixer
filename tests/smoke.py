@@ -1268,6 +1268,18 @@ CLIP_CHECKS = [
         MV.clips.addFiles([new File([vid('red')], 'short2.mp4', {type: 'video/mp4'})], {pad: 1}), 1)),
         MV.clips.pads[1].in === 0 && MV.clips.pads[1].out === null && MV.clips.pads[1].mode === 'pingpong')""", True),
     ("  ...tidy", "(hideAll(), MV.params.reset('o2.x'), MV.params.reset('o2.frame.on'), MV.clips.restorePads(_keep), MV.clips.pads[1].clip)", "blue.mp4"),
+    # A seek the browser never finishes used to freeze an object until a loop point moved.
+    ("a video stuck mid-seek is kicked and plays again", WAIT % """(window._st || (window._st = (() => {
+        hideAll(); MV.clips.showPad(0); MV.mixer.tick();
+        const o = MV.clips.object(MV.clips.pads[0].obj), v = o.video;
+        Object.defineProperty(v, 'seeking', { get: () => true, configurable: true });
+        return { v, n: MV.clips.stalls, t0: performance.now() }; })()),
+        performance.now() - _st.t0 > 1500 && MV.clips.stalls > _st.n && (delete _st.v.seeking, true))""", True),
+    ("  ...and then its time runs on", WAIT % """(window._st2 || (window._st2 = { t: _st.v.currentTime, n: MV.clips.stalls }),
+        Math.abs(_st.v.currentTime - _st2.t) > 0.05)""", True),
+    ("  ...a normal playing video is never kicked", FRAMES % "(window._st3 = MV.clips.stalls, 0)", 0),
+    ("  ...still none after 3 s", """new Promise(r => { const n = MV.clips.stalls; let k = 0; const id = setInterval(() => { MV.mixer.tick(); if (++k >= 150) { clearInterval(id); r(MV.clips.stalls - n); } }, 20); })""", 0),
+    ("  ...tidy", "(hideAll(), delete window._st, delete window._st2, 1)", 1),
     ("Sort A–Z packs the pads in name order; objects travel with their pads, the selected pad follows its clip", FRAMES % """(() => {
         MV.clips.restorePads(_keep.map(p => Object.assign({}, p)).concat([null, {clip: 's10.mp4', in: 0.2, out: null, mode: 'oneshot', obj: 'o30'}, {clip: 's2.mp4', in: 0, out: null, mode: 'loop', obj: 'o31'},
           {clip: 'a.mp4', in: 0, out: null, mode: 'loop', obj: 'o32'}]));

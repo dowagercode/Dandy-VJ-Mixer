@@ -1884,6 +1884,58 @@
     } else if (!want && !v.paused) {
       v.pause();
     }
+    if (want && d && !o.clip.gen) watchdog(o, v, a0(o), outPoint(o));
+    else o.wd = null;
+  }
+  function a0(o) { return o.in || 0; }
+
+  // A video that should be playing but has stuck. The browser sometimes never
+  // finishes a seek (v.seeking stays true, and the loop above waits for it for
+  // ever), or keeps "playing" while its time stops (a decoder starved by many
+  // videos at once), or lets the time run while no new frame is drawn. Each
+  // looked like a frozen object that only came back when a loop point moved
+  // (that seeks). Here a stuck video is kicked with a fresh seek, at most once
+  // every two seconds; MV.clips.stalls counts the kicks.
+  const STUCK_MS = 1200;
+  let stalls = 0;
+  function watchdog(o, v, a, b) {
+    const now = performance.now();
+    let w = o.wd;
+    if (!w || w.v !== v) {
+      w = o.wd = { v, t: v.currentTime, at: now, seekAt: 0, kickAt: 0, frameAt: 0, framed: false };
+      if (v.requestVideoFrameCallback) {
+        const onFrame = () => {
+          if (o.wd !== w) return;
+          w.frameAt = performance.now();
+          w.framed = true;
+          v.requestVideoFrameCallback(onFrame);
+        };
+        v.requestVideoFrameCallback(onFrame);
+      }
+    }
+    const t = v.currentTime;
+    let stuck = false;
+    if (v.seeking) {
+      if (!w.seekAt) w.seekAt = now;
+      else if (now - w.seekAt > STUCK_MS) stuck = true;
+    } else {
+      w.seekAt = 0;
+      if (v.paused) { w.at = now; return; } // play() is still starting
+      if (Math.abs(t - w.t) > 1e-4) { w.t = t; w.at = now; }
+      else if (now - w.at > STUCK_MS) stuck = true;
+      // Time runs but no frame has come for a while: only trusted once this video
+      // has shown it reports frames, so a browser that never calls back is left alone.
+      if (w.framed && w.frameAt && now - w.frameAt > STUCK_MS * 1.5 && now - w.at < 200) stuck = true;
+    }
+    if (!stuck || now - w.kickAt < 2000) return;
+    w.kickAt = now;
+    w.at = now;
+    w.seekAt = 0;
+    w.frameAt = now;
+    stalls++;
+    const to = t >= b - 0.05 || t < a ? a : t + 0.001;
+    try { v.currentTime = to; } catch (e) { /* not seekable yet */ }
+    if (v.paused) v.play().catch(() => {});
   }
 
 
@@ -2101,6 +2153,8 @@
     if (!v.seeking && off > (want ? 0.15 : 0.03)) v.currentTime = f.pos;
     if (want && v.paused) v.play().catch(() => {});
     else if (!want && !v.paused) v.pause();
+    if (want && !o.clip.gen) watchdog(o, v, f.in, f.out);
+    else o.wd = null;
   }
 
   // HSL to rgb 0..1, for the frame colour.
@@ -2357,6 +2411,8 @@
 
     // Is anything loaded on a pad.
     any() { return pads.some((p) => playable(p)); },
+    // How many times a stuck video was kicked (see watchdog).
+    get stalls() { return stalls; },
     // Is any object showing.
     anyShown,
 
