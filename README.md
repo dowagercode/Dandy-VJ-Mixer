@@ -4,7 +4,7 @@ An engine for making music videos for Dandy's songs: a psychedelic feedback vide
 
 ## Running it
 
-Open `index.html` in Chrome, Edge or Brave (double-click works, no server needed). Drop a song and video clips on the page. Until a clip is loaded, three coloured dots stand in as the picture.
+Open `index.html` in Chrome, Edge or Brave (double-click works, no server needed). Drop a song and video clips on the page. With nothing showing the picture is black.
 
 **Modes.** The left end of the top bar switches between four modes:
 

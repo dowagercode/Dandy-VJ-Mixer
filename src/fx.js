@@ -133,8 +133,8 @@ void main() {
   outColor = vec4(mix(src.rgb, fb, uMix), a);
 }`;
 
-  // The background under the objects: black, or the idle picture (three coloured
-  // dots) while no object is shown.
+  // The background under the objects: black, or (only with opt 'ui.idleDots', which
+  // the tests use as something to look at) the idle picture, three coloured dots.
   const BACK = `#version 300 es
 precision highp float;
 in vec2 vUv;
@@ -2112,7 +2112,8 @@ float patternLit(float v, vec2 cell) {
       if (isMix) {
         const u = back.uniforms;
         gl.useProgram(back.prog);
-        gl.uniform1f(u.uAny, run.any ? 1 : 0);
+        // The idle dots are off unless asked for (opt 'ui.idleDots'): a blank canvas is black.
+        gl.uniform1f(u.uAny, run.any || !MV.params.opt('ui.idleDots', false) ? 1 : 0);
         gl.uniform1f(u.uTime, run.t);
         gl.uniform1f(u.uAspect, W / H);
         pass(mix);

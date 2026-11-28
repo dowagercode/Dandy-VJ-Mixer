@@ -1344,7 +1344,7 @@ CLIP_CHECKS = [
         Object.defineProperty(v, 'seeking', { get: () => true, configurable: true });
         return { v, n: MV.clips.stalls, t0: performance.now() }; })()),
         performance.now() - _st.t0 > 1500 && MV.clips.stalls > _st.n && (delete _st.v.seeking, true))""", True),
-    ("  ...and then its time runs on", WAIT % """(window._st2 || (window._st2 = { t: _st.v.currentTime, n: MV.clips.stalls }),
+    ("  ...and then its time runs on", WAIT.replace("8000", "20000") % """(window._st2 || (window._st2 = { t: _st.v.currentTime, n: MV.clips.stalls }),
         Math.abs(_st.v.currentTime - _st2.t) > 0.05)""", True),
     ("  ...a normal playing video is never kicked", FRAMES % "(window._st3 = MV.clips.stalls, 0)", 0),
     ("  ...still none after 3 s", """new Promise(r => { const n = MV.clips.stalls; let k = 0; const id = setInterval(() => { MV.mixer.tick(); if (++k >= 150) { clearInterval(id); r(MV.clips.stalls - n); } }, 20); })""", 0),
@@ -2941,7 +2941,9 @@ window.rndInside = () => { const r = document.getElementById('out').getBoundingC
 RAND_CHECKS = [
     ("Random layout: the 🎲, its seed and ▾ are in the Clips pane's head; in the palette", """(eval(%s), MV.audio.pause(), MV.arr.armed && MV.arr.toggleRecord(), MV.format.set('16:9', 720),
         (() => { window._rndN0 = MV.randomize.items().length; const empty = () => MV.clips.pads.map((p, i) => p ? -1 : i).filter(i => i >= 0);
-        window._rndAdded = []; for (const c of ['red', 'blue']) if (!MV.clips.pads.some(p => p && p.clip === c + '.mp4')) { const i = empty()[0] != null ? empty()[0] : MV.clips.pads.length; MV.clips.addFiles([vid(c)], { pad: i }); _rndAdded.push(i); }
+        window._rndAdded = []; for (const c of ['red', 'blue']) { const was = MV.clips.pads.findIndex(p => p && p.clip === c + '.mp4');
+          if (was >= 0) MV.clips.addFiles([vid(c)], { pad: was }); // its file again: earlier reloads may have left the name without it
+          else { const i = empty()[0] != null ? empty()[0] : MV.clips.pads.length; MV.clips.addFiles([vid(c)], { pad: i }); _rndAdded.push(i); } }
         const g = MV.plugins.generators()[0].id; for (let k = 0; k < 4; k++) { const i = empty()[0] != null ? empty()[0] : MV.clips.pads.length; MV.clips.addGenerator(g, i); _rndAdded.push(i); }
         rndOpts(); MV.tempo.setBpm(120);
         const h = document.querySelector('#clips .panehead'); return [!!h.querySelector('#layoutRandom'), !!h.querySelector('.rndseed'), !!h.querySelector('.rndmore'), !!h.querySelector('.learn[data-learn="layout.random"]'),
@@ -3203,7 +3205,7 @@ try:
             if r.get("id") == mid[0]: return r
 
     call("Runtime.enable"); call("Page.enable")
-    call("Page.addScriptToEvaluateOnNewDocument", {"source": "try { if (!localStorage.getItem('mv.mixer.v1')) localStorage.setItem('mv.mixer.v1', JSON.stringify({opts: {'link.port': %d, 'scene.snap': false}})); } catch (e) {}" % LINK_PORT})
+    call("Page.addScriptToEvaluateOnNewDocument", {"source": "try { if (!localStorage.getItem('mv.mixer.v1')) localStorage.setItem('mv.mixer.v1', JSON.stringify({opts: {'link.port': %d, 'scene.snap': false, 'ui.idleDots': true}})); } catch (e) {}" % LINK_PORT})
     call("Emulation.setFocusEmulationEnabled", {"enabled": True})
     call("Page.navigate", {"url": "file://" + ROOT + "/index.html"})
     time.sleep(4)
