@@ -2597,6 +2597,53 @@ SHAPE_CHECKS = [
         MV.params.setOpt('fx.master', JSON.parse(sessionStorage.getItem('shx.fxm') || 'true')); return MV.mesh.forgetModel('cube.obj').then(() => MV.mesh.models.size); })()""", 0),
 ]
 
+# The performance panel (perf.js): opened by Shift-D, the palette and the load meter;
+# closed it adds no instrumentation; open it shows the frame rate and a row per object
+# with a shape's triangles; Copy report gives text with the key fields. And the
+# catch-up fix in fx.frame(): a frame with several due steps gives the same pixels as
+# running every step in full (fx.stepAll), with fewer draw calls. Time is faked there
+# (performance.now) so both runs get exactly four steps.
+PERF_HELPERS = r"""
+window.perfSteps = () => { const fx = MV.mixer.fx; const real = performance.now.bind(performance); let fake = real(); performance.now = () => fake;
+  const gl = document.getElementById('out').getContext('webgl2'); let draws = 0;
+  gl.drawArrays = function () { draws++; return WebGL2RenderingContext.prototype.drawArrays.apply(gl, arguments); };
+  const out = [];
+  try { for (const all of [true, false, true, false]) { fx.stepAll = all; fake += 1; MV.mixer.tick(); fx.clear(); draws = 0; fake += 4000 / 60 + 0.01; MV.mixer.tick(); out.push([shx.hash(), draws]); } }
+  finally { performance.now = real; delete gl.drawArrays; fx.stepAll = false; }
+  return [out[0][0] === out[1][0] && out[1][0] === out[2][0] && out[2][0] === out[3][0], out[1][1] < out[0][1], out.map(x => x[1]).join(' ') && true]; };
+window.perfKey = () => window.dispatchEvent(new KeyboardEvent('keydown', {key: 'D', code: 'KeyD', shiftKey: true, bubbles: true}));
+"""
+PERF_CHECKS = [
+    ("performance panel: closed, it adds nothing to a frame (no instrumentation calls, no wrapped GL calls)", FRAMES % ("""(eval(%s), eval(%s), sessionStorage.setItem('pf.fxm', JSON.stringify(MV.params.opt('fx.master', true))), (() => {
+        const id = shx.solo(0, true); shx.set(id, {scale: 0.45, rx: 20, ry: 30}); MV.mesh.setShape(id, 2); MV.mixer.tick(); window._pc = MV.perf.calls;
+        const gl = document.getElementById('out').getContext('webgl2'); return [MV.perf.on, Object.prototype.hasOwnProperty.call(gl, 'drawArrays')]; })())""" % (json.dumps(SHAPE_HELPERS), json.dumps(PERF_HELPERS))) + ".then(a => a.concat(MV.perf.calls - _pc))",
+     [False, False, 0]),
+    ("  ...Shift-D opens and closes it; the palette has it; a click on the load meter opens it", """(() => { const a = []; perfKey(); a.push(MV.perf.on, !document.getElementById('perfpanel').hidden); perfKey(); a.push(MV.perf.on, document.getElementById('perfpanel').hidden);
+        MV.palette.open(); const inp = document.getElementById('palInput'); inp.value = 'performance panel'; inp.dispatchEvent(new Event('input'));
+        a.push(MV.palette.labels()[0]); inp.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true})); a.push(MV.perf.on, MV.palette.isOpen);
+        MV.perf.toggle(false); document.getElementById('load').click(); a.push(MV.perf.on); return a; })()""",
+     [True, True, False, True, "Performance panel (frame times, per-object cost, hints)", True, False, True]),
+    ("  ...open: the frame rate from the display's frames, a row for the sphere with its triangles, per-stage times", """new Promise(r => { const t0 = performance.now(); (function f() {
+        const S = MV.perf.snapshot(); if ((S.frame.rafFrames >= 3 && S.stages.length) || performance.now() - t0 > 8000) { MV.perf.render(); const o = S.objs.find(x => x.id === oid(0));
+          const txt = document.getElementById('perfpanel').textContent;
+          r([S.frame.fps > 0, !!o && o.kind.includes('sphere (9.2k tris)'), !!o && o.tris >= 9216 && o.draws >= 2, o && o.deep, S.stages.some(x => x.k === 'fx.composite'),
+            txt.includes('fps shown') && txt.includes('9.2k tris'), MV.perf.calls > _pc]); } else requestAnimationFrame(f); })(); })""",
+     [True, True, True, True, True, True, True]),
+    ("  ...Copy report: plain text with the browser, GPU, output, frames, objects, memory and hints", """(document.getElementById('perfCopy').click(), (() => { const t = MV.perf.lastReport;
+        return ['Browser: ', 'GPU: ', 'Output: 1280×720', 'GPU timing: ', 'fps presented', 'p95', 'JS TIME PER FRAME BY STAGE', 'fx: composite', 'OBJECTS', 'sphere (9.2k tris)', 'depth-tested run',
+          'VIDEO DECODING', 'MEMORY (estimated GPU)', 'video elements alive', 'LONG FRAMES', 'HINTS'].filter(k => !t.includes(k)); })())""", []),
+    ("  ...closed again: the GL calls are unwrapped and frames make no calls", FRAMES % """(MV.perf.toggle(false), window._pc = MV.perf.calls, 0)""" + """.then(() => { MV.mixer.tick(); const gl = document.getElementById('out').getContext('webgl2');
+        return [MV.perf.on, Object.prototype.hasOwnProperty.call(gl, 'texImage2D'), MV.perf.calls - _pc]; })""", [False, False, 0]),
+    ("catch-up: four due steps on two shapes give the same pixels as running each in full, with fewer draw calls (mix Feedback on)", """(() => { MV.params.setOpt('fx.master', true);
+        const ids = [oid(0), oid(1)]; hideAll(); MV.mixer.tick(); ids.forEach((id, i) => { shx.clean(id); MV.clips.show(id); MV.layers.set3d(id, true); shx.set(id, {scale: 0.35, x: (i - 0.5) * 1.6, rx: 20, ry: 30}); });
+        MV.mesh.setShape(ids[0], 2); MV.mesh.setShape(ids[1], 5); MV.mixer.tick(); MV.mixer.tick(); return perfSteps(); })()""", [True, True, True]),
+    ("  ...and with the mix Feedback off", "(MV.params.setOpt('fx.master', false), MV.mesh.setShape(oid(1), 7), MV.mixer.tick(), perfSteps())", [True, True, True]),
+    ("  ...an effect on a layer: every step composited, as before (same pixels, same draw calls)", """(() => { MV.params.setOpt('fx.master', true); const fx1 = MV.effects.add(oid(0), 'colour'); MV.mixer.tick();
+        const r = perfSteps(); MV.effects.remove(oid(0), fx1.uid); return [r[0], r[1]]; })()""", [True, False]),
+    ("  ...back to flat for what follows", """(() => { for (const id of MV.clips.objectIds()) shx.clean(id); MV.params.setOpt('fx.master', JSON.parse(sessionStorage.getItem('pf.fxm') || 'true'));
+        MV.mixer.tick(); return MV.mixer.fx.error(); })()""", 0),
+]
+
 # Without a song file: the page is reloaded (so no song is loaded) and everything runs
 # on the silent clock. RELOAD[0] is set once the browser is connected.
 RELOAD = [None]
@@ -3258,7 +3305,7 @@ try:
         call("Runtime.evaluate", {"expression": "window._vids = " + json.dumps(vids) + ";" + HELPERS})
         return ready
     NEW_WAIT[0] = new_wait
-    checks = CHECKS + (CLIP_CHECKS + BLEND_CHECKS + ARR_CHECKS + PP_CHECKS + OV_CHECKS + MOD_CHECKS + AN_CHECKS + TRANSPORT_CHECKS + LOOP_CHECKS + SHAPE_CHECKS + NOSONG_CHECKS + PLUGIN_CHECKS + RAND_CHECKS + STORE_CHECKS + SESSION_CHECKS if vids else [])
+    checks = CHECKS + (CLIP_CHECKS + BLEND_CHECKS + ARR_CHECKS + PP_CHECKS + OV_CHECKS + MOD_CHECKS + AN_CHECKS + TRANSPORT_CHECKS + LOOP_CHECKS + SHAPE_CHECKS + PERF_CHECKS + NOSONG_CHECKS + PLUGIN_CHECKS + RAND_CHECKS + STORE_CHECKS + SESSION_CHECKS if vids else [])
     if os.environ.get("CHECK_GROUPS"):  # debugging aid: CHECK_GROUPS=PLUGIN_CHECKS runs just those lists, in order
         checks = [c for g in os.environ["CHECK_GROUPS"].split(",") for c in globals()[g.strip()]]
     if os.environ.get("CHECKS_FILE"):  # debugging aid: run a JSON list of [name, js, want] instead
