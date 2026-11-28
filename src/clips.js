@@ -345,14 +345,16 @@
     return true;
   }
 
+  // A File plays from a blob URL; a media helper reference (helper.js refFile) from its own URL.
+  const fileUrl = (file) => (file.ref ? file.url : URL.createObjectURL(file));
   function addToPool(file) {
     let entry = pool.get(file.name);
     if (entry) {
       // Same name loaded again: the new file replaces the old one everywhere.
       // Thumbnails and the preview notice the new url on their own.
       for (const v of Object.values(entry.videos)) if (v) { v.pause(); v.removeAttribute('src'); v.load(); }
-      URL.revokeObjectURL(entry.url);
-      entry.url = URL.createObjectURL(file);
+      if (entry.url.startsWith('blob:')) URL.revokeObjectURL(entry.url);
+      entry.url = fileUrl(file);
       entry.error = '';
       entry.dur = 0;
       entry.videos = {};
@@ -360,7 +362,7 @@
         if (o.clip === entry) { o.clip = null; setClip(o, entry); }
       }
     } else {
-      entry = { name: file.name, url: URL.createObjectURL(file), error: '', dur: 0, videos: {} };
+      entry = { name: file.name, url: fileUrl(file), error: '', dur: 0, videos: {} };
       pool.set(file.name, entry);
     }
     if (MV.store) MV.store.keepClip(file); // a copy for the next reload (store.js)

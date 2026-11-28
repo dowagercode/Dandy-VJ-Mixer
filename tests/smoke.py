@@ -3159,6 +3159,70 @@ SESSION_CHECKS = [
         return [MV.midi.describe('session.new'), !!MV.plugins.get('trails'), !!MV.dither.get('keep pat')]; })()""", ["", False, False]),
 ]
 
+# The media helper (tools/serve.py, src/helper.js): the page from http://127.0.0.1:<port>/,
+# clips used from a media folder by URL instead of copied. It starts on the file://
+# page, which finds the helper and hands its settings over (POST with CORS for a
+# file:// page), then runs on the helper's page: the pad's clip found again by name,
+# a dropped file in the folder referenced (nothing stored), one in no folder copied
+# with a note, the song referenced, all back after a reload from their /media URLs,
+# seeking (byte ranges), and Setup's Media folders box. HELPER_STEP[0] (set once the
+# browser is connected) starts the helper, opens its page and stops it again.
+PAGE = ["file://" + ROOT + "/index.html"]  # the page the checks load (reload() too)
+HELPER_STEP = [None]
+HELPER_JS = [""]  # set by the start step: injected after every load, as the helpers are
+HELPER_CHECKS = [
+    ("media helper: start tools/serve.py with a media folder", lambda: HELPER_STEP[0]("start"), True),
+    ("  ...the file:// page finds it running: Setup offers to move there, a banner shows", WAIT % """(window._ha || (window._ha = (MV.helper.setHome('http://127.0.0.1:' + _hport + '/'), MV.helper.init({box: document.getElementById('helperSetup')}), 1)),
+        !!document.getElementById('helperMove') && !!document.getElementById('helperBanner'))""", True),
+    ("  ...red.mp4 on pad 0, then Open in the media helper: the settings go by POST, a token comes back", WAIT % """(window._hb || (window._hb = (MV.params.setOpt('files.keep', true), MV.clips.pads.forEach((p, i) => { if (p) MV.clips.clearPad(i); }),
+        MV.clips.addFiles([vid('red')], {pad: 0}), localStorage.setItem('mv.test.handoff', 'yes'), MV.helper.navigate = (u) => { window._nav = u; },
+        setTimeout(() => MV.helper.moveToHelper().catch(e => { window._nav = 'ERR ' + e.message; }), 400), 1)), !!window._nav)""", True),
+    ("  ...(the address it opens)", "/^http:\\/\\/127\\.0\\.0\\.1:\\d+\\/#handoff=[\\w-]+$/.test(window._nav) || window._nav", True),
+    ("  ...the helper's page opens with them", lambda: HELPER_STEP[0]("open"), True),
+    ("  ...settings moved, the token gone from the address; a secure context with WebUSB and Web MIDI", "[MV.helper.on, MV.helper.moved > 0, location.hash, localStorage.getItem('mv.test.handoff'), location.protocol, isSecureContext, !!navigator.usb, typeof navigator.requestMIDIAccess]",
+     [True, True, "", "yes", "http:", True, True, "function"]),
+    ("  ...the pad's clip is found again by name (the copy cannot move) and comes back", WAIT.replace("8000", "20000") % """(window._hr || (window._hr = MV.store.ready.then(r => { window._hrr = r; }), 1)) && window._hrr !== undefined && (MV.clips.pool.get('red.mp4') || {}).dur > 0""", True),
+    ("  ...(by reference, from its /media URL)", "[MV.clips.pads[0] && MV.clips.pads[0].clip, MV.clips.pool.get('red.mp4').url.startsWith('/media/'), !!MV.helper.refOf('red.mp4'), (window._hrr || {}).clips >= 1]", ["red.mp4", True, True, True]),
+    ("a dropped file that is in a media folder is referenced", WAIT % """(window._hd || (window._hd = (MV.store.idle().then(() => MV.store.list()).then(l => { window._hd0 = l.map(x => x.name).sort().join();
+        MV.clips.addFiles([new File([vid('blue')], 'ref.mp4', {type: 'video/mp4', lastModified: _hm['ref.mp4']})], {pad: MV.clips.pads.indexOf(null)}); }), 1)), !!MV.helper.refOf('ref.mp4'))""", True),
+    ("  ...not copied: nothing new stored; the reference is saved", "MV.store.idle().then(() => MV.store.list()).then(l => [l.map(x => x.name).sort().join() === window._hd0, MV.helper.refOf('ref.mp4').url.startsWith('/media/'), MV.params.opt('files.refs')['ref.mp4'].size === vid('blue').size])", [True, True, True]),
+    ("a file in no media folder: the clips note says so, and it is copied", WAIT % """(window._hn || (window._hn = (MV.clips.addFiles([new File([vid('csrc')], 'loose.mp4', {type: 'video/mp4'})], {pad: MV.clips.pads.indexOf(null)}), 1)),
+        /^loose\\.mp4 isn't in a media folder — add its folder in Setup → Media folders, or it's kept as a copy\\.$/.test(MV.store.note))""", True),
+    ("  ...stored, no reference", "MV.store.idle().then(() => MV.store.has('loose.mp4')).then(h => [h, MV.helper.refOf('loose.mp4')])", [True, None]),
+    ("a song in a media folder is referenced", WAIT % """(window._hs || (window._hs = (MV.mixer.takeFiles([new File([song()], 'song.wav', {type: 'audio/wav', lastModified: _hm['song.wav']})]), 1)), !!MV.helper.refOf('song.wav') && MV.audio.duration > 7)""", True),
+    ("  ...not copied", "MV.store.idle().then(() => MV.store.has('song.wav')).then(h => [h, MV.params.opt('files.song')])", [False, "song.wav"]),
+    ("  ...reload", "RELOAD", True),
+    ("  ...all back", WAIT.replace("8000", "20000") % """(window._hx || (window._hx = MV.store.ready.then(r => { window._hxr = r; }), 1)) && window._hxr !== undefined
+        && (MV.clips.pool.get('ref.mp4') || {}).dur > 0 && (MV.clips.pool.get('loose.mp4') || {}).dur > 0 && MV.audio.duration > 7""", True),
+    ("  ...the referenced clips and the song from /media URLs, the other from its copy", """(() => { const u = (n) => MV.clips.pool.get(n).url; return [MV.clips.pads.some(p => p && p.clip === 'ref.mp4'), u('ref.mp4').startsWith('/media/'), u('red.mp4').startsWith('/media/'),
+        u('loose.mp4').startsWith('blob:'), MV.audio.name, /^http:\\/\\/127\\.0\\.0\\.1:\\d+\\/media\\/\\w+\\/song\\.wav$/.test(MV.audio.el.src), (window._hxr || {}).song]; })()""",
+     [True, True, True, True, "song.wav", True, True]),
+    ("  ...the referenced clip is drawn, its player on the /media URL", WAIT % """(() => { const i = MV.clips.pads.findIndex(p => p && p.clip === 'ref.mp4'); if (!window._hq) { window._hq = 1; hideAll(); MV.clips.showPad(i); }
+        const o = obj(i); return !!o && !!o.video && o.video.readyState >= 2 && o.video.src.includes('/media/') && MV.mixer.fx.drawn().includes(oid(i)); })()""", True),
+    ("seeking a /media video (byte ranges): seeked fires at the new time", """new Promise(r => { const v = document.createElement('video'); v.muted = true; v.preload = 'auto';
+        v.addEventListener('loadedmetadata', () => { v.currentTime = 1.2; }); v.addEventListener('seeked', () => r([true, Math.abs(v.currentTime - 1.2) < 0.1]));
+        v.addEventListener('error', () => r('error')); setTimeout(() => r('timeout'), 8000); v.src = MV.clips.pool.get('ref.mp4').url; })""", [True, True]),
+    ("  ...and the song (audio.js) seeks", WAIT % "(window._hk || (window._hk = (MV.audio.seek(5), 1)), Math.abs(MV.audio.el.currentTime - 5) < 0.1 && !MV.audio.el.seeking)", True),
+    ("Setup's Media folders: the folder is listed; click it: its folders and files", WAIT % """(() => { const b = document.querySelector('#helperRoots [data-root] .linkish'); if (b && !window._hu) { window._hu = 1; b.click(); }
+        return !!document.querySelector('#helperFiles [data-dir="sub"]') && !!document.querySelector('#helperFiles [data-url$="/red.mp4"]') && !!document.querySelector('#helperFiles [data-url$="/song.wav"]'); })()""", True),
+    ("  ...open sub and double-click green.mp4: it goes on the selected empty pad, by reference", WAIT % """(() => { if (!window._hg) { window._hg = 1; document.querySelector('#helperFiles [data-dir="sub"]').click(); }
+        const row = document.querySelector('#helperFiles [data-url$="/green.mp4"]'); if (!row) return false;
+        if (!window._hg2) { window._hg2 = 1; window._hgk = MV.clips.pads.indexOf(null); MV.clips.selectPad(_hgk); row.dispatchEvent(new MouseEvent('dblclick', {bubbles: true})); }
+        const p = MV.clips.pads[_hgk]; return !!p && p.clip === 'green.mp4' && !!MV.helper.refOf('green.mp4') && MV.clips.pool.get('green.mp4').url.startsWith('/media/'); })()""", True),
+    ("  ...drag drop.mp4 onto an empty pad: it lands there, by reference", WAIT % """(() => { if (!window._hp) { window._hp = 1; window._hpk = MV.clips.pads.indexOf(null); const row = document.querySelector('#helperFiles [data-url$="/drop.mp4"]');
+          const dt = new DataTransfer(); row.dispatchEvent(new DragEvent('dragstart', {dataTransfer: dt, bubbles: true}));
+          document.querySelector('.pad[data-pad="' + _hpk + '"]').dispatchEvent(new DragEvent('drop', {dataTransfer: dt, bubbles: true, cancelable: true})); }
+        const p = MV.clips.pads[_hpk]; return !!p && p.clip === 'drop.mp4' && !!MV.helper.refOf('drop.mp4') && MV.clips.pool.get('drop.mp4').url.startsWith('/media/'); })()""", True),
+    ("  ...Add folder… takes a path", WAIT % """(() => { if (!window._hf) { window._hf = 1; document.getElementById('helperAddPath').value = _hmore; document.getElementById('helperAdd').click(); }
+        return MV.helper.roots().length === 2 && document.querySelectorAll('#helperRoots [data-root]').length === 2; })()""", True),
+    ("  ...one that is not a folder is refused", WAIT % """(() => { if (!window._hf2) { window._hf2 = 1; document.getElementById('helperAddPath').value = _hmore + '/nope'; document.getElementById('helperAdd').click(); }
+        const n = document.getElementById('helperNote'); return !!n && /^not a folder: /.test(n.textContent) && MV.helper.roots().length === 2; })()""", True),
+    ("  ...× removes one", WAIT % """(() => { if (!window._hf3) { window._hf3 = 1; const r = MV.helper.roots().find(x => x.path.endsWith('/more')); document.querySelector('#helperRoots [data-root="' + r.id + '"] .mv').click(); }
+        return MV.helper.roots().length === 1 && document.querySelectorAll('#helperRoots [data-root]').length === 1; })()""", True),
+    ("the references are the session's: New clears them; Export / Import settings are in Setup", "[MV.session.keeps('files.refs'), !!document.getElementById('settingsExport'), !!document.getElementById('settingsImport')]", [False, True, True]),
+    ("  ...tidy: the pads cleared, the helper stopped, back on the file:// page", lambda: HELPER_STEP[0]("stop"), True),
+]
+
 def make_videos(tmp):
     """Two tiny solid-colour clips, base64, or None without ffmpeg."""
     if not shutil.which("ffmpeg"):
@@ -3255,7 +3319,7 @@ try:
     call("Runtime.enable"); call("Page.enable")
     call("Page.addScriptToEvaluateOnNewDocument", {"source": "try { if (!localStorage.getItem('mv.mixer.v1')) localStorage.setItem('mv.mixer.v1', JSON.stringify({opts: {'link.port': %d, 'scene.snap': false, 'ui.idleDots': true}})); } catch (e) {}" % LINK_PORT})
     call("Emulation.setFocusEmulationEnabled", {"enabled": True})
-    call("Page.navigate", {"url": "file://" + ROOT + "/index.html"})
+    call("Page.navigate", {"url": PAGE[0]})
     time.sleep(4)
     vids = make_videos(prof)
     if vids:
@@ -3274,7 +3338,7 @@ try:
         time.sleep(1)
         for attempt in range(6):
             value("window._old = 1")
-            call("Page.navigate", {"url": "file://" + ROOT + "/index.html"})
+            call("Page.navigate", {"url": PAGE[0]})
             ready = False
             for _ in range(60):
                 time.sleep(0.5)
@@ -3284,7 +3348,7 @@ try:
             time.sleep(1)
             after = value(STORE)
             if ready and after == before: break
-        call("Runtime.evaluate", {"expression": "window._vids = " + json.dumps(vids) + ";" + HELPERS})
+        call("Runtime.evaluate", {"expression": "window._vids = " + json.dumps(vids) + ";" + HELPERS + HELPER_JS[0]})
         return ready and (after == before or "localStorage differs: " + str(before)[:200] + " -> " + str(after)[:200])
     RELOAD[0] = reload
     def new_wait():
@@ -3294,7 +3358,7 @@ try:
         time.sleep(1.5)
         for attempt in range(6):
             value("window._old = 1")
-            call("Page.navigate", {"url": "file://" + ROOT + "/index.html"})
+            call("Page.navigate", {"url": PAGE[0]})
             ready = False
             for _ in range(60):
                 time.sleep(0.5)
@@ -3306,7 +3370,56 @@ try:
         call("Runtime.evaluate", {"expression": "window._vids = " + json.dumps(vids) + ";" + HELPERS})
         return ready
     NEW_WAIT[0] = new_wait
-    checks = CHECKS + (CLIP_CHECKS + BLEND_CHECKS + ARR_CHECKS + PP_CHECKS + OV_CHECKS + MOD_CHECKS + AN_CHECKS + TRANSPORT_CHECKS + LOOP_CHECKS + SHAPE_CHECKS + PERF_CHECKS + NOSONG_CHECKS + PLUGIN_CHECKS + RAND_CHECKS + STORE_CHECKS + SESSION_CHECKS if vids else [])
+    helper = {}
+    def goto(url):
+        """Load another page (another origin: its own localStorage) and wait until it has started."""
+        value("window._old = 1")
+        call("Page.navigate", {"url": url})
+        ready = False
+        for _ in range(60):
+            time.sleep(0.5)
+            if value("!window._old && document.readyState === 'complete' && !!(window.MV && MV.mixer && MV.arr)") is True:
+                ready = True
+                break
+        time.sleep(1)
+        call("Runtime.evaluate", {"expression": "window._vids = " + json.dumps(vids) + ";" + HELPERS + HELPER_JS[0]})
+        return ready
+    def helper_step(what):
+        if what == "start":
+            d = tempfile.mkdtemp(prefix="helper-", dir=prof)
+            media = os.path.join(d, "media")
+            os.makedirs(os.path.join(media, "sub"))
+            os.makedirs(os.path.join(d, "more"))
+            files = {"red.mp4": "red", "ref.mp4": "blue", "sub/green.mp4": "gscreen", "sub/drop.mp4": "cdst", "song.wav": "song"}
+            for rel, key in files.items():
+                with open(os.path.join(media, rel), "wb") as f: f.write(base64.b64decode(vids[key]))
+            port = free_port()
+            helper["proc"] = subprocess.Popen([sys.executable, os.path.join(ROOT, "tools", "serve.py"), "--port", str(port), "--no-open",
+                                               "--config", os.path.join(d, "cfg", "helper.json"), "--root", media] + (["--verbose"] if os.environ.get("HELPER_LOG") else []),
+                                              stdout=subprocess.DEVNULL, stderr=open(os.environ["HELPER_LOG"], "w") if os.environ.get("HELPER_LOG") else subprocess.DEVNULL)  # HELPER_LOG=file: the helper's requests
+            helper["port"] = port
+            for _ in range(100):
+                try:
+                    with socket.create_connection(("127.0.0.1", port), timeout=0.2): break
+                except OSError: time.sleep(0.05)
+            mt = {rel: int(os.stat(os.path.join(media, rel)).st_mtime * 1000) for rel in files}
+            HELPER_JS[0] = "window._hm = %s; window._hport = %d; window._hmore = %s;" % (json.dumps(mt), port, json.dumps(os.path.realpath(os.path.join(d, "more"))))
+            call("Runtime.evaluate", {"expression": HELPER_JS[0]})
+            return True
+        if what == "open":
+            nav = value("window._nav")
+            PAGE[0] = "http://127.0.0.1:%d/index.html" % helper["port"]
+            return goto(nav) if nav and nav.startswith("http://") else "no address: " + str(nav)
+        if what == "stop":
+            value("(MV.clips.pads.forEach((p, i) => { if (p) MV.clips.clearPad(i); }), MV.audio.pause(), true)")
+            time.sleep(0.5)
+            helper["proc"].terminate()
+            helper["proc"].wait(timeout=5)
+            PAGE[0] = "file://" + ROOT + "/index.html"
+            HELPER_JS[0] = ""
+            return goto(PAGE[0])
+    HELPER_STEP[0] = helper_step
+    checks = CHECKS + (CLIP_CHECKS + BLEND_CHECKS + ARR_CHECKS + PP_CHECKS + OV_CHECKS + MOD_CHECKS + AN_CHECKS + TRANSPORT_CHECKS + LOOP_CHECKS + SHAPE_CHECKS + PERF_CHECKS + NOSONG_CHECKS + PLUGIN_CHECKS + RAND_CHECKS + STORE_CHECKS + SESSION_CHECKS + HELPER_CHECKS if vids else [])
     if os.environ.get("CHECK_GROUPS"):  # debugging aid: CHECK_GROUPS=PLUGIN_CHECKS runs just those lists, in order
         checks = [c for g in os.environ["CHECK_GROUPS"].split(",") for c in globals()[g.strip()]]
     if os.environ.get("CHECKS_FILE"):  # debugging aid: run a JSON list of [name, js, want] instead
@@ -3344,10 +3457,16 @@ try:
         print(time.strftime("%M:%S ") + ("ok    " if ok else "FAIL  ") + "the Live device's WebSocket server (video-mixer-link/tools/test-server.js)" + ("" if ok else "\n" + r.stdout + r.stderr))
     else:
         print("skip  the Live device's WebSocket server (no node)")
+    if not os.environ.get("CHECK_GROUPS") and not os.environ.get("CHECKS_FILE") and not os.environ.get("CHECKS_RANGE"):
+        r = subprocess.run([sys.executable, os.path.join(ROOT, "tests", "helper_test.py")], capture_output=True, text=True, timeout=120)
+        ok = r.returncode == 0
+        failed += not ok
+        print(time.strftime("%M:%S ") + ("ok    " if ok else "FAIL  ") + "the media helper on its own (tests/helper_test.py)" + ("" if ok else "\n" + r.stdout + r.stderr))
     for line in logs:
         failed += 1
         print("FAIL  page logged:", line)
 finally:
+    if "helper" in globals() and helper.get("proc") and helper["proc"].poll() is None: helper["proc"].kill()
     proc.terminate()
     try: proc.wait(timeout=5)
     except Exception: proc.kill()

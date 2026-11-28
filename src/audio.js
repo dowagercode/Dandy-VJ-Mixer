@@ -241,8 +241,8 @@
 
     load(file) {
       if (!loaded) silPause();
-      if (url) URL.revokeObjectURL(url);
-      url = URL.createObjectURL(file);
+      if (url && url.startsWith('blob:')) URL.revokeObjectURL(url);
+      url = file.ref ? file.url : URL.createObjectURL(file); // a media helper reference plays from its URL (helper.js)
       el.src = url;
       el.load();
       this.name = file.name || '';
