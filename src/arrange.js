@@ -110,7 +110,7 @@
     if (P.specs[id]) return /\.speed$/.test(id) ? null : 'slider';
     const fx = MV.effects.kindOf(id);
     if (fx) return fx;
-    if (/^[og]\d+\.blend$/.test(id)) return 'choice';
+    if (/^[og]\d+\.blend$/.test(id) || /^o\d+\.shape$/.test(id)) return 'choice'; // a blend, or a shape (mesh.js)
     if (/^[og]\d+\.3d$/.test(id)) return 'toggle'; // a layer's or group's 3D switch (layers.js)
     return null;
   }
@@ -128,7 +128,7 @@
     if (fx) return fx;
     const m = /^o(\d+)\.(.+)$/.exec(id);
     if (m) {
-      const what = m[2] === 'blend' ? 'Blend' : m[2] === '3d' ? '3D' : P.specs[id] ? (/^frame\./.test(m[2]) && m[2] !== 'frame.on' ? 'Frame ' : '') + P.specs[id].label : m[2];
+      const what = m[2] === 'blend' ? 'Blend' : m[2] === '3d' ? '3D' : m[2] === 'shape' ? 'Shape' : P.specs[id] ? (/^frame\./.test(m[2]) && m[2] !== 'frame.on' ? 'Frame ' : '') + P.specs[id].label : m[2];
       return 'Object ' + m[1] + ' ' + what;
     }
     // A group of layers (groups.js): its lanes are named "Group 2 X", ...
@@ -147,21 +147,21 @@
   function allIds() {
     const ids = Object.keys(P.specs).filter(kind);
     ids.push(...MV.effects.switchIds());
-    for (const o of MV.clips.objectIds()) ids.push(o + '.blend', o + '.3d');
+    for (const o of MV.clips.objectIds()) ids.push(o + '.blend', o + '.3d', o + '.shape');
     if (MV.groups) for (const g of MV.groups.ids()) ids.push(g + '.blend', g + '.3d');
     return ids;
   }
 
-  const steps = () => MV.clips.blends.length - 1;
+  const steps = (id) => (/\.shape$/.test(id) ? MV.mesh.SHAPES.length : MV.clips.blends.length) - 1;
   function toNorm(id, v) {
     const k = kind(id);
     // A blend plugin ('plugin:<id>') draws at the top of a Blend lane.
-    return k === 'slider' ? P.norm(id, v) : k === 'toggle' ? (v ? 1 : 0) : typeof v === 'string' ? 1 : v / steps();
+    return k === 'slider' ? P.norm(id, v) : k === 'toggle' ? (v ? 1 : 0) : typeof v === 'string' ? 1 : v / steps(id);
   }
   function fromNorm(id, n) {
     const k = kind(id);
     n = P.clamp(n, 0, 1);
-    return k === 'slider' ? P.denorm(id, n) : k === 'toggle' ? (n >= 0.5 ? 1 : 0) : Math.round(n * steps());
+    return k === 'slider' ? P.denorm(id, n) : k === 'toggle' ? (n >= 0.5 ? 1 : 0) : Math.round(n * steps(id));
   }
   function current(id) {
     const k = kind(id);
@@ -1914,7 +1914,8 @@
   const FILE_TYPES = [{ description: 'Arrangement', accept: { 'application/json': ['.json'] } }];
 
   function fileText() {
-    return JSON.stringify({ version: 1, song: songFile(), plugins: pluginsUsed(), blocks: arr.blocks, lanes: arr.lanes, loop, mod: MV.mod ? MV.mod.save() : undefined }, null, 1);
+    // models: the model files (mesh.js) its objects are shaped by, by name, as blocks name their clips.
+    return JSON.stringify({ version: 1, song: songFile(), plugins: pluginsUsed(), models: MV.mesh.used(), blocks: arr.blocks, lanes: arr.lanes, loop, mod: MV.mod ? MV.mod.save() : undefined }, null, 1);
   }
 
   // The plugins (plugins.js) an arrangement uses, so a file says what it needs on
@@ -2016,7 +2017,9 @@
     adopt(data);
     if (data.mod && MV.mod) MV.mod.load(data.mod); // the LFOs and macros it was made with
     save();
-    say('Opened ' + name + (data.song && data.song !== songFile() ? ' (made for ' + data.song + ')' : ''));
+    const noModels = MV.mesh.missing(data.models);
+    say('Opened ' + name + (data.song && data.song !== songFile() ? ' (made for ' + data.song + ')' : '') +
+      (noModels.length ? '. Models not loaded here: ' + noModels.join(', ') + ' (their objects draw flat until loaded).' : ''));
     return true;
   }
 

@@ -1089,7 +1089,7 @@ CLIP_CHECKS = [
         return [Array.from(g.querySelectorAll(':scope > .fxcard')).map(c => c.querySelector('.fxhead b').textContent), document.getElementById('targetName').textContent,
           document.getElementById('crumbCard').textContent, !!g.querySelector('[id="p-o2.z"]'), !!g.querySelector('.map canvas'), !!g.querySelector('[id="blend-o2"]'),
           document.querySelector('#targets [data-tab=obj]').classList.contains('on')]; })()""",
-     [["Pad 2", "Transform", "Frame", "Look"], "Object 2 · blue.mp4", "Transform", True, True, True, True]),
+     [["Pad 2", "Transform", "Shape", "Frame", "Look"], "Object 2 · blue.mp4", "Transform", True, True, True, True]),
     ("  ...pressing it again hides it", FRAMES % "(press(1), MV.mixer.tick(), [shownNow(1), pad(1).classList.contains('lit'), shownNow(0)])", [False, False, True]),
     ("Shift-press starts a showing slot over without hiding it", """(() => { const o = obj(0); o.video.currentTime = 1.5; press(0, {shiftKey: true});
         return [shownNow(0), o.video.currentTime < 0.5]; })()""", [True, True]),
@@ -1131,7 +1131,7 @@ CLIP_CHECKS = [
         const r = [k.ids.param('amount'), Array.from(g.querySelectorAll(':scope > .fxcard')).map(c => c.querySelector('.fxhead b').textContent), MV.arr.label('o2.wave1.amount'),
           !!document.getElementById('p-o2.wave1.amount'), MV.mixer.fx.ran('o2')];
         MV.effects.remove('o2', 'wave1'); return r.concat([MV.effects.chain('o2').length]); })()""",
-     ["o2.wave1.amount", ["Transform", "Frame", "Look", "Wave"], "Object 2 Wave Amount", True, ["o2:wave1"], 0]),
+     ["o2.wave1.amount", ["Transform", "Shape", "Frame", "Look", "Wave"], "Object 2 Wave Amount", True, ["o2:wave1"], 0]),
     # feedback on one object only: decay 1 and mix 1 freeze that object's buffer at black
     ("feedback on object 1 only changes object 1", FRAMES % """(MV.params.setOpt('o2.blend', 1), MV.effects.add('o1', 'feedback'), MV.mixer.setValue('o1.feedback1.mix', 1),
         MV.mixer.tick(), [MV.params.opt('o1.feedback1.on'), rgb()])""", [True, [0, 0, 255]]),
@@ -2368,6 +2368,154 @@ LOOP_CHECKS = [
     ("loop: tidy", "(MV.audio.pause(), MV.audio.setSpeed(1), MV.audio.seek(0), MV.arr.setLoop(null, null, false), MV.tempo.setBpm(_lb), MV.mixer.setMode('perform'), [MV.audio.playing, MV.arr.loop.on, MV.audio.loop.on])", [False, False, False]),
 ]
 
+# Shapes (src/mesh.js, docs/SCENE.md "Shapes"): an object's picture on a solid.
+# Red on pad 1 and blue on pad 2; tiny models are made here, in the page.
+SHAPE_HELPERS = r"""
+window.near = window.near || ((a, b, t) => a.every((v, i) => Math.abs(v - b[i]) <= (t == null ? 8 : t)));
+window.shx = {
+  px: () => MV.mixer.fx.pixels(),
+  W: () => MV.mixer.fx.width, H: () => MV.mixer.fx.height,
+  count: (test) => { const p = MV.mixer.fx.pixels(); let n = 0; for (let i = 0; i < p.length; i += 4) if (test(p[i], p[i + 1], p[i + 2])) n++; return n; },
+  lit: () => shx.count((r, g, b) => r + g + b > 60),
+  red: () => shx.count((r, g, b) => r > 60 && r > 2 * g && r > 2 * b),
+  row: (y) => { const p = MV.mixer.fx.pixels(), W = MV.mixer.fx.width; let n = 0; for (let x = 0; x < W; x++) { const i = (y * W + x) * 4; if (p[i] + p[i + 1] + p[i + 2] > 60) n++; } return n; },
+  hash: () => { const p = MV.mixer.fx.pixels(); let h = 2166136261; for (let i = 0; i < p.length; i++) { h ^= p[i]; h = Math.imul(h, 16777619); } return (h >>> 0).toString(16); },
+  at: (x, y) => { const p = MV.mixer.fx.pixels(); const i = (y * MV.mixer.fx.width + x) * 4; return [p[i], p[i + 1], p[i + 2]]; },
+  set: (id, o) => { for (const k in o) MV.mixer.setValue(id + '.' + k, o[k]); },
+  clean: (id) => { MV.clips.resetTransform(id); MV.params.setOpt(id + '.blend', 0); MV.params.setOpt(id + '.shape', 0); MV.params.reset(id + '.frame.on');
+    for (const k of MV.mesh.ids) MV.params.reset(id + '.' + k); for (const x of MV.effects.chain(id).slice()) MV.effects.remove(id, x.uid); MV.layers.set3d(id, false); },
+  solo: (i, d3) => { hideAll(); MV.mixer.tick(); const id = oid(i); shx.clean(id); MV.clips.show(id); if (d3) MV.layers.set3d(id, true); MV.mixer.tick(); MV.mixer.tick(); return id; },
+  file: (name, data) => new File([data], name),
+  objCube: (uv) => { let t = '# a cube, off centre and large: it is normalised\n';
+    for (const z of [-1, 1]) for (const y of [-1, 1]) for (const x of [-1, 1]) t += 'v ' + (x * 3 + 5) + ' ' + (y * 3 + 5) + ' ' + (z * 3 + 5) + '\n';
+    if (uv) t += 'vt 0 0\nvt 1 0\nvt 1 1\nvt 0 1\n';
+    const f = [[1, 2, 4, 3], [5, 7, 8, 6], [1, 5, 6, 2], [3, 4, 8, 7], [1, 3, 7, 5], [2, 6, 8, 4]];
+    for (const q of f) t += 'f ' + q.map((v, k) => uv ? v + '/' + (k + 1) : String(v)).join(' ') + '\n';
+    return t; },
+  stlBin: () => { const P = [[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1]], T = [[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]];
+    const b = new ArrayBuffer(84 + T.length * 50), d = new DataView(b); d.setUint32(80, T.length, true);
+    T.forEach((t, i) => { t.forEach((v, j) => P[v].forEach((c, k) => d.setFloat32(84 + i * 50 + 12 + j * 12 + k * 4, c, true))); }); return b; },
+  stlAscii: () => 'solid t\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 2 0 0\nvertex 0 2 0\nendloop\nendfacet\nendsolid t\n',
+  gltfParts: () => { const pos = new Float32Array([-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0]), uv = new Float32Array([0, 1, 1, 1, 1, 0, 0, 0]), idx = new Uint16Array([0, 1, 2, 0, 2, 3]);
+    const bin = new Uint8Array(48 + 32 + 12); bin.set(new Uint8Array(pos.buffer), 0); bin.set(new Uint8Array(uv.buffer), 48); bin.set(new Uint8Array(idx.buffer), 80);
+    const json = { asset: { version: '2.0' }, scene: 0, scenes: [{ nodes: [0] }], nodes: [{ mesh: 0, scale: [3, 3, 3] }], meshes: [{ primitives: [{ attributes: { POSITION: 0, TEXCOORD_0: 1 }, indices: 2 }] }],
+      buffers: [{ byteLength: 92 }], bufferViews: [{ buffer: 0, byteOffset: 0, byteLength: 48 }, { buffer: 0, byteOffset: 48, byteLength: 32 }, { buffer: 0, byteOffset: 80, byteLength: 12 }],
+      accessors: [{ bufferView: 0, componentType: 5126, count: 4, type: 'VEC3', min: [-1, -1, 0], max: [1, 1, 0] }, { bufferView: 1, componentType: 5126, count: 4, type: 'VEC2' }, { bufferView: 2, componentType: 5123, count: 6, type: 'SCALAR' }] };
+    return { json, bin }; },
+  glb: () => { const { json, bin } = shx.gltfParts(); let js = new TextEncoder().encode(JSON.stringify(json)); const jl = Math.ceil(js.length / 4) * 4, bl = Math.ceil(bin.length / 4) * 4;
+    const out = new Uint8Array(12 + 8 + jl + 8 + bl); const d = new DataView(out.buffer); d.setUint32(0, 0x46546c67, true); d.setUint32(4, 2, true); d.setUint32(8, out.length, true);
+    d.setUint32(12, jl, true); d.setUint32(16, 0x4e4f534a, true); out.fill(32, 20, 20 + jl); out.set(js, 20);
+    d.setUint32(20 + jl, bl, true); d.setUint32(24 + jl, 0x004e4942, true); out.set(bin, 28 + jl); return out.buffer; },
+  gltfText: () => { const { json, bin } = shx.gltfParts(); json.buffers[0].uri = 'data:application/octet-stream;base64,' + btoa(String.fromCharCode(...bin)); return JSON.stringify(json); },
+  enc: (t) => new TextEncoder().encode(t).buffer,
+};
+"""
+
+SHAPE_CHECKS = [
+    ("shapes: Flat is the default; a flat 2D object is not touched by the shapes code (same pixels after a Cube came and went)", FRAMES % ("""(eval(%s), sessionStorage.setItem('shx.fxm', JSON.stringify(MV.params.opt('fx.master', true))), MV.params.setOpt('fx.master', false), (() => {
+        const id = shx.solo(0); MV.mixer.setValue(id + '.scale', 0.6); MV.mixer.setValue(id + '.rz', 10); MV.mixer.setValue(id + '.frame.on', 1); MV.mixer.tick(); MV.mixer.tick();
+        const a = shx.hash(); MV.mesh.setShape(id, 1); MV.mixer.tick(); const cube = shx.hash(); MV.mesh.setShape(id, 0); MV.layers.set3d(id, false); MV.mixer.tick(); MV.mixer.tick();
+
+        return [MV.params.opt(id + '.shape', 0), MV.mesh.state(id), a === shx.hash(), a !== cube, MV.mixer.fx.error()]; })())""" % json.dumps(SHAPE_HELPERS)),
+     [0, None, True, True, 0]),
+    ("  ...the Shape card: menu, learn dot (Next shape), its sliders; a shape turns the layer 3D; the Layers list shows its icon", FRAMES % """(() => { const id = oid(0); MV.clips.selectObject(id); MV.mixer.tick();
+        const sel = document.getElementById('shape-' + id); const a = [!!sel, sel && sel.options.length, !!document.querySelector('.learn[data-learn="' + id + '.shape.next"]'), MV.params.target(id + '.shape.next').type,
+          !!document.getElementById('p-' + id + '.shape.light'), MV.layers.is3d(id)];
+        sel.value = '1'; sel.dispatchEvent(new Event('change')); MV.mixer.tick(); MV.mixer.tick();
+        const row = document.querySelector('#layers .lrow[data-obj="' + id + '"]');
+        a.push(MV.params.opt(id + '.shape'), MV.layers.is3d(id), row && row.querySelector('.lshape').textContent, row && row.querySelector('.lname').textContent.startsWith('1 · '),
+          document.getElementById('p-' + id + '.shape.bend').closest('.row').hidden, MV.arr.label(id + '.shape') === 'Object ' + id.slice(1) + ' Shape');
+        P_fire(id + '.shape.next'); a.push(MV.params.opt(id + '.shape')); MV.mesh.setShape(id, 0); return a; })()""",
+     [True, 9, True, "button", True, False, 1, True, "▣", True, True, True, 2]),
+    ("every primitive draws (3D, scale 0.5, turned): lit pixels, less than the whole picture, no GL error", FRAMES % """(() => { const id = shx.solo(0, true);
+        shx.set(id, {scale: 0.5, rx: 20, ry: 30}); const out = {};
+        for (let k = 1; k <= 7; k++) { MV.mesh.setShape(id, k); MV.mixer.tick(); MV.mixer.tick(); const n = shx.lit(); out[MV.mesh.KINDS[k]] = n > 20000 && n < 1280 * 720 * 0.9 && MV.mixer.fx.drawn().includes(id); }
+        return [out, MV.mixer.fx.error(), MV.mixer.fx.meshCount >= 1]; })()""",
+     [{"cube": True, "sphere": True, "cylinder": True, "cone": True, "torus": True, "curved": True, "grid": True}, 0, True]),
+    ("a cube turned 45° is wider on the picture than facing; a flat card turned 45° narrower", FRAMES % """(() => { const id = shx.solo(0, true); shx.set(id, {scale: 0.5, 'shape.light': 0});
+        MV.mesh.setShape(id, 1); MV.mixer.tick(); const c0 = shx.row(360); MV.mixer.setValue(id + '.ry', 45); MV.mixer.tick(); const c45 = shx.row(360);
+        MV.mesh.setShape(id, 0); MV.mixer.setValue(id + '.ry', 0); MV.mixer.tick(); const f0 = shx.row(360); MV.mixer.setValue(id + '.ry', 45); MV.mixer.tick(); const f45 = shx.row(360);
+        return [c0 > 400 && c0 < 480, c45 > c0 * 1.1, f45 < f0 * 0.8, [c0, c45, f0, f45].join() && true]; })()""", [True, True, True, True]),
+    ("the texture is the pad's picture after its effect chain (red; the Colour effect's invert makes it cyan; blue's pad shows blue)", FRAMES % """(() => { const id = shx.solo(0, true); shx.set(id, {scale: 0.5, 'shape.light': 0});
+        MV.mesh.setShape(id, 1); MV.mixer.tick(); const a = [rgb()]; const fx1 = MV.effects.add(id, 'colour'); MV.mixer.setValue(id + '.' + fx1.uid + '.invert', 1); MV.mixer.tick(); MV.mixer.tick(); a.push(rgb());
+        MV.effects.remove(id, fx1.uid); return a; })()""",
+     [[255, 0, 0], [0, 255, 255]]),
+    ("  ...and blue's pad on a sphere shows blue", WAIT % """(window._bs || (window._bs = (shx.solo(1, true), shx.set(oid(1), {scale: 0.5, 'shape.light': 0}), MV.mesh.setShape(oid(1), 2), 1)),
+        near(rgb(), [0, 0, 255], 3) && shx.lit() > 50000 && shx.lit() < 400000)""", True),
+    ("lighting shades the faces: lit, a turned cube's two faces differ; unlit, they are the same red", FRAMES % """(() => { const id = shx.solo(0, true); shx.set(id, {scale: 0.5, ry: 45});
+        MV.mesh.setShape(id, 1); MV.mixer.tick(); const L = shx.at(560, 360), R = shx.at(720, 360); MV.mixer.setValue(id + '.shape.light', 0); MV.mixer.tick();
+        const l = shx.at(560, 360), r = shx.at(720, 360); MV.mixer.setValue(id + '.shape.lel', -60); MV.mixer.setValue(id + '.shape.light', 1); MV.mixer.tick(); const low = shx.at(560, 360);
+        return [Math.abs(L[0] - R[0]) > 20, L[1] < 30 && R[1] < 30, l.join() === r.join(), l[0] > 240, low[0] !== L[0]]; })()""", [True, True, True, True, True]),
+    ("wireframe: only the edges (the face's middle is black, far fewer pixels), crisp, thicker with Wire width", FRAMES % """(() => { const id = shx.solo(0, true); shx.set(id, {scale: 0.5, rx: 25, ry: 35, 'shape.light': 0});
+        MV.mesh.setShape(id, 1); MV.mixer.tick(); const solid = shx.lit(); MV.mixer.setValue(id + '.shape.wire', 1); MV.mixer.tick(); const thin = shx.lit();
+        MV.mixer.setValue(id + '.shape.wirew', 6); MV.mixer.tick(); const thick = shx.lit(); shx.set(id, {rx: 0, ry: 0}); MV.mixer.tick(); const mid = rgbAt(740, 400);
+        MV.params.reset(id + '.shape.wire'); MV.params.reset(id + '.shape.wirew');
+        return [thin > 500, thin < solid * 0.3, thick > thin * 2, mid, MV.mixer.fx.error()]; })()""", [True, True, True, [0, 0, 0], 0]),
+    ("back faces: a curved screen seen from behind shows with Back faces on, nothing with them hidden", FRAMES % """(() => { const id = shx.solo(0, true); shx.set(id, {ry: 180, 'shape.light': 0});
+        MV.mesh.setShape(id, 6); MV.mixer.tick(); const on = shx.lit(); MV.mixer.setValue(id + '.shape.back', 0); MV.mixer.tick(); const off = shx.lit(); MV.params.reset(id + '.shape.back');
+        return [on > 100000, off]; })()""", [True, 0]),
+    ("the plane grid waves", FRAMES % """(() => { const id = shx.solo(0, true); shx.set(id, {scale: 0.6, rx: -50, 'shape.light': 1});
+        MV.mesh.setShape(id, 7); MV.mixer.tick(); const still = shx.hash(); MV.mixer.setValue(id + '.shape.wave', 0.6); MV.mixer.setValue(id + '.shape.wspeed', 2); MV.mixer.tick(); window._w1 = shx.hash();
+        return still !== _w1; })()""", True),
+    ("  ...and the wave moves with time", FRAMES % """(() => { const id = oid(0); const w2 = shx.hash(); MV.params.reset(id + '.shape.wave'); MV.params.reset(id + '.shape.wspeed'); return w2 !== _w1; })()""", True),
+    ("the curved screen bends (bent away, it is narrower on the picture than the flat grid)", FRAMES % """(() => { const id = shx.solo(0, true); shx.set(id, {scale: 0.6, 'shape.light': 0});
+        MV.mesh.setShape(id, 6); MV.mixer.setValue(id + '.shape.bend', -0.8); MV.mixer.tick(); const bent = shx.row(360);
+        MV.mesh.setShape(id, 7); MV.mixer.tick(); const flat = shx.row(360); return [bent < flat * 0.9, bent > 100]; })()""", [True, True]),
+    ("opacity acts on the whole shape once (a half-see-through cube over blue: half red, half blue, not its back faces too)", FRAMES % """(() => { const b = shx.solo(1); const id = oid(0); shx.clean(id); MV.clips.show(id); MV.layers.set3d(id, true);
+        MV.layers.toFront(id); shx.set(id, {scale: 0.5, ry: 30, rx: 20, opacity: 0.5, 'shape.light': 0}); MV.mesh.setShape(id, 1); MV.mixer.tick(); MV.mixer.tick(); const c = shx.at(640, 360);
+        MV.params.setOpt(id + '.blend', 1); MV.mixer.tick(); const add = shx.at(640, 360); MV.params.setOpt(id + '.blend', 0); MV.params.reset(id + '.opacity');
+        return [Math.abs(c[0] - 128) < 8 && c[1] < 8 && Math.abs(c[2] - 127) < 8, Math.abs(add[0] - 128) < 8 && add[2] > 245]; })()""", [True, True]),
+    ("depth across objects: a card through a cube's middle is hidden by the cube's front, and shows around it", FRAMES % """(() => { const id = shx.solo(0, true); const b = oid(1); shx.clean(b); MV.clips.show(b); MV.layers.set3d(b, true); MV.layers.toFront(b);
+        shx.set(id, {scale: 0.5, 'shape.light': 0}); MV.mesh.setShape(id, 1); shx.set(b, {scale: 0.6, z: 0.2}); MV.mixer.tick(); MV.mixer.tick();
+        const r = [MV.mixer.fx.drawn().join() === [id, b].join(), rgb(), rgbAt(640 + 300, 360)]; MV.mesh.setShape(id, 0); MV.mixer.tick(); r.push(rgb()); return r; })()""",
+     [True, [255, 0, 0], [0, 0, 255], [0, 0, 255]]),
+    ("frames are not drawn on shapes; a 2D layer with a shape is drawn facing the picture and the camera does not move it", FRAMES % """(() => { const id = shx.solo(0, true); shx.set(id, {scale: 0.5, 'shape.light': 0}); MV.mesh.setShape(id, 1); MV.mixer.tick();
+        const n = shx.lit(); MV.mixer.setValue(id + '.frame.on', 1); MV.mixer.setValue(id + '.frame.width', 8); MV.mixer.tick(); const nf = shx.lit(); MV.params.reset(id + '.frame.on'); MV.params.reset(id + '.frame.width');
+        MV.layers.set3d(id, false); MV.mixer.setValue(id + '.ry', 45); MV.mixer.tick(); const h2 = shx.hash(); const w2 = shx.row(360); MV.mixer.setValue('cam.yaw', 20); MV.mixer.tick(); const h3 = shx.hash(); MV.params.reset('cam.yaw');
+        return [n === nf, w2 > 400 && w2 < 480, h2 === h3, MV.mesh.shapeOf(id), MV.mixer.fx.error()]; })()""", [True, True, True, 1, 0]),
+    ("a shaped object in a flattened group (an effect on the group) still draws; ungrouping keeps it", FRAMES % """(() => { const id = shx.solo(0, true); shx.set(id, {scale: 0.5, ry: 30}); MV.mesh.setShape(id, 2);
+        MV.layers.select([id]); P_fire('layer.group'); const g = MV.layers.selection()[0]; MV.mixer.tick(); const fx1 = MV.effects.add(g, 'colour'); MV.mixer.setValue(g + '.' + fx1.uid + '.invert', 1); MV.mixer.tick(); MV.mixer.tick();
+        const r = [MV.groups.flattened(g), shx.lit() > 20000, MV.mixer.fx.error()]; MV.layers.select([g]); P_fire('layer.ungroup'); MV.mixer.tick(); r.push(MV.layers.top().includes(id)); return r; })()""",
+     [True, True, 0, True]),
+    ("models parse: OBJ (quads, with and without UVs), binary and ASCII STL, GLB and glTF (embedded buffer), normalised to the -1..1 box", """(() => { const M = MV.mesh;
+        const o = M.parse('c.obj', shx.enc(shx.objCube(true))), o2 = M.parse('c2.obj', shx.enc(shx.objCube(false))), s = M.parse('t.stl', shx.stlBin()), a = M.parse('a.stl', shx.enc(shx.stlAscii()));
+        const g = M.parse('q.glb', shx.glb()), t = M.parse('q.gltf', shx.enc(shx.gltfText()));
+        const b = (m) => m.bounds.map(v => +v.toFixed(3)).join();
+        return [[o.tris, o.hasUv, b(o)], [o2.tris, o2.hasUv], [s.tris, b(s)], [a.tris, a.hasUv], [g.tris, g.hasUv, b(g)], [t.tris, t.hasUv], Math.max(...Array.from(o.data).filter((v, i) => i % 9 < 3).map(Math.abs))]; })()""",
+     [[12, True, "1,1,1"], [12, False], [4, "1,1,1"], [1, False], [2, True, "1,1,0.01"], [2, True], 1]),
+    ("bad files are refused with a message; more than 200,000 triangles is refused with a clear one", """(() => { const msg = (n, b) => { try { MV.mesh.parse(n, b); return 'parsed'; } catch (e) { return e.message; } };
+        const big = 'v 0 0 0\\nv 1 0 0\\nv 0 1 0\\n' + 'f 1 2 3\\n'.repeat(200001);
+        return [msg('x.obj', shx.enc('# nothing')), msg('x.stl', shx.enc('hello')), msg('x.gltf', shx.enc('{"asset": {"version": "2.0"}, "buffers": [{"uri": "x.bin", "byteLength": 4}], "meshes": []}')).replace(/\\(.*?\\)/, '()'),
+          msg('big.obj', shx.enc(big)), msg('x.ply', shx.enc('ply'))]; })()""",
+     ["No triangles found in x.obj.", "x.stl is not an STL file this page can read.", "x.gltf keeps its data in a separate file (). Save it as one .glb (or a .gltf with embedded buffers) and load that.",
+      "This model has 200,001 triangles; at most 200,000 can be loaded. Simplify it (for example with Blender's Decimate) and load it again.", "x.ply: models can be .obj, .stl, .glb or .gltf files."]),
+    ("  ...dropping a too-big model on an object says so and leaves its shape alone", """(() => { const id = oid(0); const was = MV.params.opt(id + '.shape', 0); const big = 'v 0 0 0\\nv 1 0 0\\nv 0 1 0\\n' + 'f 1 2 3\\n'.repeat(200001);
+        return MV.mixer.takeFiles([shx.file('big.obj', big)], {pad: 0}).then(() => [MV.params.opt(id + '.shape', 0) === was, /200,001 triangles/.test(MV.mesh.lastNote), MV.mesh.models.has('big.obj')]); })()""", [True, True, False]),
+    ("a model dropped on a pad goes onto its object, is drawn with the pad's picture, and is listed in the Shape card", WAIT % """(window._md || (window._md = (MV.mixer.takeFiles([shx.file('cube.obj', shx.objCube(true))], {pad: 0}).then(() => { window._mdDone = 1; }), 1)),
+        window._mdDone && (() => { const id = oid(0); if (!MV.clips.visible(id)) { shx.solo(0, true); MV.params.setOpt(id + '.shape', 8); } shx.set(id, {scale: 0.5, ry: 30, rx: 20, 'shape.light': 0});
+          MV.clips.selectObject(id); MV.mixer.tick(); MV.mixer.tick();
+          return MV.params.opt(id + '.shape') === 8 && MV.params.opt(id + '.shape.model') === 'cube.obj' && MV.mixer.fx.drawn().includes(id) && near(rgb(), [255, 0, 0], 3) && shx.lit() > 30000
+            && Array.from(document.querySelectorAll('.shapemodel select option')).some(o => o.value === 'cube.obj'); })())""", True),
+    ("  ...a model without UVs is projected (box, sphere, planar all draw); the STL and GLB draw too", FRAMES % """(() => { const id = oid(0); const out = [];
+        return Promise.all([MV.mesh.addModel(shx.file('nouv.obj', shx.objCube(false))), MV.mesh.addModel(shx.file('t.stl', shx.stlBin())), MV.mesh.addModel(shx.file('q.glb', shx.glb()))]).then(() => {
+          MV.mesh.setModel(id, 'nouv.obj'); for (let p = 0; p < 3; p++) { MV.params.setOpt(id + '.shape.proj', p); MV.mixer.tick(); out.push(near(rgb(), [255, 0, 0], 3)); }
+          MV.mesh.setModel(id, 't.stl'); MV.mixer.tick(); out.push(shx.lit() > 5000); MV.mesh.setModel(id, 'q.glb'); MV.mixer.tick(); out.push(shx.lit() > 5000, MV.mixer.fx.error());
+          MV.mesh.setModel(id, 'cube.obj'); MV.mixer.tick(); return out; }); })()""", [True, True, True, True, True, 0]),
+    ("arrangement files name the models used; opening one that needs a missing model says so; Shape is a choice lane", """(() => { const id = oid(0); const keep = JSON.parse(JSON.stringify(MV.arr.data)); const d = JSON.parse(MV.arr.fileText());
+        const opt = Array.from(document.querySelectorAll('#arrange select option')).some(o => o.textContent === 'Object ' + id.slice(1) + ' Shape');
+        const t = JSON.parse(MV.arr.fileText()); t.models = ['cube.obj', 'gone.glb']; MV.arr.openText(JSON.stringify(t), 'x.json');
+        const lane = {}; lane[id + '.shape'] = [[0, 0], [1, 1], [2, 8]]; MV.arr.load({blocks: [], lanes: lane});
+        const r = [d.models, MV.mesh.missing(t.models), MV.arr.value(id + '.shape', 1.5), MV.arr.value(id + '.shape', 2.5), opt]; MV.arr.load(keep); return r; })()""",
+     [["cube.obj"], ["gone.glb"], 1, 8, True]),
+    ("  ...(the arrangement's own save has happened)", "new Promise(r => setTimeout(() => r(true), 700))", True),
+    ("models are kept in IndexedDB: after a reload the object is still a cube.obj model", lambda: RELOAD[0](), True),
+    ("  ...back after the reload", """MV.mesh.ready.then(() => { const id = oid(0); const s = MV.mesh.state(id);
+        const r = [MV.mesh.models.has('cube.obj'), MV.params.opt(id + '.shape'), MV.params.opt(id + '.shape.model'), s && s.geo.tris, MV.mesh.models.has('big.obj')];
+        for (const n of ['nouv.obj', 't.stl', 'q.glb']) MV.mesh.forgetModel(n); return r; })""", [True, 8, "cube.obj", 12, False]),
+    ("  ...back to flat for what follows", """(() => { for (const id of MV.clips.objectIds()) { MV.params.setOpt(id + '.shape', 0); for (const k of MV.mesh.ids) MV.params.reset(id + '.' + k); }
+        MV.params.setOpt('fx.master', JSON.parse(sessionStorage.getItem('shx.fxm') || 'true')); return MV.mesh.forgetModel('cube.obj').then(() => MV.mesh.models.size); })()""", 0),
+]
+
 # Without a song file: the page is reloaded (so no song is loaded) and everything runs
 # on the silent clock. RELOAD[0] is set once the browser is connected.
 RELOAD = [None]
@@ -2816,7 +2964,7 @@ try:
         call("Runtime.evaluate", {"expression": "window._vids = " + json.dumps(vids) + ";" + HELPERS})
         return ready
     NEW_WAIT[0] = new_wait
-    checks = CHECKS + (CLIP_CHECKS + BLEND_CHECKS + ARR_CHECKS + PP_CHECKS + OV_CHECKS + MOD_CHECKS + AN_CHECKS + TRANSPORT_CHECKS + LOOP_CHECKS + NOSONG_CHECKS + PLUGIN_CHECKS + SESSION_CHECKS if vids else [])
+    checks = CHECKS + (CLIP_CHECKS + BLEND_CHECKS + ARR_CHECKS + PP_CHECKS + OV_CHECKS + MOD_CHECKS + AN_CHECKS + TRANSPORT_CHECKS + LOOP_CHECKS + SHAPE_CHECKS + NOSONG_CHECKS + PLUGIN_CHECKS + SESSION_CHECKS if vids else [])
     if os.environ.get("CHECK_GROUPS"):  # debugging aid: CHECK_GROUPS=PLUGIN_CHECKS runs just those lists, in order
         checks = [c for g in os.environ["CHECK_GROUPS"].split(",") for c in globals()[g.strip()]]
     if os.environ.get("CHECKS_FILE"):  # debugging aid: run a JSON list of [name, js, want] instead

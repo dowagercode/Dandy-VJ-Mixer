@@ -995,8 +995,12 @@
     fillFrameStyles(t);
 
     const look = plainCard(t, 'look', 'Look', ids(LOOK_ROWS), ids(LOOK_MAIN));
+    // Shape (mesh.js): the picture on a solid; its menu, model row and sliders.
+    const shc = plainCard(t, 'shape', 'Shape', ids(MV.mesh.ids), ids(MV.mesh.ids));
+    t.plain[t.plain.length - 1].text = () => MV.mesh.summary(id);
+    MV.mesh.card(t, id, shc);
 
-    t.group.append(xf, fr, look);
+    t.group.append(xf, shc, fr, look);
     addMenu(t);
     placeCards(t);
     fillFramePattern(t);
@@ -1420,6 +1424,7 @@
         const on3 = MV.layers.is3d(t.key);
         t.d3El.classList.toggle('on', on3);
         t.xfCard.classList.toggle('flat', !on3);
+        MV.mesh.paint(t);
       }
       if (t.grp && t.key === selected) {
         const b = String(P.opt(t.key + '.blend', 0));
@@ -1444,7 +1449,7 @@
     if (!t) return;
     const put = (e, text) => { if (e.textContent !== text) e.textContent = text; };
     for (const inst of FX.chain(t.key)) if (!inst.card.classList.contains('open')) put(inst.sumEl, summary(inst.mainIds));
-    for (const x of t.plain || []) if (!x.card.classList.contains('open')) put(x.sum, summary(x.ids));
+    for (const x of t.plain || []) if (!x.card.classList.contains('open')) put(x.sum, x.text ? x.text() : summary(x.ids));
   }
 
   // Sliders a band is pushing show a dot riding along the slider.
@@ -1487,14 +1492,24 @@
     const videos = [];
     const images = [];
     const plugs = [];
+    const models = [];
     for (const file of files) {
-      if (MV.plugins.isPluginFile(file)) plugs.push(file);
+      if (MV.mesh.isModelFile(file)) models.push(file);
+      else if (MV.plugins.isPluginFile(file)) plugs.push(file);
       else if (isAudio(file)) loadSong(file);
       else if (isVideo(file)) videos.push(file);
       else if (isImage(file)) images.push(file);
     }
     if (images.length) loadPatterns(images);
     if (plugs.length) loadPluginFiles(plugs);
+    // A model goes onto the pad's object it was dropped on, the object under the
+    // pointer on the picture, or else the selected one (mesh.js).
+    if (models.length) {
+      const p = at && at.pad != null ? MV.clips.pads[at.pad] : null;
+      const id = p ? p.obj : (at && at.obj) || MV.clips.selectedObject;
+      if (!id) MV.clips.say('Drop a model on a pad that has a clip (or select an object first): the clip\'s picture is laid onto it.');
+      return MV.mesh.takeFiles(models, id || null);
+    }
     if (videos.length) {
       MV.clips.addFiles(videos, at);
       $('stage').classList.add('loaded');
@@ -2154,6 +2169,7 @@
         s.chain = chains[s.id] || [];
         const L = R.local.get(s.id);
         if (L) { const o = L.state; s.x = o.x; s.y = o.y; s.z = o.z; s.rx = o.rx; s.ry = o.ry; s.rz = o.rz; s.scale = o.scale; s.d3 = L.d3; }
+        s.shape = MV.mesh.state(s.id); // a solid instead of the flat card (mesh.js), or null
       }
       const withChains = (list) => { for (const e of list) if (typeof e !== 'string') { e.chain = chains[e.group] || []; withChains(e.children); } };
       withChains(R.tree);
@@ -2284,7 +2300,13 @@
       stage.classList.remove('over');
       // Dropped on a pad: that pad gets the (first) video.
       const pad = e.target.closest && e.target.closest('.pad');
-      const at = pad ? { pad: parseInt(pad.dataset.pad, 10) } : null;
+      let at = pad ? { pad: parseInt(pad.dataset.pad, 10) } : null;
+      // On the picture: the object there (a model dropped on it takes its picture).
+      const r = $('out').getBoundingClientRect();
+      if (!at && e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom) {
+        const hit = MV.scene.hit(((e.clientX - r.left) / r.width) * 2 - 1, 1 - ((e.clientY - r.top) / r.height) * 2);
+        if (hit && hit.id && hit.id[0] === 'o') at = { obj: hit.id };
+      }
       takeFiles(Array.from(e.dataTransfer.files), at);
     });
 

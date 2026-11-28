@@ -1050,6 +1050,9 @@ body.mode-perform.sized-arr #arrange { height: var(--arr-h); }
 .lrow .lgrip { color: var(--faint); cursor: grab; touch-action: none; font-size: var(--fs-s); }
 .lrow .lgrip:hover { color: var(--text); }
 .lrow .lchip { width: 8px; height: 8px; background: var(--c, var(--accent)); border-radius: 1px; }
+.lrow .lnamew { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.lrow .lshape { font-size: var(--fs-s); color: var(--dim); flex: none; }
+.lrow .lshape:empty { display: none; }
 .lrow .lname { font-size: var(--fs-s); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .lrow .btn.sm { padding: 0 5px; font-size: var(--fs-s); line-height: 16px; }
 .lrow .leye { color: var(--faint); }
@@ -1185,3 +1188,10 @@ body.macromapping::after { content: 'Macro map · pick a macro, then click slide
 .anlive:empty { display: none; }
 .lfosrc { max-width: 9em; }
 .beats.hit i { box-shadow: 0 0 0 2px var(--accent); }
+
+/* The Shape card (src/mesh.js): the menu, the model row, the projection menu, a note. */
+.shapetop { margin-bottom: var(--s1); }
+.shapetop .prow { margin-bottom: var(--s1); }
+.shapetop .prow select { flex: 1; min-width: 0; }
+.shapetop .shapenote { margin: 0 0 var(--s1); }
+.shapetop .shapenote:empty { display: none; }

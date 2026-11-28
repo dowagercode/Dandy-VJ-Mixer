@@ -184,8 +184,10 @@ uniform vec2 uRes;
 uniform float uAlpha;
 uniform float uPremul;
 uniform float uUseMatte;
+uniform float uCut;
 void main() {
   vec4 c = texture(uTex, vUv);
+  if (c.a < uCut) discard; // only in a 3D run with shapes (depth): clear pixels leave the depth alone
   if (uPremul < 0.5) c.rgb *= c.a;
   float m = uUseMatte > 0.5 ? texture(uMatte, gl_FragCoord.xy / uRes).r : 1.0;
   outColor = c * (uAlpha * m);
@@ -265,8 +267,10 @@ vec3 blend(vec3 d, vec3 s, int m) {
 // group's own picture (groups.js). Where it is transparent the layer shows as it
 // is (W3C compositing: Cs' = (1 - ab) Cs + ab B(Cb, Cs), then source-over); over
 // the opaque mix that is exactly mix(d, B, a).
+uniform float uCut;
 void main() {
   vec4 c = texture(uTex, vUv);
+  if (c.a < uCut) discard;
   if (uPremul < 0.5) c.rgb *= c.a;
   vec4 D = texture(uDst, gl_FragCoord.xy / uRes);
   vec3 d = D.a > 0.0 ? D.rgb / D.a : vec3(0.0);
@@ -282,6 +286,125 @@ void main() {
   function blendSource(user) {
     return BLEND_HEAD + user + '\n#define BLEND_CALL blend(d, s, a)\n' + BLEND_MAIN;
   }
+
+  // Shapes (mesh.js, docs/SCENE.md "Shapes"): an object's picture on a solid.
+  // Corners: position, normal and uv (its third part: 1 for a square face, whose
+  // uv the picture is centre-cropped to). The grid (Curved screen, Plane grid) is
+  // stretched to the picture's aspect (uGrid.x), waved (uGrid.z, size uGrid.w,
+  // phase uPhase) and bent round the vertical axis (uGrid.y: 1 is half a turn)
+  // here, so those sliders cost nothing on the CPU. invariant: the depth pre-pass
+  // and the colour pass give the very same depths.
+  const MESH_VERT = `#version 300 es
+in vec3 aPos;
+in vec3 aNrm;
+in vec3 aUv;
+uniform mat4 uMVP;
+uniform mat4 uModel;
+uniform vec4 uGrid;
+uniform float uPhase;
+out vec3 vUv;
+out vec3 vN;
+out vec3 vObj;
+out vec3 vObjN;
+out vec3 vWorld;
+out vec3 vBary;
+invariant gl_Position;
+void main() {
+  vec3 p = aPos;
+  vec3 n = aNrm;
+  if (uGrid.x > 0.0) {
+    p.x *= uGrid.x;
+    float A = uGrid.z * 0.3;
+    if (A > 0.0) {
+      float k = uGrid.w * 1.5707963;
+      float a = k * p.x + uPhase, b = 0.8 * k * p.y + 0.7 * uPhase;
+      p.z += A * sin(a) * cos(b);
+      n = normalize(vec3(-A * k * cos(a) * cos(b), A * 0.8 * k * sin(a) * sin(b), 1.0));
+    }
+    float th = uGrid.y * 3.14159265;
+    if (abs(th) > 1e-3) {
+      float R = 2.0 * uGrid.x / th;
+      float ph = p.x / R;
+      float s = sin(ph), c = cos(ph);
+      p = vec3(R * s, p.y, R * (1.0 - c)) + vec3(-s, 0.0, c) * p.z;
+      n = vec3(n.x * c - n.z * s, n.y, n.x * s + n.z * c);
+    }
+  }
+  int k3 = gl_VertexID % 3;
+  vBary = vec3(k3 == 0 ? 1.0 : 0.0, k3 == 1 ? 1.0 : 0.0, k3 == 2 ? 1.0 : 0.0);
+  vUv = aUv;
+  vObj = p;
+  vObjN = n;
+  vN = mat3(uModel) * n;
+  vWorld = (uModel * vec4(p, 1.0)).xyz;
+  gl_Position = uMVP * vec4(p, 1.0);
+}`;
+  // What the picture shaders (QUAD, the blends, MATTE) read in place of
+  // texture(uTex, vUv) on a shape: the picture at the surface's uv (a model without
+  // UVs: a box, sphere or planar projection, uProj 0..2), lit (Lambert with
+  // ambient, Blinn-Phong highlights; back faces lit from their own side), and for
+  // the wireframe only the triangles' edges (crisp: barycentrics, fwidth).
+  const MESH_FRAG = `
+in vec3 vN;
+in vec3 vObj;
+in vec3 vObjN;
+in vec3 vWorld;
+in vec3 vBary;
+uniform vec2 uCrop;
+uniform int uProj;
+uniform float uLit;
+uniform vec3 uLight;
+uniform vec3 uEye;
+uniform float uAmb;
+uniform float uShine;
+uniform float uWire;
+uniform float uWireW;
+vec4 meshTex() {
+  vec2 uv = vUv.xy;
+  float crop = vUv.z;
+  if (uProj >= 0) {
+    vec3 p = vObj, n = abs(vObjN);
+    crop = 1.0;
+    if (uProj == 1) {
+      uv = vec2(atan(p.x, p.z) / 6.2831853 + 0.5, asin(clamp(p.y / max(length(p), 1e-5), -1.0, 1.0)) / 3.14159265 + 0.5);
+      crop = 0.0;
+    } else if (uProj == 2) uv = p.xy * 0.5 + 0.5;
+    else {
+      if (n.x >= n.y && n.x >= n.z) uv = vec2(vObjN.x > 0.0 ? -p.z : p.z, p.y);
+      else if (n.y >= n.z) uv = vec2(p.x, vObjN.y > 0.0 ? -p.z : p.z);
+      else uv = vec2(vObjN.z > 0.0 ? p.x : -p.x, p.y);
+      uv = uv * 0.5 + 0.5;
+    }
+  }
+  if (uv.x < 0.0 || uv.x > 1.0) uv.x = fract(uv.x);
+  if (uv.y < 0.0 || uv.y > 1.0) uv.y = fract(uv.y);
+  if (crop > 0.5) uv = 0.5 + (uv - 0.5) * uCrop;
+  vec4 c = texture(uTex, uv);
+  if (uLit > 0.5) {
+    vec3 N = normalize(gl_FrontFacing ? vN : -vN);
+    float d = uAmb + (1.0 - uAmb) * max(dot(N, uLight), 0.0);
+    vec3 H = normalize(uLight + normalize(uEye - vWorld));
+    float s = uShine * pow(max(dot(N, H), 0.0), mix(8.0, 96.0, uShine));
+    c.rgb = c.rgb * d + s * (uPremul > 0.5 ? c.a : 1.0);
+  }
+  if (uWire > 0.5) {
+    vec3 w = fwidth(vBary) * uWireW;
+    vec3 a = smoothstep(w * 0.5, w, vBary);
+    float e = 1.0 - min(min(a.x, a.y), a.z);
+    if (e < 0.01) discard;
+    if (uPremul > 0.5) c *= e; else c.a *= e;
+  }
+  return c;
+}
+`;
+  function meshify(src) {
+    const i = src.indexOf('void main(');
+    return src.slice(0, i).replace('in vec2 vUv;', 'in vec3 vUv;') + MESH_FRAG + src.slice(i).replace('texture(uTex, vUv)', 'meshTex()');
+  }
+  const MESH_DEPTH = `#version 300 es
+precision highp float;
+out vec4 outColor;
+void main() { outColor = vec4(0.0); }`;
 
   // Matte layers (Resolve's Alpha, Inverted Alpha, Lum, Inverted Lum): the layer
   // is not drawn; its quad writes a matte instead, which the Foreground layers
@@ -858,6 +981,8 @@ float patternLit(float v, vec2 cell) {
     gl.attachShader(prog, compile(gl, gl.VERTEX_SHADER, vertSrc || VERT));
     gl.attachShader(prog, compile(gl, gl.FRAGMENT_SHADER, fragSrc));
     gl.bindAttribLocation(prog, 0, 'aPos');
+    gl.bindAttribLocation(prog, 1, 'aNrm'); // shapes' meshes (MESH_VERT)
+    gl.bindAttribLocation(prog, 2, 'aUv');
     gl.linkProgram(prog);
     if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
       throw new Error('Shader link failed: ' + gl.getProgramInfoLog(prog));
@@ -1122,6 +1247,7 @@ float patternLit(float v, vec2 cell) {
     const PP_IDLE = 20000;  // ms unasked-for before a cache is freed
     const PP_TOL = 4;       // a slot this many slots away still stands in for a missing one
     const NEUTRAL = { bright: 1, contrast: 1, sat: 1, hue: 0 };
+    const NOFRAME = { on: false, shadow: 0 };
     const ONE = [1, 1];
     let ppBytes = 0;
     let ppAsked = new Set(); // the objects that asked for a cache last frame
@@ -1552,17 +1678,20 @@ float patternLit(float v, vec2 cell) {
       list.sort((a, b) => r(a) - r(b) || a.i - b.i);
       const out = [];
       let run = [];
-      const flush = () => { run.sort((a, b) => b.d - a.d); out.push(...run); run = []; };
+      let runs = 0; // each run's number (it.run; -1 on a 2D layer), for the shapes' depth buffer
+      const flush = () => { if (run.length) runs++; run.sort((a, b) => b.d - a.d); out.push(...run); run = []; };
       for (const it of list) {
         const s = it.s;
         if (s.d3) {
           it.t = s;
           it.c = cam;
           it.d = S.depth(cam, [s.x, s.y, s.z]);
+          it.run = runs;
           run.push(it);
           continue;
         }
         flush();
+        it.run = -1;
         const f = it.o.flat || (it.o.flat = {});
         f.x = s.x; f.y = s.y; f.z = 0; f.rx = 0; f.ry = 0; f.rz = s.rz;
         f.scale = s.scale; f.alpha = s.alpha; f.mode = s.mode; f.bpp = s.bpp;
@@ -1578,7 +1707,9 @@ float patternLit(float v, vec2 cell) {
     // Draw one object's quad into the mix: normal blend straight in (Foreground and
     // Chroma key too: the key was done before the frame pass), a matte layer into
     // the matte, the other modes through a copy of what is there.
-    function drawQuad(o, s, vp, dst) {
+    // dk: drawn in a 3D run that holds a shape (its k-th flat layer): depth tested
+    // and written, so shapes and cards cut through each other (see drawMesh).
+    function drawQuad(o, s, vp, dst, dk) {
       dst = dst || mix;
       const ax = o.size.w / o.size.h;
       const k = o.base || 1; // a group's card: the picture's own size at z = 0
@@ -1623,9 +1754,12 @@ float patternLit(float v, vec2 cell) {
         gl.uniform1f(u.uAlpha, s.alpha);
         gl.uniform1f(u.uPremul, o.premul ? 1 : 0);
         gl.uniformMatrix4fv(u.uMVP, false, mvp);
+        gl.uniform1f(u.uCut, dk ? 1 / 255 : 0);
         gl.enable(gl.BLEND);
         gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+        if (dk) depthBegin(dst, dk);
         pass(dst);
+        if (dk) depthEnd();
         gl.disable(gl.BLEND);
         return;
       }
@@ -1647,7 +1781,234 @@ float patternLit(float v, vec2 cell) {
       gl.uniform1f(u.uPremul, o.premul ? 1 : 0);
       gl.uniform1i(u.uMode, mode);
       gl.uniformMatrix4fv(u.uMVP, false, mvp);
+      if (u.uCut) gl.uniform1f(u.uCut, dk ? 1 / 255 : 0);
+      if (dk) depthBegin(dst, dk);
       pass(dst);
+      if (dk) depthEnd();
+    }
+
+    // ---- shapes (mesh.js) -----------------------------------------------------
+    // One depth buffer the size of the picture, attached to whatever is being
+    // composited into (the mix, a flattened group's picture) while a shape is
+    // drawn there; cleared at the start of each 3D run that holds a shape and
+    // before each 2D layer with one. Runs without shapes never touch it, so they
+    // draw exactly as before.
+    let depthRb = null;
+    let depthW = 0;
+    let depthH = 0;
+    function depthOn(t) {
+      if (!depthRb || depthW !== W || depthH !== H) {
+        if (depthRb) gl.deleteRenderbuffer(depthRb);
+        depthRb = gl.createRenderbuffer();
+        gl.bindRenderbuffer(gl.RENDERBUFFER, depthRb);
+        gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, W, H);
+        gl.bindRenderbuffer(gl.RENDERBUFFER, null);
+        depthW = W;
+        depthH = H;
+      }
+      if (t.depth !== depthRb) {
+        gl.bindFramebuffer(gl.FRAMEBUFFER, t.fbo);
+        gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, depthRb);
+        t.depth = depthRb;
+      }
+    }
+    function clearDepth(t) {
+      depthOn(t);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, t.fbo);
+      gl.depthMask(true);
+      gl.clearDepth(1);
+      gl.clear(gl.DEPTH_BUFFER_BIT);
+    }
+    // A flat card in such a run: tested and written, each one a little nearer than
+    // the last at the same depth (polygon offset), so cards at one depth still stack
+    // in the run's order instead of fighting.
+    function depthBegin(t, k) {
+      depthOn(t);
+      gl.enable(gl.DEPTH_TEST);
+      gl.depthFunc(gl.LEQUAL);
+      gl.depthMask(true);
+      gl.enable(gl.POLYGON_OFFSET_FILL);
+      gl.polygonOffset(0, -2 * k);
+    }
+    function depthEnd() {
+      gl.disable(gl.DEPTH_TEST);
+      gl.disable(gl.POLYGON_OFFSET_FILL);
+      gl.polygonOffset(0, 0);
+    }
+
+    // Meshes on the GPU, by geometry (mesh.js makes each once): a vertex array
+    // with its buffer. Ones not drawn for a while go.
+    const meshes = new Map();
+    function gpuMesh(geo) {
+      let m = meshes.get(geo);
+      if (!m) {
+        const vao = gl.createVertexArray();
+        gl.bindVertexArray(vao);
+        const buf = gl.createBuffer();
+        gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+        gl.bufferData(gl.ARRAY_BUFFER, geo.data, gl.STATIC_DRAW);
+        for (let i = 0; i < 3; i++) {
+          gl.enableVertexAttribArray(i);
+          gl.vertexAttribPointer(i, 3, gl.FLOAT, false, 36, i * 12);
+        }
+        gl.bindVertexArray(null);
+        gl.bindBuffer(gl.ARRAY_BUFFER, quad);
+        m = { vao, buf, count: geo.count, used: 0 };
+        meshes.set(geo, m);
+      }
+      m.used = performance.now();
+      return m;
+    }
+    function pruneMeshes(now) {
+      for (const [geo, m] of meshes) {
+        if (now - m.used < 15000) continue;
+        gl.deleteVertexArray(m.vao);
+        gl.deleteBuffer(m.buf);
+        meshes.delete(geo);
+      }
+    }
+    // The shapes' programs, compiled the first time a shape is drawn; a blend
+    // plugin's when a shape first uses it.
+    let meshProgs = null;
+    const meshPlugs = new Map();
+    function meshProg(kind, bp) {
+      if (!meshProgs) {
+        meshProgs = { quad: program(gl, meshify(QUAD), MESH_VERT), blend: program(gl, meshify(QUADBLEND), MESH_VERT),
+          matte: program(gl, meshify(MATTE), MESH_VERT), depth: program(gl, MESH_DEPTH, MESH_VERT) };
+      }
+      if (!bp) return meshProgs[kind];
+      let pr = meshPlugs.get(bp.def.id);
+      if (!pr || pr.def !== bp.def) {
+        if (pr) dropProgram(pr.prog);
+        // A plugin's code that does not compile on a shape (it used vUv, say) draws it as Normal.
+        let prog = null;
+        try { prog = program(gl, meshify(pluginSource(bp.def, 0)), MESH_VERT); } catch (e) { prog = null; }
+        pr = { def: bp.def, prog };
+        meshPlugs.set(bp.def.id, pr);
+      }
+      return pr.prog;
+    }
+    // The uniforms every shape program shares: where its corners go, and how it is lit.
+    function meshUniforms(pr, o, s, sh, cam, mvp, M) {
+      const u = pr.uniforms;
+      const ax = o.size.w / o.size.h;
+      gl.uniformMatrix4fv(u.uMVP, false, mvp);
+      if (u.uModel) gl.uniformMatrix4fv(u.uModel, false, M);
+      if (u.uGrid) gl.uniform4f(u.uGrid, sh.geo.grid ? ax : 0, sh.bend || 0, sh.wave || 0, sh.wfreq || 1);
+      if (u.uPhase) gl.uniform1f(u.uPhase, (env.time * (sh.wspeed || 0) * Math.PI * 2) % (Math.PI * 2000));
+      if (!u.uTex) return;
+      gl.uniform2f(u.uCrop, ax >= 1 ? 1 / ax : 1, ax >= 1 ? 1 : ax);
+      gl.uniform1i(u.uProj, sh.proj == null ? -1 : sh.proj);
+      gl.uniform1f(u.uLit, sh.lit ? 1 : 0);
+      gl.uniform3f(u.uLight, sh.light[0], sh.light[1], sh.light[2]);
+      gl.uniform3f(u.uEye, cam.pos[0], cam.pos[1], cam.pos[2]);
+      gl.uniform1f(u.uAmb, sh.amb);
+      gl.uniform1f(u.uShine, sh.shine);
+      gl.uniform1f(u.uWire, sh.wire ? 1 : 0);
+      gl.uniform1f(u.uWireW, Math.max(0.5, sh.wirew * PX));
+    }
+    // Draw one shaped object into dst with its blend and opacity. Its own surfaces
+    // hide each other through the depth buffer: a depth-only pass first, then the
+    // colour pass where it is nearest (each pixel once, so opacity and every blend
+    // act on the whole object as on a card). The wireframe skips the first pass
+    // (the far edges show through). A matte layer has no depth: the nearest-facing
+    // coverage is taken (blending MAX, MIN when inverted), back faces culled.
+    function drawMesh(o, s, sh, cam, dst) {
+      dst = dst || mix;
+      const g = gpuMesh(sh.geo);
+      const M = S.model(s, s.scale, s.scale);
+      M[8] *= s.scale; M[9] *= s.scale; M[10] *= s.scale;
+      const mvp = S.mul(cam.viewProj, M);
+      const bp = typeof s.mode === 'string' && s.mode.startsWith('plugin:') ? plugs.get(s.mode.slice(7)) : null;
+      const plug = bp && bp.def.kind === 'blend' && meshProg('blend', bp) ? bp : null;
+      const mode = plug ? -1 : s.mode | 0;
+      const isMatte = mode >= BL.MATTE0 && mode <= BL.MATTE1;
+      const plain = mode === 0 || mode === BL.FOREGROUND || mode >= BL.CHROMA;
+      let target = dst;
+      let pr;
+      if (isMatte) {
+        const kind = mode - BL.MATTE0;
+        if (!matte) matte = makeTarget(false, gl.CLAMP_TO_EDGE);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, matte.fbo);
+        const inv = kind === 1 || kind === 3 ? 1 : 0;
+        gl.clearColor(inv, inv, inv, inv);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+        gl.clearColor(0, 0, 0, 1);
+        target = matte;
+        pr = meshProg('matte');
+        gl.useProgram(pr.prog);
+        gl.uniform1i(pr.uniforms.uKind, kind);
+        matteLive = true;
+      } else if (plain) {
+        pr = meshProg('quad');
+        const useMatte = mode === BL.FOREGROUND && matteLive;
+        gl.useProgram(pr.prog);
+        bind(1, useMatte ? matte.tex : o.srcTex);
+        gl.uniform1i(pr.uniforms.uMatte, 1);
+        gl.uniform2f(pr.uniforms.uRes, W, H);
+        gl.uniform1f(pr.uniforms.uUseMatte, useMatte ? 1 : 0);
+        gl.uniform1f(pr.uniforms.uCut, 0);
+      } else {
+        if (!mixCopy) mixCopy = makeTarget(false, gl.CLAMP_TO_EDGE);
+        gl.useProgram(keepProg.prog);
+        bind(0, dst.tex);
+        gl.uniform1i(keepProg.uniforms.uTex, 0);
+        pass(mixCopy);
+        pr = meshProg('blend', plug);
+        gl.useProgram(pr.prog);
+        if (plug) plugUniforms(plug, pr, W, H, s.bpp);
+        bind(1, mixCopy.tex);
+        gl.uniform1i(pr.uniforms.uDst, 1);
+        gl.uniform2f(pr.uniforms.uRes, W, H);
+        if (pr.uniforms.uMode) gl.uniform1i(pr.uniforms.uMode, mode);
+        if (pr.uniforms.uCut) gl.uniform1f(pr.uniforms.uCut, 0);
+      }
+      bind(0, o.tex);
+      gl.uniform1i(pr.uniforms.uTex, 0);
+      gl.uniform1f(pr.uniforms.uAlpha, s.alpha);
+      gl.uniform1f(pr.uniforms.uPremul, o.premul ? 1 : 0);
+      meshUniforms(pr, o, s, sh, cam, mvp, M);
+
+      gl.bindFramebuffer(gl.FRAMEBUFFER, target.fbo);
+      gl.viewport(0, 0, target.w, target.h);
+      gl.bindVertexArray(g.vao);
+      if (!sh.back || isMatte) { gl.enable(gl.CULL_FACE); gl.cullFace(gl.BACK); }
+      if (isMatte) {
+        gl.enable(gl.BLEND);
+        gl.blendFunc(gl.ONE, gl.ONE);
+        const k = mode - BL.MATTE0;
+        gl.blendEquation(k === 1 || k === 3 ? gl.MIN : gl.MAX);
+        gl.drawArrays(gl.TRIANGLES, 0, g.count);
+        gl.blendEquation(gl.FUNC_ADD);
+        gl.disable(gl.BLEND);
+      } else {
+        depthOn(target);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, target.fbo);
+        gl.enable(gl.DEPTH_TEST);
+        if (!sh.wire) {
+          const dp = meshProg('depth');
+          gl.useProgram(dp.prog);
+          meshUniforms(dp, o, s, sh, cam, mvp, M);
+          gl.colorMask(false, false, false, false);
+          gl.depthMask(true);
+          gl.depthFunc(gl.LESS);
+          gl.drawArrays(gl.TRIANGLES, 0, g.count);
+          gl.colorMask(true, true, true, true);
+          gl.useProgram(pr.prog);
+          gl.depthMask(false);
+          gl.depthFunc(gl.LEQUAL);
+        } else {
+          gl.depthMask(true);
+          gl.depthFunc(gl.LESS);
+        }
+        if (plain) { gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA); }
+        gl.drawArrays(gl.TRIANGLES, 0, g.count);
+        gl.disable(gl.BLEND);
+        gl.disable(gl.DEPTH_TEST);
+        gl.depthMask(true);
+      }
+      gl.disable(gl.CULL_FACE);
+      gl.bindVertexArray(null);
     }
 
     // ---- groups (groups.js) ---------------------------------------------------
@@ -1732,11 +2093,21 @@ float patternLit(float v, vec2 cell) {
       }
       matteLive = false;
       const drawn = [];
+      // Shapes: the 3D runs holding one share a depth buffer, cleared as each starts.
+      const deep = new Set();
+      for (const it of items) if (it.sh && it.run >= 0) deep.add(it.run);
+      let runNow = -1;
+      let k = 0;
       for (const it of items) {
         const { o, s, t, c } = it;
         if (it.g) drawn.push(...it.g.drawn); else drawn.push(s.id);
         const isMatte = (s.mode | 0) >= BL.MATTE0 && (s.mode | 0) <= BL.MATTE1;
-        if ((s.alpha > 0.001 || isMatte) && s.scale > 0) drawQuad(o, t, c.viewProj, dst);
+        if (!((s.alpha > 0.001 || isMatte) && s.scale > 0)) continue;
+        if (deep.has(it.run) && it.run !== runNow) { clearDepth(dst); runNow = it.run; k = 0; }
+        if (it.sh) {
+          if (it.run < 0) clearDepth(dst);
+          drawMesh(o, t, it.sh, c, dst);
+        } else drawQuad(o, t, c.viewProj, dst, deep.has(it.run) ? ++k : 0);
       }
       return drawn;
     }
@@ -1795,6 +2166,8 @@ float patternLit(float v, vec2 cell) {
       },
       // A plugin was removed: its programs go (layers using it draw as without it).
       unplugin(id) {
+        const mp = meshPlugs.get(id);
+        if (mp) { dropProgram(mp.prog); meshPlugs.delete(id); }
         const old = plugs.get(id);
         if (!old) return;
         old.progs.forEach(dropProgram);
@@ -2041,8 +2414,10 @@ float patternLit(float v, vec2 cell) {
             pass(o.mixd);
             o.pic = o.mixd.tex;
           }
-          list.push({ o, s, d: 0 });
+          // A shape (mesh.js) while its geometry is there; else the flat card.
+          list.push({ o, s, d: 0, sh: s.shape && s.shape.geo ? s.shape : null });
         }
+        if (meshes.size) pruneMeshes(nowMs);
         const mixChain = state.chain || [];
         wake(mixChain, true, MIX_SIZE);
         const cam = S.camera(state.camera || FLAT_CAM, W / H);
@@ -2063,12 +2438,15 @@ float patternLit(float v, vec2 cell) {
             o.out = runChain(s.chain || [], o.pic, o.scratch, t, hold, (ran[s.id] = []), beat, o.size);
           }
           // Each object's own picture: its key, then its frame.
-          for (const { o, s } of list) {
+          for (const { o, s, sh } of list) {
             o.unkeyed = null;
             if (s.key && (s.mode | 0) === BL.CHROMA) keyPass(o, s.key);
-            framePass(o, s.frame || {}, s.id + ':frame', o.size.h / Math.min(W, H));
+            // Frames are not drawn on shapes (docs/SCENE.md, "Shapes").
+            framePass(o, sh ? NOFRAME : s.frame || {}, s.id + ':frame', o.size.h / Math.min(W, H));
             const ax = o.size.w / o.size.h;
-            o.ext = { hw: ax + (2 * o.border) / o.size.h, hh: 1 + (2 * o.border) / o.size.h, aspect: ax };
+            // A shape's extent (picking, handles) is its box's front: the grid's at the picture's aspect.
+            o.ext = sh ? { hw: sh.geo.grid ? ax : sh.geo.bounds[0], hh: sh.geo.bounds[1], aspect: ax, shape: true }
+              : { hw: ax + (2 * o.border) / o.size.h, hh: 1 + (2 * o.border) / o.size.h, aspect: ax };
           }
           // The background, then every layer over it, back to front.
           const run = { k, t, beat, hold, any };
@@ -2121,6 +2499,9 @@ float patternLit(float v, vec2 cell) {
         for (let i = 0; i < px.length; i += 4) sum += px[i] + px[i + 1] + px[i + 2];
         return sum / (W * H * 3 * 255);
       },
+
+      // For tests: the shapes' meshes on the GPU now.
+      get meshCount() { return meshes.size; },
 
       // For tests: WebGL's error flag (0 when all is well).
       error() { return gl.getError(); },
