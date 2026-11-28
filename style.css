@@ -697,6 +697,19 @@ body.mapping::after {
 /* Plugins (Setup): the list, a plugin's compile error, its page-wide settings. */
 #plugList { margin-top: var(--s2); }
 .plugitem.bad .dname { color: #e66; }
+/* A plugin's colour param: one row with a swatch; HSV shows its three sliders (always shown in MIDI map mode). */
+.row.crow { grid-template-columns: minmax(0, 1fr) auto auto auto; grid-template-areas: "label value swatch more"; }
+.row.crow .cswatch { grid-area: swatch; width: 34px; height: 18px; padding: 0; border: 1px solid var(--line); border-radius: 3px; background: none; cursor: pointer; }
+.row.crow .cswatch::-webkit-color-swatch-wrapper { padding: 0; }
+.row.crow .cswatch::-webkit-color-swatch { border: 0; border-radius: 2px; }
+.row.crow .cmore { grid-area: more; padding: 0 5px; font-size: var(--fs-xs); }
+.cgroup .csub { display: none; padding-left: var(--s2); border-left: 1px solid var(--line); margin: 0 0 var(--s2) 2px; }
+.cgroup .csub.open, body.mapping .cgroup .csub, body.modulating .cgroup .csub { display: block; }
+/* ◇ on an empty pad (hover): put a generator on it. */
+.pad .pgen { display: none; position: absolute; right: 3px; top: 2px; padding: 0 4px; font-size: var(--fs-xs); line-height: 1.4; color: var(--text); background: var(--field); border: 1px solid var(--line); border-radius: 3px; cursor: pointer; }
+.pad.empty:hover .pgen, .pad.empty.selected .pgen { display: block; }
+body.mapping .pad .pgen, body.modulating .pad .pgen { display: none; }
+.genmenu .btn { display: block; width: 100%; text-align: left; margin-top: 3px; }
 .plugerr { white-space: pre-wrap; font-family: ui-monospace, Menlo, monospace; font-size: var(--fs-s); margin: var(--s1) 0; color: #e66; }
 #plugNote { white-space: pre-line; }
 .fxcard.missing .fxhead b { color: var(--dim); font-style: italic; }

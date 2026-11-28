@@ -10,13 +10,13 @@ A plugin adds an effect, a generator, a blend mode or a frame style to the Music
 2. It appears in Setup's Plugins list with its name, kind, version and author. A GLSL error shows there too, with the line of your code it is on.
 3. Find it where its kind goes:
    - **effect**: every **+ Add effect** menu, under *Plugins*.
-   - **generator**: the pad card's **◇ Generator…** menu (Object tab, with a pad selected). It goes on the selected pad like a video.
+   - **generator**: the pad card's **◇ Generator…** menu (Object tab, with a pad selected), the **◇** that shows on an empty pad under the pointer (or a right-click on an empty pad), and the palette's *Add generator: …*. It goes on the pad like a video.
    - **blend**: every blend menu (Object tab, Layers list), under *Plugins*.
    - **frame**: the Frame card's style menu (Object tab), *Plugin: …*.
 
 The page remembers loaded plugins across reloads (in the browser's storage, like dither patterns). Drop a new version of the same file (same `id`) and it replaces the old one at once, keeping every setting: edit, save, drop, look. The palette (⌘K) has **Reload plugins**. × in the Plugins list removes one.
 
-`plugins/examples/` has one of each kind to copy from: `trails` (effect with feedback), `dot_screen` (two passes and a dither pattern), `plasma` (generator), `soft_add` (blend), `stripes` (frame). `plugins/builtin/` holds Wave, Mirror and Tile, which are built into the page through this same format.
+`plugins/examples/` has one of each kind to copy from: `trails` (effect with feedback), `dot_screen` (two passes and a dither pattern), `plasma` (generator), `soft_add` (blend), `stripes` (frame). `plugins/builtin/` holds the effects Wave, Mirror and Tile and the generators Shape, Gradient, Colour (`solid`) and Dither field, which are built into the page through this same format: read them for colour params, a generator with a pattern, crisp outlines and pixel-sized settings.
 
 ## Template
 
@@ -59,12 +59,12 @@ The page remembers loaded plugins across reloads (in the browser's storage, like
 | `version` | required | `major.minor.patch`. Saved chains and arrangements name the plugin as `id@major`. Change the major number when settings no longer mean what they meant. |
 | `kind` | required | `effect`, `generator`, `blend` or `frame`. |
 | `author`, `about`, `license`, `url` | optional | Text (at most 300 characters). `about` is the card's tooltip. |
-| `params` | optional | Up to 24 settings (below). |
-| `main` | optional | Up to 4 param ids the effect card shows when open; the rest sit behind its *more*. Default: the first three. |
+| `params` | optional | Up to 40 sliders (below); a colour counts as three. |
+| `main` | optional | Up to 4 param ids the effect card shows when open; the rest sit behind its *more*. Default: the first three. A colour counts as one. |
 | `glsl` | one of these | Your shader (one pass). |
 | `passes` | | Effects and generators: a list of 1 to 4 shaders, run in turn. |
 | `feedback` | optional | Effects and generators: `true` gives the plugin a memory, `uPrev` (below). |
-| `pattern` | optional | Effects: `true` gives the card a dither pattern menu and the shader `uPattern`. |
+| `pattern` | optional | Effects and generators: `true` gives the card (an effect's, or the object's *Generator* card) a dither pattern menu and the shader `uPattern`. |
 | `length` | optional | Generators: the clip's length in seconds (1 to 600, default 16): what the pad's region, loops and one-shots count. |
 
 Any other field is refused.
@@ -77,13 +77,16 @@ Each param is a slider in the page: it can be typed into, reset with a double-cl
 |---|---|---|
 | `id` | required | Lowercase letters, digits and `_`, starting with a letter, at most 24 (`on` and `pat` are taken). |
 | `label` | optional | The slider's name (default: the id). |
-| `type` | optional | `slider` (default), `switch` or `choice`. |
+| `type` | optional | `slider` (default), `switch`, `choice` or `color`. |
 | `min`, `max`, `def` | sliders: required | Numbers, `min < max`, `def` between them. |
 | `curve`, `anchor` | optional | A curve (1 to 8) makes the travel fine near `anchor` and coarse towards the ends, so a wide range can stay gentle around its resting value (zoom near 1, rotation near 0). The anchor sits at the slider's end if it is `min` or `max`, else in the middle. |
 | `integer` | optional | `true`: the shader gets the value rounded. |
 | `unit` | optional | How the value reads (below). |
 | `def` | switches | `0` / `1` (or `false` / `true`). The shader gets 0.0 or 1.0; the slider reads *on* / *off*. |
 | `choices`, `def` | choices | 2 to 16 names, and the index of the default. The shader gets the index as a float (0.0, 1.0, …): compare with `p_mode == 1.0`. |
+| `def` | colours | A hex colour, `"#ff8800"` (or `"#f80"`); default white. A colour takes only `id` (at most 22 long), `label`, `type` and `def`. |
+
+**Colours.** `{ "id": "tint", "label": "Tint", "type": "color", "def": "#ff4fa3" }` is one row on the card: its name, its value and a swatch that opens the browser's colour picker. It is kept as three ordinary sliders, `tint_h` (hue, 0..1 shown in degrees), `tint_s` (saturation) and `tint_v` (brightness), labelled *Tint hue*, *Tint saturation* and *Tint brightness*, so each can be MIDI-mapped, automated, pushed by a band and modulated (**HSV** on the row shows them; MIDI map mode and modulate mode always do). Picking a colour sets the three. Your shader gets the colour in RGB, `uniform vec3 p_tint`, and the three floats too (`p_tint_h`, …). The three ids are taken, so no other param can be called `tint_h`.
 
 **Unit formats.** Text with placeholders:
 
@@ -119,7 +122,7 @@ The page writes `#version`, the precision, the inputs and output, the declaratio
 | `uSrc` | sampler2D | Effects: the picture coming in (in a later pass: the pass before's output). |
 | `uInput` | sampler2D | Effects: the picture the effect was given, in every pass. |
 | `uPrev` | sampler2D | With `"feedback": true`: what this plugin's last pass made the step before (black when it is switched on). |
-| `uPattern` | sampler2D | With `"pattern": true`: the card's dither pattern. Use `patternLit()` below rather than reading it. |
+| `uPattern` | sampler2D | With `"pattern": true`: the card's dither pattern (an effect's card's, or a generator's object's). Use `patternLit()` below rather than reading it. |
 | `uPatternSize`, `uPatternTiles` | vec2, float | The pattern's tile size in pixels, and its number of tiles (a strip has more than one). |
 | `uResolution` | vec2 | The picture's size in pixels of the default 1280 × 720 format, so pixel-sized settings look the same at any output size. |
 | `uAspect` | float | Width over height. |
@@ -129,7 +132,8 @@ The page writes `#version`, the precision, the inputs and output, the declaratio
 | `uBar` | float | The same in bars. |
 | `uBpm` | float | The tempo. |
 | `uBass`, `uMid`, `uHigh` | float | The audio bands' levels, 0..1 (Setup's Audio bands). |
-| `p_<id>` | float | One per param. |
+| `p_<id>` | float | One per param (a colour's three: `p_<id>_h`, `_s`, `_v`). |
+| `p_<id>` | vec3 | One per colour param: the colour in RGB, 0..1. |
 
 Effects and generators also get these helpers: `luma(vec3)`, `hash(vec2)` (repeatable noise), `fold(vec2)` (folds a coordinate back into 0..1 like a mirror, so nothing smears at the edges), `hueShift(vec3 c, float turns)` and `patternLit(float v, vec2 cell)` (1 where brightness `v` lights at this pattern cell, counted in whole pixels, else 0).
 
@@ -143,7 +147,14 @@ With `"feedback": true` the plugin keeps a picture of its own between frames (fl
 
 ## Generators on pads
 
-A generator is a video-free clip. Put it on a pad with the pad card's **◇ Generator…** menu (or the palette's *Add generator*); the pad's object is then like a video's: position, 3D, blend, opacity, look, frame and its own effect chain all work, and so do the region (In / Out on its `length`), Loop, One-shot, Gate, Speed, follow actions, fades and the arrangement. **Ping-pong is not offered** for a generator (it has no frames to cache; a generator can run its clock backwards itself if you want that look). Its settings are the object's own (`o<k>.gen.<param>`), in a *Generator* card on the Object tab: two pads can run the same generator with different settings. Pads, the preview and the arrangement show a still of it at 1 s.
+A generator is a video-free clip. Put it on a pad with the pad card's **◇ Generator…** menu (or the palette's *Add generator*); the pad's object is then like a video's: position, 3D, blend, opacity, look, frame and its own effect chain all work, and so do the region (In / Out on its `length`), Loop, One-shot, Gate, Speed, follow actions, fades and the arrangement. **Ping-pong is not offered** for a generator (it has no frames to cache; a generator can run its clock backwards itself if you want that look). Its settings are the object's own (`o<k>.gen.<param>`), in a *Generator* card on the Object tab: two pads can run the same generator with different settings. With `"pattern": true` that card has a dither pattern menu too (saved as `o<k>.gen.pat`). Pads, the preview and the arrangement show a still of it at 1 s with its default settings, laid over the pads' dark ground (a see-through background shows dark).
+
+**Built-in generators** (`plugins/builtin/`):
+
+- **Shape**: circle, square, rectangle (*Aspect*), triangle, polygon (*Sides / points* 3 to 12), star (points, *Inner* radius), ring (*Inner* is the hole), cross, line, diamond or heart. *Size*; *Thickness* in pixels of the 720 format (0 fills it, above 0 draws an outline inwards from the edge, crisp at any output size); *Rounding*, *Rotation*, *Spin*, *Softness*. *Fill*: one colour, a gradient between *Colour* and *Second colour* (linear at an angle, or radial), a dither between them at a *Dither level*, or a dithered gradient, through the card's pattern in *Dither pixel*-sized pixels. The background is see-through unless *Background* is on (*Background colour*). *Tiles across* / *down* repeat it in a grid (*Stagger rows* offsets every other row); *Move X / Y* slide it (and the grid, wrapping round); *Bass push* swells it with the bass.
+- **Gradient**: linear, radial, angular, diamond or reflected, two or three colours (*Middle at* places the second of three), *Angle*, *Centre*, *Scale*, *Scroll* (cycles a second; *Beyond the ends* holds, repeats or mirrors), *Bands* (0 is smooth) stepped hard or dithered through the pattern like pixel art, *Opacity*.
+- **Colour** (`solid`): one colour, *Hue cycle* turns it round the colour wheel, *Opacity*.
+- **Dither field**: the pattern in big pixels (*Pixel size*) between *Dark* and *Light*, lit by a *Level*, a linear or radial gradient, noise or waves (*Angle*, *Scale*, *Scroll*, *Animate*, *Contrast*, *Bass push*); the level lifts or lowers the others.
 
 ## Saving and sharing
 
@@ -159,7 +170,7 @@ A generator is a video-free clip. Put it on a pad with the pad card's **◇ Gene
 |---|---|
 | file | 64 KB |
 | GLSL | 16 000 characters per pass, at most 4 passes |
-| params | 24, choices 16 names (40 characters each), `main` 4 |
+| params | 40 sliders (a colour is three), choices 16 names (40 characters each), `main` 4 |
 | text fields | 300 characters |
 | plugins loaded | 48 (besides the built-in ones) |
 

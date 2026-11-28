@@ -963,7 +963,18 @@
     const strip = el('canvas');
     strip.width = TW * FLIPS;
     strip.height = TH;
-    root.append(thumb, num, name, eye, reg);
+    // On an empty pad, on hover: ◇ puts a generator on it (so does a right-click).
+    const gen = el('button', 'pgen', '◇');
+    gen.title = 'Put a generator on this pad: a shape, a gradient, a colour, a dither field… (or right-click the pad)';
+    gen.setAttribute('aria-label', 'Put a generator on pad ' + (i + 1));
+    gen.addEventListener('click', (e) => { const r = gen.getBoundingClientRect(); openGenMenu(i, r.left, r.bottom + 2); e.stopPropagation(); });
+    root.addEventListener('contextmenu', (e) => {
+      if (pads[i]) return;
+      e.preventDefault();
+      selectPad(i);
+      openGenMenu(i, e.clientX, e.clientY);
+    });
+    root.append(thumb, num, name, eye, reg, gen);
 
     // Press shows or hides (and selects) at once, on pointerdown; Shift-press
     // starts it over; the number corner only selects. A gate pad captures the
@@ -1795,7 +1806,7 @@
   function paintGenMenu() {
     const sel = card.gen;
     if (!sel) return;
-    const list = MV.plugins ? MV.plugins.list('generator').filter((pl) => !pl.error) : [];
+    const list = MV.plugins ? MV.plugins.generators() : [];
     const sig = list.map((pl) => pl.id + ':' + pl.name).join('|');
     sel.hidden = !list.length;
     if (sel._sig === sig) return;
@@ -1803,6 +1814,34 @@
     sel.textContent = '';
     sel.append(new Option('◇ Generator…', ''));
     for (const pl of list) sel.append(new Option(pl.name, pl.id));
+  }
+
+  // The small menu ◇ on an empty pad opens: one button per generator loaded.
+  let genMenu = null;
+  function openGenMenu(i, x, y) {
+    if (!genMenu) {
+      genMenu = el('div', 'modmenu genmenu');
+      genMenu.id = 'genmenu';
+      genMenu.hidden = true;
+      document.body.append(genMenu);
+      document.addEventListener('pointerdown', (e) => { if (!genMenu.hidden && !e.target.closest('#genmenu')) genMenu.hidden = true; }, true);
+      window.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !genMenu.hidden) { genMenu.hidden = true; e.stopImmediatePropagation(); } }, true);
+    }
+    const list = MV.plugins ? MV.plugins.generators() : [];
+    genMenu.textContent = '';
+    genMenu.append(el('div', 'ctxhead', 'Pad ' + (i + 1) + ': put a generator on it'));
+    if (!list.length) genMenu.append(el('div', 'ctxlabel', 'No generator plugins are loaded.'));
+    for (const pl of list) {
+      const b = el('button', 'btn sm', pl.name);
+      b.dataset.gen = pl.id;
+      b.title = pl.about || pl.name;
+      b.addEventListener('click', () => { genMenu.hidden = true; addGenerator(pl.id, i); });
+      genMenu.append(b);
+    }
+    genMenu.hidden = false;
+    const w = genMenu.offsetWidth, h = genMenu.offsetHeight;
+    genMenu.style.left = Math.max(4, Math.min(x, window.innerWidth - w - 4)) + 'px';
+    genMenu.style.top = Math.max(4, Math.min(y, window.innerHeight - h - 4)) + 'px';
   }
 
   function paintCardHead() {
@@ -2532,6 +2571,7 @@
         if (o.clip && o.clip.gen) {
           const g = s.gen || (s.gen = { p: {} });
           for (const q of o.genParams || []) g.p[q.id] = v[id + '.gen.' + q.id];
+          g.pat = o.genOf && o.genOf.pattern ? P.opt(id + '.gen.pat', null) : null; // its dither pattern's name (main.js's menu)
         } else s.gen = null;
         // The chroma key, while the blend is Chroma key (fx.js keys before the frame pass).
         if (s.mode === CHROMA) {

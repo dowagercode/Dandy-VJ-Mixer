@@ -367,12 +367,13 @@
   // Sliders into a card: the main ones first, the others in a part 'more' opens.
   // The ids are full slider ids; main is the list of those shown first.
   function fillCard(card, ids, main, moreKey) {
-    for (const id of ids) if (main.includes(id)) card.append(P.row(id));
+    // (a plugin's colour, three sliders, is one colour row: plugins.js)
+    card.append(...MV.plugins.rows(ids.filter((id) => main.includes(id))));
     const rest = ids.filter((id) => !main.includes(id));
     card.dataset.more = moreKey;
     if (!rest.length) return;
     const box = el('div', 'fxmore');
-    for (const id of rest) box.append(P.row(id));
+    box.append(...MV.plugins.rows(rest));
     const b = el('button', 'morebtn', 'more');
     b.title = 'Show or hide this card\'s other ' + rest.length + (rest.length === 1 ? ' slider' : ' sliders');
     b.addEventListener('click', () => setMore(card));
@@ -382,7 +383,9 @@
 
   // A folded card's head shows its main values, e.g. "×1.020 · 0.40° · 0.970".
   function summary(ids) {
-    return ids.filter((id) => P.specs[id]).map((id) => P.specs[id].fmt(values[id])).join(' · ');
+    // A plugin's colour reads as one value, '#rrggbb'.
+    return ids.filter((id) => P.specs[id] && P.specs[id].part !== 's' && P.specs[id].part !== 'v')
+      .map((id) => (P.specs[id].part === 'h' ? MV.plugins.colorHex(id) || '' : P.specs[id].fmt(values[id]))).join(' · ');
   }
 
   // One effect's card: grip, name, On, its learn dot, a summary while folded, move
@@ -615,6 +618,7 @@
       setPattern(inst, P.opt(inst.ids.pat, MV.dither.fallback));
     }
     for (const t of TARGETS) if (t.obj) fillFramePattern(t);
+    for (const t of TARGETS) if (t.genPatEl && t.genPatEl.isConnected) fillGenPattern(t);
     listPatterns();
   }
 
@@ -673,7 +677,7 @@
       }
       box.append(row);
       if (pl.error) box.append(el('pre', 'hint plugerr', pl.error));
-      if (pl.kind === 'blend' || pl.kind === 'frame') for (const s of pl.params) box.append(P.row(MV.plugins.globalId(pl, s)));
+      if (pl.kind === 'blend' || pl.kind === 'frame') box.append(...MV.plugins.rows(pl.params.map((s) => MV.plugins.globalId(pl, s))));
     }
     const missing = missingPlugins();
     if (missing.length) box.append(el('p', 'hint plugmissing', 'Asked for but not loaded: ' + missing.join(', ') + '.'));
@@ -1037,10 +1041,44 @@
     const pl = MV.plugins.get(clip.slice(4));
     const main = pl ? pl.main.map((k) => id + '.gen.' + k) : ids.slice(0, 3);
     const card = (t.genCard = plainCard(t, 'gen', 'Generator: ' + name, ids, main));
+    t.genPatEl = null;
+    if (pl && pl.pattern) {
+      // Its dither pattern ("pattern": true): a menu like a Dither card's, under the head.
+      const row = el('div', 'patrow');
+      const pick = (t.genPatEl = el('select'));
+      pick.setAttribute('aria-label', 'Dither pattern for ' + name + ' on ' + where(id));
+      pick.addEventListener('change', () => setGenPattern(t, pick.value));
+      row.append(pick);
+      t.genPatHint = el('div', 'hint pathint');
+      card.querySelector('.fxhead').after(row, t.genPatHint);
+      fillGenPattern(t);
+    }
     if (!ids.length) card.append(el('p', 'hint', 'This generator has no settings.'));
     t.group.insertBefore(card, t.xfCard);
     unfold(t.key, openCard[t.key]);
     markDriven();
+  }
+
+  // A generator's pattern menu (opt 'o<k>.gen.pat'; clips.js hands it to fx.js).
+  function fillGenPattern(t) {
+    const pick = t.genPatEl;
+    pick.textContent = '';
+    const all = MV.dither.list();
+    for (const [title, user] of [['Built in', false], ['Loaded', true]]) {
+      const items = all.filter((p) => p.user === user);
+      if (!items.length) continue;
+      const g = document.createElement('optgroup');
+      g.label = title;
+      for (const p of items) g.append(new Option(p.label, p.name));
+      pick.append(g);
+    }
+    setGenPattern(t, P.opt(t.key + '.gen.pat', MV.dither.fallback));
+  }
+  function setGenPattern(t, name) {
+    const pat = MV.dither.get(name) || MV.dither.get(MV.dither.fallback);
+    if (P.opt(t.key + '.gen.pat', null) !== pat.name) P.setOpt(t.key + '.gen.pat', pat.name);
+    t.genPatEl.value = pat.name;
+    t.genPatHint.textContent = MV.dither.describe(pat);
   }
 
   function removeObjectTarget(id) {
@@ -1445,6 +1483,7 @@
     const put = (e, text) => { if (e.textContent !== text) e.textContent = text; };
     for (const inst of FX.chain(t.key)) if (!inst.card.classList.contains('open')) put(inst.sumEl, summary(inst.mainIds));
     for (const x of t.plain || []) if (!x.card.classList.contains('open')) put(x.sum, summary(x.ids));
+    MV.plugins.paintSwatches();
   }
 
   // Sliders a band is pushing show a dot riding along the slider.
@@ -2004,7 +2043,7 @@
     push({ label: 'Reset this tab', kind: 'action', run: () => $('reset').click() });
     push({ label: 'Reload plugins', kind: 'action', run: reloadPlugins });
     push({ label: 'Load plugin…', kind: 'action', run: () => $('plugFile').click() });
-    for (const pl of MV.plugins.list('generator')) {
+    for (const pl of MV.plugins.generators()) {
       push({ label: 'Add generator: ' + pl.name + ' to pad ' + (MV.clips.selectedPad + 1), kind: 'action', run: () => MV.clips.addGenerator(pl.id, MV.clips.selectedPad) });
     }
     [['stage', 'Stage', '1'], ['perform', 'Perform', '2'], ['arrange', 'Arrange', '3'], ['setup', 'Setup', '4']]
