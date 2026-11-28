@@ -356,6 +356,7 @@
     ui.list = el('div', 'llist');
     ui.empty = el('p', 'hint lempty', 'Nothing showing. Press a pad to show its object here.');
     box.append(head, ui.list, ui.empty);
+    if (MV.sets) box.append(MV.sets.listEl()); // the kept sets (sets.js)
   }
 
   function nameOf(id) { return isGroup(id) ? G().name(id) : MV.clips.objectName(id); }

@@ -60,6 +60,7 @@
     { key: /^fx\./, keep: false },                     // effect chains, the first Feedback's switch
     { key: /\.(on|pat)$/, keep: false },               // effects' On switches and patterns ('dither.pat', 'feedback2.on')
     { key: /^mod(\.|$)/, keep: false },                // LFOs and macros, the LFO page
+    { key: /^sets(\.|$)/, keep: false },               // sets and their numbering (sets.js); their sliders go with the other values
     { key: /^(tempo\.bpm|launch\.q)$/, keep: false },  // tempo and launch quantise
     { key: 'cam.target', keep: false },                // the camera
     { key: /^out\./, keep: false },                    // output format (aspect, resolution)

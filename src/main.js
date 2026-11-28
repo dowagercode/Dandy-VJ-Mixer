@@ -1257,7 +1257,7 @@
     });
     d3row.append(d3);
     top.append(d3row);
-    t.group.append(head, tools, top);
+    t.group.append(head, tools, top, MV.sets.card()); // the Set card (sets.js)
     // Frame: on / off and style, for the objects in the selection.
     const fr = el('div', 'fxcard open selcard');
     const fh = el('div', 'fxhead');
@@ -1321,6 +1321,7 @@
 
   // The selection changed (layers.js): the Object tab shows it.
   function selectionChanged(ids, prim) {
+    MV.sets.selectionChanged();
     if (ids.length > 1) select('sel');
     else if (prim && MV.layers.isGroup(prim)) select(prim);
     else if (prim) { if (selected !== prim) { placeCard(prim); select(prim); } }
@@ -2304,6 +2305,7 @@
     };
     MV.layers.init({ fx, box: $('layers'), onBuilt: () => midiHost.onMaps() });
     MV.layers.onSelection = selectionChanged;
+    MV.sets.onBuilt = () => midiHost.onMaps();
     // A pad (or a click on an object in the picture) opens the Object tab with the
     // pad's card on top; a click on empty space goes back to the Mix.
     MV.clips.onSelect = (pad, id) => {

@@ -1915,7 +1915,7 @@
 
   function fileText() {
     // models: the model files (mesh.js) its objects are shaped by, by name, as blocks name their clips.
-    return JSON.stringify({ version: 1, song: songFile(), plugins: pluginsUsed(), models: MV.mesh.used(), blocks: arr.blocks, lanes: arr.lanes, loop, mod: MV.mod ? MV.mod.save() : undefined }, null, 1);
+    return JSON.stringify({ version: 1, song: songFile(), plugins: pluginsUsed(), models: MV.mesh.used(), blocks: arr.blocks, lanes: arr.lanes, loop, mod: MV.mod ? MV.mod.save() : undefined, sets: MV.sets ? MV.sets.save() : undefined }, null, 1);
   }
 
   // The plugins (plugins.js) an arrangement uses, so a file says what it needs on
@@ -2016,6 +2016,7 @@
     snapshot();
     adopt(data);
     if (data.mod && MV.mod) MV.mod.load(data.mod); // the LFOs and macros it was made with
+    if (data.sets && MV.sets) MV.sets.load(data.sets); // its sets (sets.js)
     save();
     const noModels = MV.mesh.missing(data.models);
     say('Opened ' + name + (data.song && data.song !== songFile() ? ' (made for ' + data.song + ')' : '') +

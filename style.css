@@ -1157,7 +1157,15 @@ body:not(.mapping) .lrow { grid-template-columns: 10px 8px minmax(60px, 1fr) aut
 .mrow.mixed output { color: var(--faint); }
 .mrow.mixed input[type=range] { opacity: .5; }
 .btn.mixed { border-style: dashed; border-color: var(--c, var(--accent2)); }
-.selcard .fxhead { cursor: default; }
+.selcard .fxhead, .setcard .fxhead { cursor: default; }
+.setcard .fxhead { flex-wrap: wrap; gap: var(--s1); }
+.setcard .setnote { font-size: var(--fs-xs); margin: var(--s1) 0; }
+.setfxcard { margin-top: var(--s2); padding-top: var(--s1); border-top: 1px solid var(--hair); }
+.setlist { margin-top: var(--s2); }
+.setrow { display: flex; align-items: center; gap: var(--s1); height: 24px; padding: 0 4px; margin-bottom: 2px; background: var(--panel); border: 1px solid var(--hair); border-radius: 3px; }
+.setrow.picked { border-color: var(--text); }
+.setrow .setname { flex: 1; min-width: 0; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-s); }
+.setlist .setrow .valedit { flex: 1; min-width: 0; }
 .fxcard:not(.flat) .d3row .hint { display: none; }
 .fxcard.flat .row.d3only { opacity: .35; pointer-events: none; }
 .mapflat { margin: var(--s1) 0 0; font-size: var(--fs-xs); }

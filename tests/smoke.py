@@ -1138,6 +1138,90 @@ SNAP_CHECKS = [
         MV.mixer.tick(); return [MV.snap.on(), MV.clips.pads[9] || null]; })()""", [False, None]),
 ]
 
+# Sets (src/sets.js): o1 and o2 small and 2D, side by side; the set's sliders add on
+# top of their own values (P.base never moves until Apply).
+SET_HELPERS = """
+window.setpos = () => { MV.layers.select([]); MV.mixer.tick(); for (const [id, x, y] of [['o1', -1, 0], ['o2', 1, 0.5]]) { MV.clips.resetTransform(id); MV.layers.set3d(id, false);
+  MV.mixer.setValue(id + '.scale', 0.4); MV.mixer.setValue(id + '.x', x); MV.mixer.setValue(id + '.y', y); } MV.mixer.tick(); };
+window.r4 = (x) => Math.round(x * 1e4) / 1e4;
+window.xf = (id) => ['x', 'y', 'rz', 'scale', 'opacity'].map(k => r4(MV.params.values[id + '.' + k]));
+window.bf = (id) => ['x', 'y', 'rz', 'scale', 'opacity'].map(k => r4(MV.params.base[id + '.' + k]));
+window.exact = () => ['o1', 'o2'].every(id => ['x', 'y', 'z', 'rx', 'ry', 'rz', 'scale', 'opacity'].every(k => MV.params.values[id + '.' + k] === MV.params.base[id + '.' + k]));
+window.sv = (k, v) => MV.params.set('set0.' + k, v);
+window.selTwo = () => { MV.layers.select(['o1', 'o2'], 'o2'); MV.mixer.tick(); };
+window.setcard = () => document.querySelector('#groups .group[data-target=sel] .setcard');
+true
+"""
+SET_CHECKS = [
+    ("sets: ⌘A selects every layer showing, the Selection tab shows the Set card with its sliders, Esc lets go", FRAMES % ("""(() => { eval(%s); MV.mixer.setMode('perform'); hideAll(); MV.clips.show('o1'); MV.clips.show('o2'); setpos();
+        document.activeElement.blur(); window.dispatchEvent(new KeyboardEvent('keydown', {key: 'a', metaKey: true, bubbles: true, cancelable: true})); MV.mixer.tick();
+        const sel = MV.layers.selection().slice().sort(); const c = setcard(); const vis = !!c && !!c.offsetParent; const rows = c ? c.querySelectorAll('.setrows .row').length : 0;
+        const a = [sel, MV.mixer.selected, vis, rows, MV.sets.active, MV.sets.temp.slice().sort()];
+        key('Escape'); MV.mixer.tick(); return a.concat([MV.layers.selection(), MV.sets.temp]); })()""" % json.dumps(SET_HELPERS)),
+     [["o1", "o2"], "sel", True, 12, "set0", ["o1", "o2"], [], []]),
+    ("  ...Turn 90°: positions turn about the centre and each Rotate Z by 90; the layers' own values stay; back to 0 is exact", FRAMES % """(() => { setpos(); selTwo(); sv('turn', 90); MV.mixer.tick(); MV.mixer.tick();
+        const a = [xf('o1'), xf('o2'), bf('o1'), bf('o2')]; sv('turn', 0); MV.mixer.tick(); return a.concat([exact()]); })()""",
+     [[0.25, -0.75, 90, 0.4, 1], [-0.25, 1.25, 90, 0.4, 1], [-1, 0, 0, 0.4, 1], [1, 0.5, 0, 0.4, 1], True]),
+    ("  ...Scale, Spread, Each size, Move, Opacity; Spin turns each in place", FRAMES % """(() => { setpos(); selTwo(); const out = [];
+        for (const [k, v] of [['scale', 2], ['spread', 2], ['each', 2], ['mx', 0.5], ['opacity', 0.5], ['spin', 45]]) { sv(k, v); if (k === 'mx') sv('my', -0.5); MV.mixer.tick(); out.push(xf('o1')); MV.sets.reset('set0'); MV.mixer.tick(); }
+        out.push(xf('o2'), exact()); return out; })()""",
+     [[-2, -0.25, 0, 0.8, 1], [-2, -0.25, 0, 0.4, 1], [-1, 0, 0, 0.8, 1], [-0.5, -0.5, 0, 0.4, 1], [-1, 0, 0, 0.4, 0.5], [-1, 0, 45, 0.4, 1], [1, 0.5, 0, 0.4, 1], True]),
+    ("  ...an LFO on a member's X and the set's Move add up; Stagger spreads an LFO on Turn across the members", FRAMES % """(() => { setpos(); selTwo(); MV.mod.manual = true;
+        MV.params.set('lfo1.shape', 4); MV.mod.reset(1); MV.mod.addTarget(1, {k: 'id', v: 'o1.x', depth: 0.1, pol: 'c'}); MV.mod.step(0); const a = MV.params.values['o1.x'];
+        sv('mx', 0.5); MV.mod.step(0); const b = MV.params.values['o1.x']; sv('mx', 0); MV.mod.removeTarget(1, 0); MV.params.reset('lfo1.shape');
+        MV.mod.reset(1); MV.mod.addTarget(1, {k: 'id', v: 'set0.turn', depth: 0.2, pol: 'c'}); MV.mod.step(0); const same = [r4(MV.params.values['o1.rz']), r4(MV.params.values['o2.rz'])];
+        sv('stagger', 0.5); MV.mod.step(0); const st = [r4(MV.params.values['o1.rz']), MV.params.values['o2.rz'] < -1];
+        MV.mod.removeTarget(1, 0); MV.sets.reset('set0'); MV.mod.manual = false; MV.mixer.tick(); MV.mixer.tick();
+        return [a !== MV.params.base['o1.x'], r4(b - a), MV.params.base['o1.x'], same, st, exact()]; })()""",
+     [True, 0.5, -1, [0, 0], [0, True], True]),
+    ("  ...Keep as set: Set 1, listed under Layers, nothing moves, the selection's set back at rest; picked again from the list", FRAMES % """(() => { setpos(); selTwo(); sv('turn', 30); MV.mixer.tick();
+        const before = xf('o1'); setcard().querySelector('.fxhead .btn').click(); MV.mixer.tick(); MV.mixer.tick();
+        const l = MV.sets.list; const a = [l.map(s => [s.id, s.name, s.members.slice().sort()]), MV.params.base['set1.turn'], MV.params.base['set0.turn'], JSON.stringify(xf('o1')) === JSON.stringify(before), MV.sets.active,
+          document.querySelectorAll('#layers .setrow').length, setcard().querySelector('.fxhead b').textContent];
+        MV.layers.select([]); MV.mixer.tick(); const gone = JSON.stringify(xf('o1')) === JSON.stringify(before); document.querySelector('#layers .setrow .setname').click(); MV.mixer.tick();
+        return a.concat([gone, MV.layers.selection().slice().sort(), MV.sets.active]); })()""",
+     [[["set1", "Set 1", ["o1", "o2"]]], 30, 0, True, "set1", 1, "Set 1 · 2 layers", True, ["o1", "o2"], "set1"]),
+    ("  ...saved: the set and its slider", WAIT % """(() => { const o = JSON.parse(localStorage.getItem('mv.mixer.v1')); return o.opts.sets && o.opts.sets.list[0].id === 'set1' && o.values['set1.turn'] === 30; })()""", True),
+    ("  ...Apply bakes it into the layers' own values and resets the set; Undo apply puts it back", FRAMES % """(() => { MV.mixer.tick(); const eff = xf('o1');
+        Array.from(setcard().querySelectorAll('.fxhead .btn')).find(b => b.textContent === 'Apply').click(); MV.mixer.tick(); MV.mixer.tick();
+        const a = [JSON.stringify(bf('o1')) === JSON.stringify(eff), JSON.stringify(xf('o1')) === JSON.stringify(eff), MV.params.base['set1.turn'], exact(), MV.sets.canUndo];
+        MV.sets.undoApply(); MV.mixer.tick(); return a.concat([bf('o1'), MV.params.base['set1.turn']]); })()""",
+     [True, True, 0, True, True, [-1, 0, 0, 0.4, 1], 30]),
+    ("  ...an effect for the set: one on every member, its sliders on the set card move all the copies together", FRAMES % """(() => { MV.sets.reset('set1'); MV.mixer.tick();
+        const f = MV.sets.linkEffect('set1', 'kaleido'); const cp = (id) => MV.effects.chain(id).find(x => x.type === 'kaleido'); const sid = MV.sets.fxId('set1', f.k, 'segments');
+        MV.params.set(sid, 10); MV.mixer.tick(); const c1 = cp('o1').ids.param('segments'), c2 = cp('o2').ids.param('segments');
+        const a = [!!cp('o1') && !!cp('o2'), !!document.getElementById('p-' + sid), MV.params.values[c1], MV.params.values[c2], MV.params.base[c1], MV.arr.label(sid)];
+        MV.sets.unlinkEffect('set1', f.k); MV.mixer.tick(); return a.concat([!!cp('o1') || !!cp('o2'), !!MV.params.specs[sid]]); })()""",
+     [True, True, 10, 10, 6, "Set 1 Kaleidoscope Segments", False, False]),
+    ("  ...a set slider is MIDI-learnable", """(() => { MV.midi.toggleLearn('set1.turn'); MV.midi.inject('Test Knobs', [0xb0, 31, 64]); MV.midi.inject('Test Knobs', [0xb0, 31, 127]);
+        const a = [MV.midi.describe('set1.turn'), MV.params.base['set1.turn']]; MV.midi.unmap('set1.turn'); MV.params.reset('set1.turn'); return a.concat([MV.midi.describe('set1.turn')]); })()""",
+     ["Test Knobs: CC 31 (ch 1)", 360, ""]),
+    ("  ...an armed arrangement records a set slider as a lane", WAIT % """(window._sr0 || (window._sr0 = (MV.arr.toggleRecord(), 1)), MV.arr.recording && MV.audio.time > 0.3
+        && (window._srt || (window._srt = (MV.mixer.setValue('set1.turn', 45), MV.audio.time))) && MV.audio.time > _srt + 0.6)""", True),
+    ("  ...the lane", """(() => { MV.arr.toggleRecord(); MV.audio.pause(); const a = [Object.keys(MV.arr.data.lanes).includes('set1.turn'), MV.arr.value('set1.turn', _srt + 0.3), MV.arr.label('set1.turn')];
+        MV.arr.load({blocks: [], lanes: {}}); MV.audio.seek(0); MV.params.reset('set1.turn'); return a; })()""", [True, 45, "Set 1 Turn"]),
+    ("  ...in arrangement files (save / load), renamed, members taken out and added", FRAMES % """(() => { MV.params.set('set1.spin', 20); const d = JSON.parse(JSON.stringify(MV.sets.save()));
+        MV.params.reset('set1.spin'); MV.sets.load(d); MV.sets.rename('set1', 'Pair'); MV.sets.dropMembers('set1', ['o2']); const a = [MV.params.base['set1.spin'], MV.sets.list[0].name, MV.sets.list[0].members];
+        MV.sets.addMembers('set1', ['o2']); MV.params.reset('set1.spin'); return a.concat([MV.sets.list[0].members.length, MV.arr.label('set1.turn')]); })()""", [20, "Pair", ["o1"], 2, "Pair Turn"]),
+    ("  ...a moved selection set is kept when the selection changes (nothing jumps back); delete puts the layers back", FRAMES % """(() => { MV.layers.select(['o1'], 'o1'); MV.mixer.tick();
+        MV.layers.select(['o2', 'o1'], 'o1'); MV.mixer.tick(); const a0 = MV.sets.active; MV.layers.select([]); MV.mixer.tick(); MV.layers.toggle('o1'); MV.layers.toggle('o2'); MV.mixer.tick();
+        const act = MV.sets.active; MV.sets.dropMembers('set1', ['o2']); MV.mixer.tick(); const act2 = MV.sets.active; sv('turn', 90); MV.mixer.tick(); const moved = xf('o1');
+        MV.layers.select(['o1'], 'o1'); MV.mixer.tick(); MV.mixer.tick();
+        const l = MV.sets.list; const a = [a0, act, act2, l.length, JSON.stringify(xf('o1')) === JSON.stringify(moved), MV.params.base['set0.turn']];
+        for (const s of l) MV.sets.remove(s.id); MV.mixer.tick(); MV.mixer.tick(); return a.concat([MV.sets.list.length, exact(), document.querySelectorAll('#layers .setrow').length]); })()""",
+     ["set1", "set1", "set0", 2, True, 0, 0, True, 0]),
+    ("  ...New clears sets (their opts are named in session.js's rules; their sliders go with the other values)", """[MV.session.keeps('sets'), MV.session.keeps('sets.next'), MV.session.keepsValue('set1.turn'),
+        MV.session.rules.some(r => r.key instanceof RegExp && r.key.test('sets') && r.key.test('sets.next') && !r.keep)]""", [False, False, False, True]),
+    ("  ...tidy", FRAMES % "(() => { MV.layers.select([]); setpos(); for (const id of ['o1', 'o2']) MV.clips.resetTransform(id); hideAll(); MV.mixer.tick(); return [MV.sets.list.length, MV.sets.temp.length]; })()", [0, 0]),
+]
+SET_RELOAD_CHECKS = [
+    ("sets: a kept set lasts through a reload", WAIT % """(window._sk || (window._sk = MV.sets.create(['o1', 'o2'], 'Keepers'), MV.mixer.setValue(_sk + '.turn', 30), 1),
+        (() => { const o = JSON.parse(localStorage.getItem('mv.mixer.v1')); return o.opts.sets && o.opts.sets.list.some(s => s.name === 'Keepers') && o.values[_sk + '.turn'] === 30; })())""", True),
+    ("  ...reload", "RELOAD", True),
+    ("  ...still there, its slider too; the selection's set at rest", """(() => { const s = MV.sets.list.find(x => x.name === 'Keepers'); const a = [!!s && s.members, s && MV.params.base[s.id + '.turn'], MV.params.base['set0.turn'], !!document.querySelector('#layers .setrow')];
+        if (s) MV.sets.remove(s.id); return a; })()""", [["o1", "o2"], 30, 0, True]),
+]
+
 CLIP_CHECKS = [
     # Play / Pause above (with and without Live) leave the transport either way; clips run
     # while it plays (with no song, the silent clock), so start it.
@@ -1573,7 +1657,7 @@ CLIP_CHECKS = [
     ("  ...the map shows 3D layers only, 2D ones listed as flat", FRAMES % """(() => { MV.layers.set3d('o1', false); MV.mixer.tick(); MV.mixer.tick();
         const t = document.querySelector('[data-target=o2] .mapflat').textContent; MV.layers.set3d('o2', false); MV.mixer.tick(); MV.mixer.tick();
         return [t, document.querySelector('[data-target=o2] .mapflat').textContent]; })()""", ["Flat (2D, not on the map): 1", "Flat (2D, not on the map): 1, this one"]),
-] + LAYER_CHECKS + FORMAT_CHECKS + GROUP_CHECKS + SNAP_CHECKS + [
+] + LAYER_CHECKS + FORMAT_CHECKS + GROUP_CHECKS + SNAP_CHECKS + SET_CHECKS + [
     ("every move is a slider: mappable, automatable, named", "[MV.params.target('o2.x').type, MV.arr.label('o2.ry'), MV.arr.label('o2.frame.width'), MV.arr.label('cam.fov'), !!document.querySelector('[data-learn=\"o2.z\"]')]",
      ["slider", "Object 2 Rotate Y", "Object 2 Frame Width", "Camera Field of view", True]),
     ("at most twelve objects show at once: the one shown longest ago hides, with a note", FRAMES % """(() => { const before = JSON.parse(JSON.stringify(MV.clips.pads.slice(0, 2)));
@@ -3306,7 +3390,7 @@ try:
         call("Runtime.evaluate", {"expression": "window._vids = " + json.dumps(vids) + ";" + HELPERS})
         return ready
     NEW_WAIT[0] = new_wait
-    checks = CHECKS + (CLIP_CHECKS + BLEND_CHECKS + ARR_CHECKS + PP_CHECKS + OV_CHECKS + MOD_CHECKS + AN_CHECKS + TRANSPORT_CHECKS + LOOP_CHECKS + SHAPE_CHECKS + PERF_CHECKS + NOSONG_CHECKS + PLUGIN_CHECKS + RAND_CHECKS + STORE_CHECKS + SESSION_CHECKS if vids else [])
+    checks = CHECKS + (CLIP_CHECKS + BLEND_CHECKS + ARR_CHECKS + PP_CHECKS + OV_CHECKS + MOD_CHECKS + AN_CHECKS + TRANSPORT_CHECKS + LOOP_CHECKS + SHAPE_CHECKS + PERF_CHECKS + NOSONG_CHECKS + PLUGIN_CHECKS + RAND_CHECKS + SET_RELOAD_CHECKS + STORE_CHECKS + SESSION_CHECKS if vids else [])
     if os.environ.get("CHECK_GROUPS"):  # debugging aid: CHECK_GROUPS=PLUGIN_CHECKS runs just those lists, in order
         checks = [c for g in os.environ["CHECK_GROUPS"].split(",") for c in globals()[g.strip()]]
     if os.environ.get("CHECKS_FILE"):  # debugging aid: run a JSON list of [name, js, want] instead

@@ -38,6 +38,10 @@
 // { id, min, max } in the target's slider travel (min > max turns it round). A
 // slider a macro owns is locked: it follows the macro, hands and MIDI leave it.
 //
+// Sets (sets.js) add on last, inside tick(): after the LFOs, macros and bands they
+// hand back their members' effective values (transform about the set's centre),
+// so a set and an LFO on the same slider add up; one writer, one pass.
+//
 // Saved as opt 'mod' (the config) with the sliders' values as usual, and in
 // arrangement files (save() / load()).
 (function () {
@@ -353,7 +357,8 @@
   function push(id, n) { if (P.specs[id]) pushes.set(id, (pushes.get(id) || 0) + n); }
 
   function finish(id) {
-    const h = held.get(id), o = off.get(id);
+    const h = held.get(id), o = off.get(id), z = setOut.get(id);
+    if (z != null) { P.modulate(id, z); return; }
     if (h == null && o == null) {
       if (prev.has(id)) P.modulate(id, null);
       return;
@@ -362,9 +367,35 @@
     P.modulate(id, P.denorm(id, n));
   }
 
+  // Sets (sets.js) add on last, inside this pass: they read each slider's value with
+  // the LFOs and macros (pre), and for stagger, the LFOs driving a set slider shifted
+  // in phase (at); what they return is the members' value this frame.
+  let setOut = new Map();
+  const lfoParts = new Map(); // set slider id -> [[lfo index, target]] this frame
+  function pre(id) {
+    const h = held.get(id), o = off.get(id);
+    if (h == null && o == null) return P.base[id];
+    return P.denorm(id, (h != null ? h : P.norm(id, P.base[id])) + (o || 0));
+  }
+  function preAt(id, dph) {
+    const ps = lfoParts.get(id);
+    if (!ps || !dph) return pre(id);
+    let d = 0;
+    for (const [i, t] of ps) {
+      const s = st[i], l = cfg.lfos[i];
+      const y = l.src === 'wave' && !(v(i, 'smooth') > 0) ? wave(Math.round(v(i, 'shape')), s.x + dph, v(i, 'width'), i) : s.out;
+      const f = (q) => s.amp * t.depth * (t.pol === 'u' ? (q + 1) / 2 : q);
+      d += f(y) - f(s.out);
+    }
+    const h = held.get(id);
+    return P.denorm(id, (h != null ? h : P.norm(id, P.base[id])) + (off.get(id) || 0) + d);
+  }
+  const setView = { pre, at: preAt, lfo: (id) => lfoParts.has(id) };
+
   function tick(dt) {
     off = new Map();
     held = new Map();
+    lfoParts.clear();
     const touch = (id, n) => off.set(id, (off.get(id) || 0) + n);
     for (const node of evalOrder()) {
       const i = +node.slice(1);
@@ -375,7 +406,10 @@
         if (!s.amp || !l.targets.length) continue;
         for (const t of l.targets) {
           const k = s.amp * t.depth * (t.pol === 'u' ? (s.out + 1) / 2 : s.out);
-          for (const id of resolve(t)) touch(id, k);
+          for (const id of resolve(t)) {
+            touch(id, k);
+            if (id.startsWith('set')) { if (!lfoParts.has(id)) lfoParts.set(id, []); lfoParts.get(id).push([i, t]); }
+          }
         }
       } else {
         const m = cfg.macros[i];
@@ -387,13 +421,15 @@
     }
     for (const [id, n] of pushes) touch(id, n);
     pushes.clear();
+    setOut = MV.sets ? MV.sets.contribute(setView) : new Map();
     const now = new Set();
     for (const id of off.keys()) now.add(id);
     for (const id of held.keys()) now.add(id);
+    for (const id of setOut.keys()) now.add(id);
     for (const id of now) finish(id);
     for (const id of prev) if (!now.has(id)) { P.modulate(id, null); mark(id, null); }
     prev = now;
-    for (const id of now) mark(id, off.has(id) ? P.norm(id, P.values[id]) : null);
+    for (const id of now) mark(id, off.has(id) || setOut.has(id) ? P.norm(id, P.values[id]) : null);
     if (built) paintUi();
   }
 
@@ -1139,7 +1175,7 @@
     ownerOf, heldAt,
     rowMade(id) {
       if (ownerOf(id)) lockRow(id);
-      if (prev.has(id)) mark(id, off.has(id) ? P.norm(id, P.values[id]) : null);
+      if (prev.has(id)) mark(id, off.has(id) || setOut.has(id) ? P.norm(id, P.values[id]) : null);
     },
     modded: (id) => prev.has(id),
     get config() { return plain(); },
