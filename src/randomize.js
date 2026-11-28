@@ -449,6 +449,9 @@
     const sd = seedNow != null ? seedNow : P.opt('layout.seed', null);
     ui.seed.textContent = sd ? '#' + sd : '#—';
     ui.undo.disabled = !undo.length;
+    // Only while the menu is open: counting the pads reads the layer order, which
+    // must not be touched while the page is still starting (groups come back later).
+    if (ui.pop.hidden) return;
     const mx = maxN();
     ui.n.max = String(mx);
     ui.n.value = String(Math.min(opts().n, mx));

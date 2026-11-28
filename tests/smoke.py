@@ -170,7 +170,7 @@ CHECKS = [
     # with no clips loaded there are no objects yet: the mix, the camera, the audio amounts
     ("sliders: 18 + 7 for the camera, none for objects yet", "document.querySelectorAll('.row input[type=range]').length", 25),
     # 42 + the pad card's + one per scene row (4) = 47, + the pad page's ▲ / ▼ + the arrangement's Loop + New, + the Camera card's Snap
-    ("learn dots: 47 + pad page up / down + Loop + New + Snap", "document.querySelectorAll('.learn').length", 52),
+    ("learn dots: 47 + pad page up / down + Loop + New + Snap + Random layout and its Undo", "document.querySelectorAll('.learn').length", 54),
     # frame rate: at 5 a second, half a second makes two or three pictures, not thirty
     ("frame rate slider is on the Mix tab", "!!document.querySelector('#groups .group [id=\"p-out.fps\"]')", True),
     ("low frame rate makes fewer pictures", """new Promise(r => { MV.mixer.setValue('out.fps', 5); const p0 = MV.mixer.pictures, s0 = MV.mixer.steps; let n = 0;
@@ -2769,8 +2769,8 @@ PLUGIN_CHECKS = [
 
 
 
-# Random layouts (src/randomize.js): red and blue on pads 1 and 2, four generators
-# on pads 3 to 6. rndRun(seed) lays one out and runs frames until it has settled
+# Random layouts (src/randomize.js): red and blue on their pads (or the first empty
+# ones), four generators on the next empty pads; the tidy-up clears what it added. rndRun(seed) lays one out and runs frames until it has settled
 # (fitted again once every object drew); rndState(ids) is what a layout sets.
 RAND_HELPERS = """
 window.rndOpts = (o) => { const P = MV.params; const d = { n: 6, style: 'any', pp: false, d3: false, frames: false, blends: false, rot: false };
@@ -2791,15 +2791,21 @@ window.rndInside = () => { const r = document.getElementById('out').getBoundingC
   return bad.length ? bad : true; };
 """
 RAND_CHECKS = [
-    ("Random layout: the 🎲, its seed and ▾ are in the Clips pane's head; six pads to use; in the palette", """(eval(%s), MV.audio.pause(), MV.arr.armed && MV.arr.toggleRecord(), MV.format.set('16:9', 720),
-        (() => { const g = MV.plugins.generators()[0].id; for (let i = 2; i < 6; i++) MV.clips.addGenerator(g, i); rndOpts(); MV.tempo.setBpm(120);
+    ("Random layout: the 🎲, its seed and ▾ are in the Clips pane's head; in the palette", """(eval(%s), MV.audio.pause(), MV.arr.armed && MV.arr.toggleRecord(), MV.format.set('16:9', 720),
+        (() => { window._rndN0 = MV.randomize.items().length; const empty = () => MV.clips.pads.map((p, i) => p ? -1 : i).filter(i => i >= 0);
+        window._rndAdded = []; for (const c of ['red', 'blue']) if (!MV.clips.pads.some(p => p && p.clip === c + '.mp4')) { const i = empty()[0] != null ? empty()[0] : MV.clips.pads.length; MV.clips.addFiles([vid(c)], { pad: i }); _rndAdded.push(i); }
+        const g = MV.plugins.generators()[0].id; for (let k = 0; k < 4; k++) { const i = empty()[0] != null ? empty()[0] : MV.clips.pads.length; MV.clips.addGenerator(g, i); _rndAdded.push(i); }
+        rndOpts(); MV.tempo.setBpm(120);
         const h = document.querySelector('#clips .panehead'); return [!!h.querySelector('#layoutRandom'), !!h.querySelector('.rndseed'), !!h.querySelector('.rndmore'), !!h.querySelector('.learn[data-learn="layout.random"]'),
-          MV.randomize.items().length, MV.mixer.actionLabel('layout.random').length > 0, MV.mixer.actionLabel('layout.undo').length > 0]; })())""" % json.dumps(RAND_HELPERS),
-     [True, True, True, True, 6, True, True]),
+          MV.randomize.items().length >= _rndN0, MV.mixer.actionLabel('layout.random').length > 0, MV.mixer.actionLabel('layout.undo').length > 0]; })())""" % json.dumps(RAND_HELPERS),
+     [True, True, True, True, True, True, True]),
+    ("  ...the clips' lengths are known", WAIT % "MV.randomize.items().every(x => x.dur > 0)", True),
+    ("  ...videos and generators to use", "(it => (it.length >= 5 && it.some(x => x.gen) && it.some(x => !x.gen)) || JSON.stringify([it, MV.clips.pads.map(p => p && p.clip)]))(MV.randomize.items())", True),
     ("  ...1 to N clips, never more than N or the render cap; all of 1..N happen", """(() => { const out = {};
+        const have = MV.randomize.items().length;
         for (const n of [1, 2, 3, 6, 40]) { rndOpts({ n }); const seen = new Set(); let ok = true;
-          for (let s = 1; s <= 60; s++) { const k = MV.randomize.planFor(s).picks.length; seen.add(k); if (k < 1 || k > Math.min(n, 12, 6)) ok = false; }
-          out[n] = [ok, seen.size]; } rndOpts(); return out; })()""", {"1": [True, 1], "2": [True, 2], "3": [True, 3], "6": [True, 6], "40": [True, 6]}),
+          for (let s = 1; s <= 80; s++) { const k = MV.randomize.planFor(s).picks.length; seen.add(k); if (k < 1 || k > Math.min(n, 12, have)) ok = false; }
+          out[n] = [ok, seen.size === Math.min(n, 12, have) || seen.size]; } rndOpts(); return out; })()""", {"1": [True, True], "2": [True, True], "3": [True, True], "6": [True, True], "40": [True, True]}),
     ("  ...laid out: exactly the picked pads show, the rest hide; the seed is shown", """rndRun(4242).then(ok => [ok, JSON.stringify(MV.clips.shownIds().sort()) === JSON.stringify(rndPicked().sort()),
         document.querySelector('.rndseed').textContent])""", [True, True, "#4242"]),
     ("  ...the same seed makes the same layout again; another seed another", """(async () => { await rndRun(4242); const ids = rndPicked(); const a = rndState(ids);
@@ -2845,16 +2851,16 @@ RAND_CHECKS = [
         const picks = MV.randomize.last.picks; rndOpts();
         return [picks.every(p => ids.has(p.obj + '.scale') && ids.has(p.obj + '.x')), picks.filter(p => p.blend).every(p => ids.has(p.obj + '.blend')), ids.has('layout.n')]; })()""",
      [True, True, False]),
-    ("  ...a slider a macro owns is left alone", """(async () => { let s = 1; while (s < 400 && !MV.randomize.planFor(s).picks.some(p => p.obj === 'o1')) s++;
-        MV.mod.mapMacro(1, 'o1.scale'); MV.mod.step(0); const before = MV.params.base['o1.scale']; await rndRun(s);
-        const r = [MV.params.base['o1.scale'] === before, rndPicked().includes('o1')]; MV.mod.unmapMacro(1, 'o1.scale'); MV.mod.step(0); return r; })()""", [True, True]),
+    ("  ...a slider a macro owns is left alone", """(async () => { const o = MV.randomize.items()[0].obj, id = o + '.scale'; let s = 1; while (s < 400 && !MV.randomize.planFor(s).picks.some(p => p.obj === o)) s++;
+        MV.mod.mapMacro(1, id); MV.mod.step(0); const before = MV.params.base[id]; await rndRun(s);
+        const r = [MV.params.base[id] === before, rndPicked().includes(o)]; MV.mod.unmapMacro(1, id); MV.mod.step(0); return r; })()""", [True, True]),
     ("  ...a MIDI note and the palette's action fire it", """(async () => { const a = MV.randomize.last.seed; MV.midi.toggleLearn('layout.random'); MV.midi.inject('Test Pads', [0x99, 110, 100]);
         const learned = MV.midi.describe('layout.random'); MV.midi.inject('Test Pads', [0x99, 110, 100]); for (let i = 0; i < 6; i++) MV.mixer.tick(); const b = MV.randomize.last.seed;
         MV.mixer.fire('layout.random'); for (let i = 0; i < 6; i++) MV.mixer.tick(); const c = MV.randomize.last.seed;
         MV.midi.toggleLearn('layout.random'); return [learned, a !== b, b !== c]; })()""", ["Test Pads: note 110 (ch 10)", True, True]),
-    ("  ...tidy", FRAMES % """(() => { while (MV.randomize.undoDepth) MV.randomize.undo(); for (const i of [5, 4, 3, 2]) MV.clips.clearPad(i);
-        for (const id of ['o1', 'o2']) { MV.clips.resetTransform(id); MV.layers.set3d(id, false); MV.params.setOpt(id + '.blend', 0); MV.params.set(id + '.frame.on', 0); }
-        MV.clips.setRegion(0, 0, null, 'loop'); MV.clips.setRegion(1, 0, null, 'loop'); MV.clips.stopAll(); MV.clips.launchScene(0); return [MV.randomize.items().length, MV.mixer.fx.error()]; })()""", [2, 0]),
+    ("  ...tidy", FRAMES % """(() => { while (MV.randomize.undoDepth) MV.randomize.undo(); for (const i of _rndAdded.slice().reverse()) MV.clips.clearPad(i);
+        for (const x of MV.randomize.items()) { const id = x.obj; MV.clips.resetTransform(id); MV.layers.set3d(id, false); MV.params.setOpt(id + '.blend', 0); MV.params.set(id + '.frame.on', 0); MV.clips.setRegion(x.pad, 0, null, 'loop'); }
+        MV.clips.stopAll(); MV.clips.launchScene(0); return [MV.randomize.items().length === _rndN0, MV.mixer.fx.error()]; })()""", [True, 0]),
 ]
 
 # New (src/session.js): set up a session and some preferences, check New → Cancel
