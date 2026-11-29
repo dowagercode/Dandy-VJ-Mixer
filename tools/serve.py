@@ -13,9 +13,9 @@ Options:
     --config FILE   where the saved media folders are (default below)
 
 The saved media folders live in a small JSON file outside the repository:
-    macOS / Linux  ~/.config/music-video/helper.json  ($XDG_CONFIG_HOME if set)
-    Windows        %APPDATA%\\music-video\\helper.json
-(or $MV_HELPER_CONFIG). It is {"roots": ["/path/one", "/path/two"]}.
+    macOS / Linux  ~/.config/dandy-vj-mixer/helper.json  ($XDG_CONFIG_HOME if set)
+    Windows        %APPDATA%\\dandy-vj-mixer\\helper.json
+(or $MV_HELPER_CONFIG; a file left at the old ~/.config/music-video/ place is moved over on first start). It is {"roots": ["/path/one", "/path/two"]}.
 
 What is served, and nothing else:
     /                       the app directory (no hidden files or folders)
@@ -32,7 +32,7 @@ after a preflight, which is answered only for Origin "null" (a file:// page) on
 /api/ping and /api/handoff. So another web site cannot add folders or read files.
 
 API (JSON):
-    GET  /api/ping                  {"app": "music-video", "version": N, "port": P}
+    GET  /api/ping                  {"app": "dandy-vj-mixer", "version": N, "port": P}
     GET  /api/roots                 {"roots": [{id, path, exists, saved}]}
     POST /api/roots {"path": P}     add a saved media folder (an existing directory)
     POST /api/roots/remove {"id": I} remove one
@@ -49,6 +49,7 @@ import argparse, hashlib, json, os, posixpath, re, secrets, sys, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 VERSION = 1
+APP = "dandy-vj-mixer"  # ping id; "music-video" was the old name, still recognised
 DEFAULT_PORT = 8173
 APP_DIR = os.path.realpath(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -78,7 +79,17 @@ def config_path():
         base = os.environ.get("APPDATA") or os.path.expanduser("~")
     else:
         base = os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config")
-    return os.path.join(base, "music-video", "helper.json")
+    new = os.path.join(base, "dandy-vj-mixer", "helper.json")
+    old = os.path.join(base, "music-video", "helper.json")
+    if not os.path.exists(new) and os.path.exists(old):
+        try:
+            os.makedirs(os.path.dirname(new), exist_ok=True)
+            os.replace(old, new)
+            try: os.rmdir(os.path.dirname(old))
+            except OSError: pass
+        except OSError:
+            return old
+    return new
 
 
 def root_id(path):
@@ -229,7 +240,7 @@ class Helper:
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "music-video-helper/" + str(VERSION)
+    server_version = "dandy-vj-mixer-helper/" + str(VERSION)
     protocol_version = "HTTP/1.1"
 
     def log_message(self, fmt, *args):
@@ -338,7 +349,7 @@ class Handler(BaseHTTPRequestHandler):
     def api_get(self, path, q):
         H = self.H
         if path == "/api/ping":
-            return self.reply(200, {"app": "music-video", "version": VERSION, "port": self.server.server_address[1]}, extra=self.cors(path))
+            return self.reply(200, {"app": APP, "version": VERSION, "port": self.server.server_address[1]}, extra=self.cors(path))
         if path == "/api/roots":
             return self.reply(200, {"roots": H.roots()})
         if path == "/api/list":
@@ -437,13 +448,13 @@ def already_running(port):
     import urllib.request
     try:
         with urllib.request.urlopen("http://127.0.0.1:%d/api/ping" % port, timeout=1) as r:
-            return json.load(r).get("app") == "music-video"
+            return json.load(r).get("app") in (APP, "music-video")
     except Exception:
         return False
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description="The music-video mixer's media helper.")
+    ap = argparse.ArgumentParser(description="The Dandy VJ Mixer's media helper.")
     ap.add_argument("--port", type=int, default=DEFAULT_PORT)
     ap.add_argument("--root", action="append", default=[], help="a media folder for this run (repeatable)")
     ap.add_argument("--no-open", action="store_true", help="do not open the browser")
@@ -466,7 +477,7 @@ def main(argv=None):
     srv.verbose = a.verbose
     threading.Thread(target=srv.helper.build, daemon=True).start()
     roots = srv.helper.roots()
-    print("Music video mixer: " + url)
+    print("Dandy VJ Mixer: " + url)
     print("Media folders (" + srv.helper.config + "):" + ("" if roots else " none yet; add them in Setup -> Media folders"))
     for r in roots: print("  " + r["path"] + ("" if r["exists"] else "  (missing)"))
     print("Leave this window open while you use the mixer; Ctrl-C stops it.")

@@ -75,7 +75,7 @@ def main():
 
     try:
         st, d = js("/api/ping")
-        check("ping", (st, d.get("app"), d.get("version") >= 1, d.get("port")), (200, "music-video", True, port))
+        check("ping", (st, d.get("app"), d.get("version") >= 1, d.get("port")), (200, "dandy-vj-mixer", True, port))
         r, _ = req("GET", "/api/ping", headers={"Origin": "null"})
         check("ping: CORS for a file:// page (Origin null)", r.getheader("Access-Control-Allow-Origin"), "null")
         r, _ = req("GET", "/api/ping", headers={"Origin": "https://evil.example"})

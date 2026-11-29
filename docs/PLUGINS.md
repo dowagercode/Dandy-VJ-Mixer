@@ -1,6 +1,6 @@
 # Writing plugins
 
-A plugin adds an effect, a generator, a blend mode or a frame style to the Music Video Engine. It is one file, `something.mvplug.json`: a short manifest and some GLSL (the shading language WebGL runs on the graphics card). You can share it like a preset.
+A plugin adds an effect, a generator, a blend mode or a frame style to the Dandy VJ Mixer. It is one file, `something.mvplug.json`: a short manifest and some GLSL (the shading language WebGL runs on the graphics card). You can share it like a preset.
 
 **Safe to share.** A plugin is data, not a program for the page. The page never runs JavaScript from it, only your GLSL, on the graphics card, inside the page's own templates. A plugin can change how the picture looks and nothing else: no files, no network, no access to the page. The page checks every manifest strictly before using it (known fields only, sizes capped) and refuses anything odd, saying why.
 

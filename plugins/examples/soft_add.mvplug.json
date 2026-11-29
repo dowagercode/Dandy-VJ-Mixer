@@ -3,7 +3,7 @@
   "id": "soft_add",
   "name": "Soft add",
   "version": "1.0.0",
-  "author": "Music Video Engine examples",
+  "author": "Dandy VJ Mixer examples",
   "kind": "blend",
   "about": "Add with a gain: the layer brightens what is under it by Gain times itself. One setting for the whole page, in Setup.",
   "license": "CC0",

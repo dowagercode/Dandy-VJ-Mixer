@@ -3,7 +3,7 @@
   "id": "dot_screen",
   "name": "Dot screen",
   "version": "1.0.0",
-  "author": "Music Video Engine examples",
+  "author": "Dandy VJ Mixer examples",
   "kind": "effect",
   "about": "Prints the picture through the card's dither pattern in big cells: two passes and a pattern input.",
   "license": "CC0",

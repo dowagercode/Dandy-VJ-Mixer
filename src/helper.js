@@ -39,6 +39,7 @@
 (function () {
   const MV = (window.MV = window.MV || {});
   const PORT = 8173;
+  const APPS = ['dandy-vj-mixer', 'music-video']; // the helper's ping id, and its old name
   let HOME = 'http://127.0.0.1:' + PORT + '/'; // where a file:// page looks for the helper (tests: setHome)
   const MEDIA = 'application/x-mv-media';
   const httpPage = /^https?:$/.test(location.protocol);
@@ -91,7 +92,7 @@
     }
     info = syncGet('/api/ping');
   }
-  const on = !!(info && info.app === 'music-video');
+  const on = !!(info && APPS.includes(info.app));
 
   // ---- references --------------------------------------------------------------
 
@@ -201,10 +202,10 @@
   }
   function dump() { flush(); return mvKeys(); }
   function exportSettings() {
-    const text = JSON.stringify({ app: 'music-video', settings: 1, at: new Date().toISOString(), keys: dump() }, null, 1);
+    const text = JSON.stringify({ app: 'dandy-vj-mixer', settings: 1, at: new Date().toISOString(), keys: dump() }, null, 1);
     const a = document.createElement('a');
     a.href = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
-    a.download = 'mixer-settings.json';
+    a.download = 'dandy-vj-mixer-settings.json';
     document.body.append(a);
     a.click();
     a.remove();
@@ -420,7 +421,7 @@
     if (on) return loadRoots();
     if (location.protocol === 'file:' && !MV.helper.noProbe) {
       return fetch(HOME + 'api/ping').then((r) => r.json()).then((d) => {
-        if (d && d.app === 'music-video') { helperUp = true; paint(); banner(); }
+        if (d && APPS.includes(d.app)) { helperUp = true; paint(); banner(); }
       }).catch(() => {});
     }
     return Promise.resolve();

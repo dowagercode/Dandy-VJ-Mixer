@@ -3,7 +3,7 @@
   "id": "tile",
   "name": "Tile",
   "version": "1.0.0",
-  "author": "Music Video Engine",
+  "author": "Dandy VJ Mixer",
   "kind": "effect",
   "about": "The picture repeated in a grid.",
   "params": [

@@ -2872,7 +2872,7 @@ PLUGIN_CHECKS = [
         const t = rows.find(r => r.dataset.plugin === 'plasma'); return [rows.length, t.querySelector('.dname').textContent, t.querySelector('.hint').textContent, !!t.querySelector('button'),
           !rows.find(r => r.dataset.plugin === 'wave').querySelector('button'), /Plasma 1\\.0\\.0 loaded \\(generator\\)/.test(document.getElementById('plugNote').textContent),
           MV.plugins.list().filter(p => p.error).length, !!document.getElementById('p-plug.soft_add.gain')]; })()""",
-     [12, "Plasma", "generator · 1.0.0 · Music Video Engine examples", True, True, True, 0, True]),
+     [12, "Plasma", "generator · 1.0.0 · Dandy VJ Mixer examples", True, True, True, 0, True]),
     ("an effect plugin draws what its shader says (an inverter: 255 minus the picture)", """(() => {
         MV.plugins.load(JSON.stringify(okPlug({id: 'xinv', name: 'X invert', params: [{id: 'k', min: 0, max: 1, def: 1}],
           glsl: ['vec4 effect(vec2 uv) {', '  vec4 c = texture(uSrc, uv);', '  return vec4(mix(c.rgb, 1.0 - c.rgb, p_k), c.a);', '}']})));
